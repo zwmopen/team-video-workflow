@@ -22,3 +22,7 @@ JVM 2 项调度测试实际执行，稳定连接一小时的受控时钟计数�
 - 灰度先验证 Worker 显式日志仍可查阅，再用测试手机长时锁屏/蜂窝、主动制造通知断线和恢复，并验收 WebRTC 成功与 R2 回落。若漏收或延迟异常，分别回退 Android、电脑桥接或 Worker 提交。新版/旧版通过原有 HTTP/API 与通知协议兼容。
 
 同一探针及等量请求在两个独立本机 Worker 上复跑。在 Wrangler 本地观测数据库查询 /v1/p2p/sessions 的显式 relay_request 记录，基线 15 条，候选 1 条（创建会话保留）。候选其他路径仍实测记录了 1 条失败告警。这是相同请求量下的显式日志实录，不含云平台自动 invocation 日志和 Trace。Android 签名构建及 Worker 本地 HTTP/DO/R2 工作流已通过，[构建 46170570043](https://github.com/zwmopen/team-video-workflow/actions/runs/46170570043)。
+
+同一次构建最终通过 Worker 检查、Android 签名构建、iOS AltStore 构建、Windows 便携包及 Windows 图片加工组件。生产远程 E2E 与发布任务未执行。构建产物可从 Actions 下载。
+
+P2 补查本机可见的任务板、素材代理及抖音解析 Worker。任务板此处的界面实时更新采用 EventSource，事件刷新合并为 120 ms 防抖。素材代理和解析 Worker 源码未见定时轮询入口。此检查未覆盖外部调用方和各服务生产请求量，候选未改动这些项目。
