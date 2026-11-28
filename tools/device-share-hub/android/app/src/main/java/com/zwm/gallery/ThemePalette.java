@@ -106,6 +106,9 @@ public final class ThemePalette {
      * 统一改用本方法取主题，深色模式给深色对话框、浅色给浅色对话框。
      */
     public static int dialogThemeRes(Context context) {
+        if (isFlClashGlassStyle(context)) {
+            return isDarkMode(context) ? R.style.AppDialogTheme_Dark_Glass : R.style.AppDialogTheme_Light_Glass;
+        }
         return isDarkMode(context) ? R.style.AppDialogTheme_Dark : R.style.AppDialogTheme_Light;
     }
 
