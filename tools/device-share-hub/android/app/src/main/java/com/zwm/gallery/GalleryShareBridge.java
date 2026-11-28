@@ -239,7 +239,7 @@ final class GalleryShareBridge {
         }
     }
 
-    private static void deletePublished(Context context, List<Uri> uris) {
+    static void deletePublished(Context context, List<Uri> uris) {
         for (Uri uri : uris) {
             try {
                 if ("media".equals(uri.getAuthority())) context.getContentResolver().delete(uri, null, null);

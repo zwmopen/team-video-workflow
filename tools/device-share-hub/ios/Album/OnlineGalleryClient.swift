@@ -1,4 +1,5 @@
 import UIKit
+import Network
 
 public struct OnlineCategoryItem: Codable, Hashable {
     public let name: String
@@ -68,6 +69,7 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
     public let flowType: String
     /// 完整标签数组
     public let tags: [String]
+    public let workLabels: AlbumWorkLabels
     /// 对比视图专用：每页成品图对应的原素材请求标识（如 "__src__:P1_封面.png"）
     public let sourceImages: [String]
     /// 对比视图专用：每页原素材原始文件名（如 "cover.jpg"）
@@ -92,6 +94,7 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
                 lastUsedAtMs: Double = 0,
                 originDevice: String = "", dispatchedVersions: [String] = [],
                 season: String = "四季通用", flowType: String = "精准流量团建", tags: [String] = [],
+                workLabels: AlbumWorkLabels = AlbumWorkLabels(),
                 sourceImages: [String] = [], sourceNames: [String] = [],
                 hasSourceCompare: Bool = false, maxSimilarity: Double = 0, similarityTag: String = "",
                 pipelineBadge: String = "网页GPT", formattedDate: String = "2026-10-20-10:20", imageCountText: String = "",
@@ -125,6 +128,7 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
         self.season = season
         self.flowType = flowType
         self.tags = tags
+        self.workLabels = workLabels
         self.sourceImages = sourceImages
         self.sourceNames = sourceNames
         self.hasSourceCompare = hasSourceCompare || sourceImages.contains(where: { !$0.isEmpty })
@@ -284,6 +288,7 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
             lastUsedAtMs: lastUsedAtMs,
             originDevice: originDevice, dispatchedVersions: dispatchedVersions,
             season: season, flowType: flowType, tags: tags,
+            workLabels: AlbumWorkLabels(projection: dict["workLabels"] as? [String: Any] ?? [:]),
             sourceImages: sourceImages, sourceNames: sourceNames,
             hasSourceCompare: hasSourceCompare, maxSimilarity: maxSimilarity,
             similarityTag: similarityTag,
@@ -365,6 +370,7 @@ public final class ImageLoadRequest {
 }
 
 public final class OnlineGalleryClient {
+    static let routeChanged = Notification.Name("albumGalleryRouteChanged")
     public static let shared = OnlineGalleryClient()
     public static let defaultPort = 45835
     private let prefs = UserDefaults.standard
@@ -385,6 +391,7 @@ public final class OnlineGalleryClient {
     /// 并发也收敛到 3 条 —— 手机实测 10 张 30MB 用了 131 秒，就是 20 条并发把上行打满后
     /// 各自只剩十几 KB/s，超时重试又从 0 开始，越重试越卡。
     private let fullImageSession: URLSession
+    private let galleryNetwork = NWPathMonitor()
     /// 同时在飞的图片请求上限
     private static let fullImageConcurrency = 3
     private let thumbnailMaxAttempts = 3
@@ -422,6 +429,17 @@ public final class OnlineGalleryClient {
         self.session = URLSession(configuration: config)
         self.fullImageSession = URLSession(configuration: fullConfig)
         self.diskCacheURL = cacheDirectory
+        var lastRoute: String?
+        galleryNetwork.pathUpdateHandler = { path in
+            let route = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+                ? "lan" : path.usesInterfaceType(.cellular) ? "cellular" : "other"
+            defer { lastRoute = route }
+            guard lastRoute != nil, lastRoute != route else { return }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.routeChanged, object: nil)
+            }
+        }
+        galleryNetwork.start(queue: DispatchQueue(label: "album.gallery-network"))
         imageCache.countLimit = 500
         imageCache.totalCostLimit = 120 * 1024 * 1024 // 120MB 内存缓存
         trimDiskCacheIfNeeded()   // DSH-188：目录原本只写不淘汰，实测已膨胀到 881MB
@@ -546,10 +564,24 @@ public final class OnlineGalleryClient {
     /// 3) 最近一次成功连通的地址
     /// 4) 回环兜底（仅 USB 隧道有效）
     /// 修复：旧版把电脑 IP 写死成 192.168.0.106，换网络后 iPhone 永远读不到在线相册。
+    private var lastResolvedStrategy: RemoteTransportStrategy?
+
     public func resolveBaseUrl() -> String {
+        let strategy = RemoteRelayProfile.transportStrategy
+        if strategy != lastResolvedStrategy {
+            lastResolvedStrategy = strategy
+            cachedBaseUrl = nil
+        }
         if let cached = cachedBaseUrl, !cached.isEmpty, !Self.isLoopback(cached) {
             return cached
         }
+        if strategy == .usbFirst {
+            return "http://127.0.0.1:\(Self.defaultPort)"
+        }
+        return resolveLanBaseUrl()
+    }
+
+    private func resolveLanBaseUrl() -> String {
         // 1) 用户在设置里手工填写的地址：优先级最高
         if let manual = prefs.string(forKey: Self.prefManualUrlKey)?.trimmingCharacters(in: .whitespaces),
            !manual.isEmpty, !Self.isLoopback(manual) {
@@ -579,6 +611,60 @@ public final class OnlineGalleryClient {
         }
         // 4) 最后兜底：回环（仅 USB 隧道有效，不固化缓存，避免 Wi-Fi 下锁死）
         return "http://127.0.0.1:\(Self.defaultPort)"
+    }
+
+    public func shouldTryRemoteFirst() -> Bool {
+        let path = galleryNetwork.currentPath
+        if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return false }
+        return RemoteRelayProfile.load() != nil
+    }
+
+    private func galleryRead(_ url: URL, body: Data? = nil) -> URLRequest {
+        var request = URLRequest(url: url)
+        if let body = body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        guard let host = url.host, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              host.range(of: #"^(10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+)$"#,
+                         options: .regularExpression) != nil,
+              let device = RemoteRelayProfile.load()?.certificate["deviceId"] as? String else { return request }
+        let time = Int64(Date().timeIntervalSince1970 * 1000)
+        let nonce = UUID().uuidString
+        let target = components.percentEncodedPath + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let targetHash = Self.galleryProofHash(Data(target.utf8))
+        var proof: [String: Any] = ["method": body == nil ? "GET" : "POST", "targetHash": targetHash,
+                                    "deviceId": device, "time": time, "nonce": nonce]
+        if let body = body {
+            proof["bodyHash"] = Self.galleryProofHash(body)
+        }
+        guard let signature = try? RemoteIdentity.sign(proof) else { return request }
+        request.setValue(device, forHTTPHeaderField: "X-Album-Device")
+        request.setValue(String(time), forHTTPHeaderField: "X-Album-Time")
+        request.setValue(nonce, forHTTPHeaderField: "X-Album-Nonce")
+        request.setValue(signature, forHTTPHeaderField: "X-Album-Signature")
+        return request
+    }
+
+    private static func galleryProofHash(_ data: Data) -> String {
+        var digest = SHA256.State()
+        digest.update(data)
+        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func filterRemoteWorks(_ works: [OnlineWorkEntry], category: String?, query: String?) -> [OnlineWorkEntry] {
+        let cat = category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let q = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if cat.isEmpty && q.isEmpty { return works }
+        return works.filter { w in
+            if !cat.isEmpty && w.destination != cat { return false }
+            if !q.isEmpty {
+                let hay = "\(w.title) \(w.copyText) \(w.destination)".lowercased()
+                if !hay.contains(q) { return false }
+            }
+            return true
+        }
     }
 
     /// 自动发现命中的地址（允许被更新的信标覆盖）
@@ -861,6 +947,24 @@ public final class OnlineGalleryClient {
         return entries
     }
 
+    private static func downloadRelayThumbnail(_ session: RemoteRelayClient.Session, workId: String,
+                                               fileName: String, diskURL: URL) -> Data? {
+        let key = remoteCatalogThumbKey(workId: workId, fileName: fileName)
+        do {
+            return try RemoteRelayClient.downloadCatalogThumb(session, thumbKey: key)
+        } catch RemoteRelayError.catalogThumbnailMissing where fileName.hasPrefix("__src__:") {
+            let temporary = diskURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            guard (try? RemoteRelayClient.pullCatalogOriginal(session, workId: workId,
+                    fileName: "__preview__:" + fileName, destination: temporary)) != nil,
+                  let size = (try? temporary.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  size > 0, size <= 768 * 1024 else { return nil }
+            return try? Data(contentsOf: temporary)
+        } catch {
+            return nil
+        }
+    }
+
     private static func queryParam(_ name: String, from url: URL) -> String? {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         return items.first(where: { $0.name == name })?.value
@@ -874,47 +978,63 @@ public final class OnlineGalleryClient {
             completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效的服务器地址"])))
             return
         }
-        session.dataTask(with: url) { [weak self] data, _, error in
-            if let error = error {
-                if let cached = self?.lastRemoteCategoriesResult {
+        let runLan = { [weak self] in
+            guard let self = self else { return }
+            self.session.dataTask(with: self.galleryRead(url)) { [weak self] data, _, error in
+                if let error = error {
+                    if let cached = self?.lastRemoteCategoriesResult {
+                        DispatchQueue.main.async { completion(.success(cached)) }
+                        return
+                    }
+                    DispatchQueue.main.async { completion(.failure(error)) }
+                    return
+                }
+                guard let data = data else {
+                    DispatchQueue.main.async { completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"]))) }
+                    return
+                }
+                // A slow earlier response must not replace the cache from a newer refresh.
+                self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
+                do {
+                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                    var categories: [OnlineCategoryItem] = []
+                    if let catArr = json["categories"] as? [[String: Any]] {
+                        for item in catArr {
+                            if let name = item["name"] as? String, let count = item["count"] as? Int {
+                                categories.append(OnlineCategoryItem(name: name, count: count))
+                            }
+                        }
+                    }
+                    var stages: [OnlineCategoryItem] = []
+                    if let stageArr = json["stages"] as? [[String: Any]] {
+                        for item in stageArr {
+                            if let name = item["name"] as? String, let count = item["count"] as? Int {
+                                stages.append(OnlineCategoryItem(name: name, count: count))
+                            }
+                        }
+                    }
+                    let total = (json["total"] as? Int) ?? 0
+                    let result = OnlineCategoriesResult(categories: categories, stages: stages, total: total)
+                    DispatchQueue.main.async { completion(.success(result)) }
+                } catch {
+                    NSLog("[OnlineGalleryClient] fetchCategories failed: %@", error.localizedDescription)
+                    DispatchQueue.main.async { completion(.failure(error)) }
+                }
+            }.resume()
+        }
+        if shouldTryRemoteFirst() {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                if let self = self, (try? self.fetchRemoteCatalogWorks()) != nil,
+                   let cached = self.lastRemoteCategoriesResult {
+                    self.isUsingRemoteCatalog = true
                     DispatchQueue.main.async { completion(.success(cached)) }
                     return
                 }
-                DispatchQueue.main.async { completion(.failure(error)) }
-                return
+                runLan()
             }
-            guard let data = data else {
-                DispatchQueue.main.async { completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"]))) }
-                return
-            }
-            // A slow earlier response must not replace the cache from a newer refresh.
-            self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
-            do {
-                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-                var categories: [OnlineCategoryItem] = []
-                if let catArr = json["categories"] as? [[String: Any]] {
-                    for item in catArr {
-                        if let name = item["name"] as? String, let count = item["count"] as? Int {
-                            categories.append(OnlineCategoryItem(name: name, count: count))
-                        }
-                    }
-                }
-                var stages: [OnlineCategoryItem] = []
-                if let stageArr = json["stages"] as? [[String: Any]] {
-                    for item in stageArr {
-                        if let name = item["name"] as? String, let count = item["count"] as? Int {
-                            stages.append(OnlineCategoryItem(name: name, count: count))
-                        }
-                    }
-                }
-                let total = (json["total"] as? Int) ?? 0
-                let result = OnlineCategoriesResult(categories: categories, stages: stages, total: total)
-                DispatchQueue.main.async { completion(.success(result)) }
-            } catch {
-                NSLog("[OnlineGalleryClient] fetchCategories failed: %@", error.localizedDescription)
-                DispatchQueue.main.async { completion(.failure(error)) }
-            }
-        }.resume()
+            return
+        }
+        runLan()
     }
 
     public func fetchWorks(category: String? = nil, query: String? = nil,
@@ -946,48 +1066,79 @@ public final class OnlineGalleryClient {
             return
         }
 
-        session.dataTask(with: url) { [weak self] data, _, error in
-            if let error = error {
+        if shouldTryRemoteFirst() {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self = self else { return }
+                do {
+                    let remoteWorks = try self.fetchRemoteCatalogWorks()
+                    let filtered = self.filterRemoteWorks(remoteWorks, category: category, query: query)
+                    DispatchQueue.main.async {
+                        self.isUsingRemoteCatalog = true
+                        completion(.success(filtered))
+                    }
+                } catch {
+                    self.performFetchWorksLanTask(url: url, category: category, query: query,
+                        requestID: requestID, baseUrl: baseUrl,
+                        deniedRemotely: Self.requiresApproval(error), completion: completion)
+                }
+            }
+            return
+        }
+        performFetchWorksLanTask(url: url, category: category, query: query, requestID: requestID, baseUrl: baseUrl, completion: completion)
+    }
+
+    static func requiresApproval(_ error: Error) -> Bool {
+        guard let relayError = error as? RemoteRelayError else { return false }
+        if case .approvalRequired = relayError { return true }
+        return false
+    }
+
+    private func performFetchWorksLanTask(url: URL, category: String?, query: String?, requestID: UInt64, baseUrl: String, deniedRemotely: Bool = false, completion: @escaping (Result<[OnlineWorkEntry], Error>) -> Void) {
+        session.dataTask(with: galleryRead(url)) { [weak self] data, response, error in
+            let httpOK = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+            if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
+                let deniedLocally = (response as? HTTPURLResponse)?.statusCode == 403
+                let lanError: Error = deniedLocally || deniedRemotely ? RemoteRelayError.approvalRequired : error
                 if RemoteRelayProfile.load() != nil, let self = self {
                     DispatchQueue.global(qos: .userInitiated).async {
-                        if let remoteWorks = try? self.fetchRemoteCatalogWorks() {
-                            self.isUsingRemoteCatalog = true
-                            DispatchQueue.main.async { completion(.success(remoteWorks)) }
-                            return
+                        do {
+                            let remoteWorks = try self.fetchRemoteCatalogWorks()
+                            DispatchQueue.main.async {
+                                self.isUsingRemoteCatalog = true
+                                completion(.success(remoteWorks))
+                            }
+                        } catch {
+                            let failure = Self.requiresApproval(error) ? error : lanError
+                            DispatchQueue.main.async { completion(.failure(failure)) }
                         }
-                        DispatchQueue.main.async { completion(.failure(error)) }
                     }
                     return
                 }
-                DispatchQueue.main.async { completion(.failure(error)) }
+                DispatchQueue.main.async { completion(.failure(lanError)) }
                 return
             }
             guard let data = data else {
-                DispatchQueue.main.async { completion(.success([])) }
+                DispatchQueue.main.async { completion(.failure(URLError(.badServerResponse))) }
                 return
             }
             // 只有「全量列表」才值得做快照：带分类/关键词的响应是子集，
             // 存下去会让下次秒开时看到一个不完整的列表（与 Android 同步）。
             let isFullList = (category ?? "").isEmpty && (query ?? "").isEmpty
-            if isFullList {
-                self?.saveWorksSnapshotIfLatest(data, requestID: requestID)
-            }
             do {
-                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let works = json["works"] as? [[String: Any]] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                if isFullList { self?.saveWorksSnapshotIfLatest(data, requestID: requestID) }
                 let viewState = json["viewState"] as? [String: Any]
                 let scanRevision = json["scanRevision"] as? Int ?? -1
                 var entries: [OnlineWorkEntry] = []
-                if let arr = json["works"] as? [[String: Any]] {
-                    for w in arr {
-                        if let entry = OnlineWorkEntry.from(dict: w) {
-                            entries.append(entry)
-                        }
-                    }
+                for work in works {
+                    if let entry = OnlineWorkEntry.from(dict: work) { entries.append(entry) }
                 }
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.isLatestWorksRequest(requestID) else { return }
                     self.isUsingRemoteCatalog = false
-                    RemoteRelayProfile.enrollViaLanBestEffort(pcBaseURL: baseUrl)
                     if let viewState = viewState {
                         self.consumeRemoteViewState(viewState)
                     }
@@ -1064,6 +1215,7 @@ public final class OnlineGalleryClient {
             .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: ":", with: "_")
         let diskURL = diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
+        let preferRemoteImage = isUsingRemoteCatalog || shouldTryRemoteFirst()
         imageIOQueue.async { [weak self] in
             guard let self = self, !request.isCancelled else { return }
             if let diskData = try? Data(contentsOf: diskURL), let diskImage = UIImage(data: diskData) {
@@ -1077,6 +1229,34 @@ public final class OnlineGalleryClient {
                 return
             }
             guard !request.isCancelled else { return }
+            if preferRemoteImage,
+               let wid = Self.queryParam("id", from: url),
+               let file = Self.queryParam("file", from: url) {
+                if let relaySession = try? RemoteRelayClient.ensureSession() {
+                    if isThumbnail {
+                        if let jpg = Self.downloadRelayThumbnail(relaySession, workId: wid, fileName: file, diskURL: diskURL),
+                           let img = UIImage(data: jpg) {
+                            self.imageCache.setObject(img, forKey: cacheKey)
+                            try? jpg.write(to: diskURL)
+                            DispatchQueue.main.async {
+                                guard !request.isCancelled else { return }
+                                onProgress?(100)
+                                completion(img)
+                            }
+                            return
+                        }
+                    } else if (try? RemoteRelayClient.pullCatalogOriginal(relaySession, workId: wid, fileName: file, destination: diskURL)) != nil,
+                              let img = UIImage(contentsOfFile: diskURL.path) {
+                        self.imageCache.setObject(img, forKey: cacheKey)
+                        DispatchQueue.main.async {
+                            guard !request.isCancelled else { return }
+                            onProgress?(100)
+                            completion(img)
+                        }
+                        return
+                    }
+                }
+            }
             self.loadRemoteImageAttempt(
                 url: url,
                 path: path,
@@ -1108,7 +1288,7 @@ public final class OnlineGalleryClient {
         guard !request.isCancelled else { return }
         let attemptStartedAt = Date()
         var observation: NSKeyValueObservation?
-        let task = session.dataTask(with: url) { [weak self] data, response, error in
+        let task = session.dataTask(with: galleryRead(url)) { [weak self] data, response, error in
             observation?.invalidate()
             request.clearTask()
             guard let self = self, !request.isCancelled else { return }
@@ -1163,14 +1343,12 @@ public final class OnlineGalleryClient {
             guard shouldRetry else {
                 if RemoteRelayProfile.load() != nil,
                    let wid = Self.queryParam("id", from: url),
-                   let file = Self.queryParam("file", from: url),
-                   !file.hasPrefix("__src__:") {
+                   let file = Self.queryParam("file", from: url) {
                     self.imageIOQueue.async { [weak self] in
                         guard let self = self, !request.isCancelled else { return }
                         if let relaySession = try? RemoteRelayClient.ensureSession() {
                             if isThumbnail {
-                                let tkey = Self.remoteCatalogThumbKey(workId: wid, fileName: file)
-                                if let jpg = try? RemoteRelayClient.downloadCatalogThumb(relaySession, thumbKey: tkey),
+                                if let jpg = Self.downloadRelayThumbnail(relaySession, workId: wid, fileName: file, diskURL: diskURL),
                                    let img = UIImage(data: jpg) {
                                     self.imageCache.setObject(img, forKey: cacheKey)
                                     try? jpg.write(to: diskURL)
@@ -1330,8 +1508,31 @@ public final class OnlineGalleryClient {
         maxAttempts: Int,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
+        if attempt == 1 && shouldTryRemoteFirst(),
+           let wid = Self.queryParam("id", from: url),
+           let file = Self.queryParam("file", from: url) {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                if let relaySession = try? RemoteRelayClient.ensureSession(),
+                   (try? RemoteRelayClient.pullCatalogOriginal(relaySession, workId: wid, fileName: file, destination: diskURL)) != nil {
+                    completion(.success(()))
+                    return
+                }
+                self?.performSingleImageLanTask(url: url, diskURL: diskURL, attempt: attempt, maxAttempts: maxAttempts, completion: completion)
+            }
+            return
+        }
+        performSingleImageLanTask(url: url, diskURL: diskURL, attempt: attempt, maxAttempts: maxAttempts, completion: completion)
+    }
+
+    private func performSingleImageLanTask(
+        url: URL,
+        diskURL: URL,
+        attempt: Int,
+        maxAttempts: Int,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
         // DSH-201：原图走 fullImageSession（180 秒资源超时 / 3 条并发）。
-        let task = fullImageSession.dataTask(with: url) { [weak self] data, response, error in
+        let task = fullImageSession.dataTask(with: galleryRead(url)) { [weak self] data, response, error in
             guard let self = self else { return }
             let statusCode = (response as? HTTPURLResponse)?.statusCode
             let isRetryable = error != nil || statusCode == nil || statusCode == 408 || statusCode == 429 || (statusCode.map { $0 >= 500 } ?? false) || (data != nil && (data?.count ?? 0) <= 1024)
@@ -1384,6 +1585,7 @@ public final class OnlineGalleryClient {
             do {
                 try data.write(to: diskURL)
                 maybeTrimAfterWrite()   // DSH-188
+                reportTransferStats(channel: "lan", bytes: data.count, objects: 1)
                 completion(.success(()))
             } catch {
                 completion(.failure(error))
@@ -1716,6 +1918,20 @@ public final class OnlineGalleryClient {
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
+        if shouldTryRemoteFirst() {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                if let session = try? RemoteRelayClient.ensureSession(),
+                   (try? RemoteRelayClient.recordCatalogWorkUsed(session, workId: workId)) != nil {
+                    let res = OnlineUseResult(ok: true, workId: workId, useCount: 1, remainingUses: 1,
+                                              moved: false, message: "已通过 R2 云端中转记录使用（待电脑同步写入标签）",
+                                              firstSharedAtMs: 0, expireAtMs: 0, originDevice: "")
+                    DispatchQueue.main.async { completion?(res) }
+                    return
+                }
+                self?.sendRecordUseAttempt(request: request, workId: workId, attempt: 1, maxAttempts: 3, completion: completion)
+            }
+            return
+        }
         sendRecordUseAttempt(request: request, workId: workId, attempt: 1, maxAttempts: 3, completion: completion)
     }
 
@@ -1892,13 +2108,15 @@ public final class OnlineGalleryClient {
             completion?(false, "URL 错误")
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any] = ["workId": workId]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
-        session.dataTask(with: request) { data, _, _ in
+        guard let body = try? JSONSerialization.data(withJSONObject: ["workId": workId]) else {
+            completion?(false, "重置请求格式无效")
+            return
+        }
+        session.dataTask(with: galleryRead(url, body: body)) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 403 {
+                DispatchQueue.main.async { completion?(false, "请确认这台手机已获电脑相册授权，并连接电脑所在的 Wi-Fi") }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion?(false, "请求失败") }
@@ -2025,5 +2243,166 @@ public final class OnlineGalleryClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["mode": trimmed])
         session.dataTask(with: request) { _, _, _ in }.resume()
+    }
+
+    public struct LiveEngineStatusSnapshot {
+        public let reachable: Bool
+        public let zhipuReady: Bool
+        public let zhipuMasked: String
+        public let flowReady: Bool
+        public let flowCredits: Int
+        public let flowReason: String
+
+        public static let offline = LiveEngineStatusSnapshot(
+            reachable: false, zhipuReady: false, zhipuMasked: "",
+            flowReady: false, flowCredits: 0, flowReason: "未连接电脑服务端"
+        )
+    }
+
+    public func probeLiveEngineStatusSync(forceRefresh: Bool = false) -> LiveEngineStatusSnapshot {
+        let baseUrl = resolveBaseUrl()
+        let urlStr = "\(baseUrl)/api/online/live-engine-status" + (forceRefresh ? "?refresh=1" : "")
+        guard let url = URL(string: urlStr) else { return .offline }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 35
+        let sem = DispatchSemaphore(value: 0)
+        var out: LiveEngineStatusSnapshot = .offline
+        session.dataTask(with: req) { data, _, _ in
+            defer { sem.signal() }
+            guard let data = data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let engines = root["engines"] as? [String: Any] else { return }
+            let zp = engines["zhipu"] as? [String: Any]
+            let fl = engines["google_flow"] as? [String: Any]
+            out = LiveEngineStatusSnapshot(
+                reachable: true,
+                zhipuReady: (zp?["ready"] as? Bool) ?? false,
+                zhipuMasked: (zp?["keyMasked"] as? String) ?? "",
+                flowReady: (fl?["ready"] as? Bool) ?? false,
+                flowCredits: (fl?["credits"] as? Int) ?? 0,
+                flowReason: (fl?["reason"] as? String) ?? ""
+            )
+        }.resume()
+        _ = sem.wait(timeout: .now() + 36)
+        return out
+    }
+
+    public func fetchLiveEngineStatus(forceRefresh: Bool = false, completion: @escaping (LiveEngineStatusSnapshot) -> Void) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let snap = self?.probeLiveEngineStatusSync(forceRefresh: forceRefresh) ?? .offline
+            DispatchQueue.main.async { completion(snap) }
+        }
+    }
+
+    public func saveZhipuApiKey(_ apiKey: String, completion: @escaping (Result<LiveEngineStatusSnapshot, Error>) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/live-engine-config") else {
+            completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效地址"])))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["zhipuApiKey": apiKey.trimmingCharacters(in: .whitespacesAndNewlines)])
+        session.dataTask(with: req) { data, _, error in
+            if let error = error {
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            guard let data = data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (root["ok"] as? Bool) == true,
+                  let engines = root["engines"] as? [String: Any] else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "保存失败"])))
+                }
+                return
+            }
+            let zp = engines["zhipu"] as? [String: Any]
+            let fl = engines["google_flow"] as? [String: Any]
+            let snap = LiveEngineStatusSnapshot(
+                reachable: true,
+                zhipuReady: (zp?["ready"] as? Bool) ?? false,
+                zhipuMasked: (zp?["keyMasked"] as? String) ?? "",
+                flowReady: (fl?["ready"] as? Bool) ?? false,
+                flowCredits: (fl?["credits"] as? Int) ?? 0,
+                flowReason: (fl?["reason"] as? String) ?? ""
+            )
+            DispatchQueue.main.async { completion(.success(snap)) }
+        }.resume()
+    }
+
+    func requestPcAiLiveConvertSync(
+        imageData: Data,
+        fileName: String,
+        preference: LiveEnginePreference,
+        mode: String,
+        duration: Double
+    ) -> Data? {
+        guard preference != .localOnly, !imageData.isEmpty else { return nil }
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/live-generate") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 185
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "engine": preference.rawValue,
+            "imageBase64": imageData.base64EncodedString(),
+            "name": fileName,
+            "mode": mode,
+            "duration": duration
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        let sem = DispatchSemaphore(value: 0)
+        var mp4Out: Data?
+        fullImageSession.dataTask(with: req) { data, _, _ in
+            defer { sem.signal() }
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["ok"] as? Bool) == true,
+                  let b64 = json["mp4Base64"] as? String else { return }
+            mp4Out = Data(base64Encoded: b64)
+        }.resume()
+        _ = sem.wait(timeout: .now() + 190)
+        return mp4Out
+    }
+
+    public func reportTransferStats(channel: String, bytes: Int, objects: Int) {
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/transfer-stats/report") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "deviceId": DeviceIdentity.id,
+            "deviceName": DeviceIdentity.name,
+            "channel": channel,
+            "bytes": max(0, bytes),
+            "objects": max(0, objects)
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        session.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    public func fetchPcTransferStats(completion: @escaping ([String: Any]?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/transfer-stats") else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        var req = galleryRead(url)
+        req.timeoutInterval = 6
+        session.dataTask(with: req) { data, response, _ in
+            guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            DispatchQueue.main.async { completion(obj) }
+        }.resume()
     }
 }

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(ImageProcessingAndroid LANGUAGES C CXX)
+set(IPC_BUILD_CLI OFF CACHE BOOL "" FORCE)
+add_subdirectory(../.. core)
+add_library(image_processing_jni SHARED bridge.cpp)
+target_link_libraries(image_processing_jni PRIVATE image_processing_core)
+target_compile_features(image_processing_jni PRIVATE cxx_std_17)

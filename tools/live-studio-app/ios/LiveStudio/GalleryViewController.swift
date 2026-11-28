@@ -28,7 +28,15 @@ final class GalleryViewController: UIViewController,
             let raw = UserDefaults.standard.string(forKey: "livestudio.mode") ?? AutoLiveMotionMode.naturalHold.rawValue
             return AutoLiveMotionMode(rawValue: raw) ?? .naturalHold
         }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "livestudio.mode") }
+        set {
+            let previous = activeMode
+            UserDefaults.standard.set(newValue.rawValue, forKey: "livestudio.mode")
+            if previous != newValue {
+                if newValue == .pushDrift { activeRatio = 1.116; activeDuration = 2.0 }
+                else if previous == .pushDrift { activeRatio = MotionPreset.defaultRatio; activeDuration = MotionPreset.defaultDuration }
+            }
+            refreshLiveModeButton()
+        }
     }
     private var activeTier: LiveQualityTier {
         get {
@@ -59,12 +67,10 @@ final class GalleryViewController: UIViewController,
         set { UserDefaults.standard.set(newValue, forKey: "livestudio.skipExistingLive") }
     }
 
-    private let bottomBar = UIView()
-    private let deleteButton = UIButton(type: .system)
-    private let saveButton = UIButton(type: .system)
-    private let shareButton = UIButton(type: .system)
-    private var collectionBottomToView: NSLayoutConstraint!
-    private var collectionBottomToBar: NSLayoutConstraint!
+    private let liveQuickMenu = LiveQuickMenu()
+    private let liveModeButton = UIButton(type: .system)
+    private lazy var liveModeItem = UIBarButtonItem(customView: liveModeButton)
+    private let bottomDock = SlidingGlassBar(dockMode: true)
 
     private lazy var collectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
@@ -82,9 +88,18 @@ final class GalleryViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         setupLayout()
+        liveModeButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        liveModeButton.layer.cornerRadius = 14
+        liveModeButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        liveModeButton.accessibilityLabel = "实况效果，点击或长按滑动选择"
+        refreshLiveModeButton()
+        liveModeButton.addTarget(self, action: #selector(showEffectPicker), for: .touchUpInside)
+        let liveHold = UILongPressGestureRecognizer(target: self, action: #selector(liveModeHeld(_:)))
+        liveHold.minimumPressDuration = 0.35
+        liveModeButton.addGestureRecognizer(liveHold)
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.30
-        longPress.allowableMovement = 14
+        longPress.minimumPressDuration = 0.26
+        longPress.allowableMovement = 18
         collectionView.addGestureRecognizer(longPress)
 
         panSelectGesture = UIPanGestureRecognizer(target: self, action: #selector(handleSelectionPan(_:)))
@@ -96,75 +111,45 @@ final class GalleryViewController: UIViewController,
     }
 
     private func setupLayout() {
-        bottomBar.translatesAutoresizingMaskIntoConstraints = false
-        bottomBar.backgroundColor = .secondarySystemBackground
-        bottomBar.isHidden = true
-
-        deleteButton.translatesAutoresizingMaskIntoConstraints = false
-        deleteButton.setTitle("删除", for: .normal)
-        deleteButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        deleteButton.backgroundColor = .tertiarySystemFill
-        deleteButton.setTitleColor(.systemRed, for: .normal)
-        deleteButton.layer.cornerRadius = 10
-        deleteButton.addTarget(self, action: #selector(deleteSelectedTapped), for: .touchUpInside)
-
-        saveButton.translatesAutoresizingMaskIntoConstraints = false
-        saveButton.setTitle("存实况", for: .normal)
-        saveButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        saveButton.backgroundColor = .tertiarySystemFill
-        saveButton.setTitleColor(.label, for: .normal)
-        saveButton.layer.cornerRadius = 10
-        saveButton.addTarget(self, action: #selector(saveOnlyTapped), for: .touchUpInside)
-
-        shareButton.translatesAutoresizingMaskIntoConstraints = false
-        shareButton.setTitle("分享实况", for: .normal)
-        shareButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        shareButton.backgroundColor = .systemGreen
-        shareButton.setTitleColor(.white, for: .normal)
-        shareButton.layer.cornerRadius = 10
-        shareButton.addTarget(self, action: #selector(shareTapped), for: .touchUpInside)
+        bottomDock.translatesAutoresizingMaskIntoConstraints = false
+        bottomDock.setSegments([
+            SlidingGlassBar.Segment(title: "删除", accessibilityLabel: "删除选中照片", isDestructive: true),
+            SlidingGlassBar.Segment(title: "保存实况", accessibilityLabel: "保存实况到相册"),
+            SlidingGlassBar.Segment(title: "原图", accessibilityLabel: "分享原图"),
+            SlidingGlassBar.Segment(title: "分享实况", accessibilityLabel: "转换并分享实况", isAccent: true)
+        ], selected: 3)
+        bottomDock.onSelect = { [weak self] idx, _ in
+            guard let self = self, !self.selectedIds.isEmpty else { return }
+            switch idx {
+            case 0: self.deleteSelectedTapped()
+            case 1: self.saveOnlyTapped()
+            case 2: self.shareRawTapped()
+            case 3: self.shareTapped()
+            default: break
+            }
+        }
+        bottomDock.isHidden = true
 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
-        bottomBar.addSubview(deleteButton)
-        bottomBar.addSubview(saveButton)
-        bottomBar.addSubview(shareButton)
         view.addSubview(collectionView)
-        view.addSubview(bottomBar)
-
-        collectionBottomToView = collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        collectionBottomToBar = collectionView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor)
+        view.addSubview(bottomDock)
 
         NSLayoutConstraint.activate([
             collectionView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionBottomToView,
+            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            deleteButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 10),
-            deleteButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 12),
-            deleteButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
-            deleteButton.heightAnchor.constraint(equalToConstant: 44),
-            deleteButton.widthAnchor.constraint(equalTo: saveButton.widthAnchor, multiplier: 0.85),
-
-            saveButton.topAnchor.constraint(equalTo: deleteButton.topAnchor),
-            saveButton.leadingAnchor.constraint(equalTo: deleteButton.trailingAnchor, constant: 8),
-            saveButton.bottomAnchor.constraint(equalTo: deleteButton.bottomAnchor),
-            saveButton.heightAnchor.constraint(equalToConstant: 44),
-            saveButton.widthAnchor.constraint(equalTo: shareButton.widthAnchor, multiplier: 0.72),
-
-            shareButton.topAnchor.constraint(equalTo: deleteButton.topAnchor),
-            shareButton.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 8),
-            shareButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -12),
-            shareButton.bottomAnchor.constraint(equalTo: deleteButton.bottomAnchor),
-            shareButton.heightAnchor.constraint(equalToConstant: 44)
+            bottomDock.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
+            bottomDock.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            bottomDock.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            bottomDock.heightAnchor.constraint(equalToConstant: 52)
         ])
     }
 
     private func updateChrome() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        bottomDock.applyAppearance(darkMode: isDark, glassStyle: true, accentColor: .systemGreen)
         if selectionMode {
             let count = selectedIds.count
             title = "已选 \(count) 张"
@@ -181,15 +166,12 @@ final class GalleryViewController: UIViewController,
                 target: self,
                 action: #selector(toggleSelectAllTapped)
             )
-            bottomBar.isHidden = false
-            collectionBottomToView.isActive = false
-            collectionBottomToBar.isActive = true
+            if let action = navigationItem.rightBarButtonItem { navigationItem.rightBarButtonItems = [action, liveModeItem] }
+            bottomDock.isHidden = false
+            collectionView.contentInset.bottom = 84
+            collectionView.scrollIndicatorInsets.bottom = 84
             let enabled = count > 0
-            [deleteButton, saveButton, shareButton].forEach {
-                $0.isEnabled = enabled
-                $0.alpha = enabled ? 1.0 : 0.45
-            }
-            shareButton.setTitle(count > 0 ? "分享实况 (\(count))" : "分享实况", for: .normal)
+            for idx in 0..<4 { bottomDock.setSegmentEnabled(idx, enabled: enabled) }
         } else {
             title = "实况工坊"
             navigationItem.leftBarButtonItem = nil
@@ -199,9 +181,10 @@ final class GalleryViewController: UIViewController,
                 target: self,
                 action: #selector(showSettings)
             )
-            bottomBar.isHidden = true
-            collectionBottomToBar.isActive = false
-            collectionBottomToView.isActive = true
+            if let action = navigationItem.rightBarButtonItem { navigationItem.rightBarButtonItems = [action, liveModeItem] }
+            bottomDock.isHidden = true
+            collectionView.contentInset.bottom = 8
+            collectionView.scrollIndicatorInsets.bottom = 8
         }
     }
 
@@ -227,7 +210,7 @@ final class GalleryViewController: UIViewController,
         if gestureRecognizer === panSelectGesture {
             guard selectionMode else { return false }
             let vel = panSelectGesture.velocity(in: collectionView)
-            return abs(vel.x) > abs(vel.y) * 1.15
+            return abs(vel.x) > abs(vel.y) * 0.55
         }
         return true
     }
@@ -429,76 +412,92 @@ final class GalleryViewController: UIViewController,
         self.collectionView.reloadData()
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        liveQuickMenu.dismiss()
+        super.viewWillDisappear(animated)
+    }
+
     @objc private func showSettings() {
         let pct = (activeRatio - 1.0) * 100.0
-        let sheet = UIAlertController(title: "设置", message: "静态封面图保持 JPEG/HEIC 原画无损直出", preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "实况动态效果：\(activeMode.title)", style: .default) { [weak self] _ in
-            self?.showEffectPicker()
-        })
-        sheet.addAction(UIAlertAction(title: "动态视频画质：\(activeTier.shortLabel)", style: .default) { [weak self] _ in
-            self?.showQualityTierPicker()
-        })
-        sheet.addAction(UIAlertAction(title: String(format: "微动幅度与时长：%.1f%% · %.1f 秒", pct, activeDuration), style: .default) { [weak self] _ in
-            self?.showStrengthPicker()
-        })
-        sheet.addAction(UIAlertAction(title: "跳过已是实况的照片：\(skipExistingLive ? "已开启" : "已关闭")", style: .default) { [weak self] _ in
+        let labels = [
+            "实况动态效果：\(activeMode.title)",
+            "动态视频画质：\(activeTier.shortLabel)",
+            String(format:"微动幅度与时长：%.1f%% · %.1f 秒",pct,activeDuration),
+            "跳过已有实况：\(skipExistingLive ? "开" : "关")",
+            "处理引擎偏好："+LiveEnginePreference.summary
+        ]
+        liveQuickMenu.show(anchor:liveModeButton,labels:labels,selected:-1) { [weak self] n in
             guard let self = self else { return }
-            self.skipExistingLive = !self.skipExistingLive
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.barButtonItem = navigationItem.rightBarButtonItem
+            switch n {
+            case 0: self.showEffectPicker()
+            case 1: self.showQualityTierPicker()
+            case 2: self.showStrengthPicker()
+            case 3: self.skipExistingLive.toggle()
+            case 4: LiveEngineSettings.show(menu:self.liveQuickMenu,anchor:self.liveModeButton) { }
+            default: break
+            }
         }
-        present(sheet, animated: true)
     }
 
     private func showQualityTierPicker() {
-        let alert = UIAlertController(
-            title: "动态视频画质档位",
-            message: "静态封面图保持原图无损；仅控制动态视频渲染规格。",
-            preferredStyle: .actionSheet
-        )
-        for tier in LiveQualityTier.allCases {
-            let mark = (tier == activeTier) ? "  ✓" : ""
-            alert.addAction(UIAlertAction(title: "\(tier.title)（\(tier.shortLabel)）\(mark)", style: .default) { [weak self] _ in
-                self?.activeTier = tier
-            })
+        let tiers = LiveQualityTier.allCases
+        let labels = tiers.map { "\($0.title)（\($0.shortLabel)）" }
+        liveQuickMenu.show(anchor: liveModeButton, labels: labels, selected: tiers.firstIndex(of: activeTier) ?? 0) { [weak self] idx in
+            self?.activeTier = tiers[idx]
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = alert.popoverPresentationController {
-            pop.barButtonItem = navigationItem.rightBarButtonItem
-        }
-        present(alert, animated: true)
     }
 
-    private func showEffectPicker() {
-        let alert = UIAlertController(title: "实况动态效果", message: nil, preferredStyle: .actionSheet)
-        for mode in MotionPreset.allCases {
-            let mark = (mode == activeMode) ? "  ✓" : ""
-            alert.addAction(UIAlertAction(title: mode.title + mark, style: .default) { [weak self] _ in
-                self?.activeMode = mode
-            })
+    @objc private func showEffectPicker() {
+        let modes = MotionPreset.allCases
+        liveQuickMenu.show(anchor: liveModeButton, labels: modes.map { $0.title },
+                           selected: modes.firstIndex(of: activeMode) ?? 0) { [weak self] i in
+            self?.activeMode = modes[i]
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(alert, animated: true)
+    }
+
+    @objc private func liveModeHeld(_ gesture: UILongPressGestureRecognizer) {
+        let modes = MotionPreset.allCases
+        liveQuickMenu.handle(gesture, labels: modes.map { $0.title },
+                             selected: modes.firstIndex(of: activeMode) ?? 0) { [weak self] i in
+            self?.activeMode = modes[i]
+        }
+    }
+
+    private func refreshLiveModeButton() {
+        let tag: String
+        switch activeMode {
+        case .pushDrift: tag = "推近"
+        case .subtleStill: tag = "静止"
+        case .naturalHold: tag = "手持"
+        case .zoomIn: tag = "拉近"
+        case .zoomOut: tag = "拉远"
+        case .panUp: tag = "上移"
+        case .panDown: tag = "下移"
+        case .panLeft: tag = "左移"
+        case .panRight: tag = "右移"
+        case .handheld: tag = "轻晃"
+        }
+        liveModeButton.setTitle("● LIVE \(tag) ▾", for: .normal)
+        liveModeButton.setTitleColor(UIColor(red: 15/255, green: 135/255, blue: 88/255, alpha: 1), for: .normal)
+        liveModeButton.backgroundColor = UIColor(red: 15/255, green: 169/255, blue: 104/255, alpha: 0.14)
+        liveModeButton.sizeToFit()
     }
 
     private func showStrengthPicker() {
-        let options: [(String, Double, Double)] = [
+        let options: [(String, Double, Double)] = activeMode == .pushDrift ? [
+            ("柔和（5.8% · 2.0秒）", 1.058, 2.0),
+            ("参考原版（11.6% · 2.0秒）", 1.116, 2.0),
+            ("明显（12.0% · 2.2秒）", 1.120, 2.2)
+        ] : [
             ("极微自然（1.0% · 1.3秒）", 1.010, 1.3),
             ("标准推荐（1.8% · 1.6秒）", 1.018, 1.6),
             ("轻柔明显（3.2% · 2.2秒）", 1.032, 2.2)
         ]
-        let alert = UIAlertController(title: "微动幅度与时长", message: nil, preferredStyle: .actionSheet)
-        for (title, ratio, dur) in options {
-            let isCur = abs(activeRatio - ratio) < 0.002
-            alert.addAction(UIAlertAction(title: title + (isCur ? "  ✓" : ""), style: .default) { [weak self] _ in
-                self?.activeRatio = ratio
-                self?.activeDuration = dur
-            })
+        let selected = options.firstIndex { abs(activeRatio - $0.1) < 0.002 } ?? 1
+        liveQuickMenu.show(anchor: liveModeButton, labels: options.map { $0.0 }, selected: selected) { [weak self] idx in
+            self?.activeRatio = options[idx].1
+            self?.activeDuration = options[idx].2
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(alert, animated: true)
     }
 
     @objc private func deleteSelectedTapped() {
@@ -525,6 +524,18 @@ final class GalleryViewController: UIViewController,
     @objc private func saveOnlyTapped() {
         let targets = assets.filter { selectedIds.contains($0.localIdentifier) }
         convertSelectedAssets(targets, shareAfter: false)
+    }
+
+    @objc private func shareRawTapped() {
+        let targets = assets.filter { selectedIds.contains($0.localIdentifier) }
+        guard !targets.isEmpty else { return }
+        requestRawDatas(for: targets) { [weak self] resolved, _ in
+            guard let self = self else { return }
+            let items = resolved.compactMap { UIImage(data: $0.1) }
+            guard !items.isEmpty else { return }
+            let ac = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            self.present(ac, animated: true)
+        }
     }
 
     @objc private func shareTapped() {
@@ -807,7 +818,8 @@ private final class PhotoPreviewViewController: UIViewController {
 
 private final class PhotoCell: UICollectionViewCell {
     let imageView = UIImageView()
-    private let badgeBtn = UIButton(type: .custom)
+    private let badgeHitBtn = UIButton(type: .custom)
+    private let badgeLabel = UILabel()
     private let liveLabel = UILabel()
     var onBadgeTap: (() -> Void)?
 
@@ -818,12 +830,19 @@ private final class PhotoCell: UICollectionViewCell {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(imageView)
 
-        badgeBtn.translatesAutoresizingMaskIntoConstraints = false
-        badgeBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-        badgeBtn.layer.cornerRadius = 12
-        badgeBtn.clipsToBounds = true
-        badgeBtn.addTarget(self, action: #selector(badgeTapped), for: .touchUpInside)
-        contentView.addSubview(badgeBtn)
+        badgeHitBtn.translatesAutoresizingMaskIntoConstraints = false
+        badgeHitBtn.backgroundColor = .clear
+        badgeHitBtn.accessibilityLabel = "选中照片"
+        badgeHitBtn.addTarget(self, action: #selector(badgeTapped), for: .touchUpInside)
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = .systemFont(ofSize: 11.5, weight: .bold)
+        badgeLabel.textAlignment = .center
+        badgeLabel.layer.cornerRadius = 11.5
+        badgeLabel.clipsToBounds = true
+        badgeLabel.isUserInteractionEnabled = false
+        badgeHitBtn.addSubview(badgeLabel)
+        contentView.addSubview(badgeHitBtn)
 
         liveLabel.translatesAutoresizingMaskIntoConstraints = false
         liveLabel.text = " LIVE "
@@ -840,10 +859,15 @@ private final class PhotoCell: UICollectionViewCell {
             imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            badgeBtn.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
-            badgeBtn.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
-            badgeBtn.widthAnchor.constraint(equalToConstant: 24),
-            badgeBtn.heightAnchor.constraint(equalToConstant: 24),
+            badgeHitBtn.topAnchor.constraint(equalTo: contentView.topAnchor),
+            badgeHitBtn.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            badgeHitBtn.widthAnchor.constraint(equalToConstant: 44),
+            badgeHitBtn.heightAnchor.constraint(equalToConstant: 44),
+
+            badgeLabel.topAnchor.constraint(equalTo: badgeHitBtn.topAnchor, constant: 5),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeHitBtn.trailingAnchor, constant: -5),
+            badgeLabel.widthAnchor.constraint(equalToConstant: 23),
+            badgeLabel.heightAnchor.constraint(equalToConstant: 23),
 
             liveLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 5),
             liveLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5)
@@ -857,17 +881,17 @@ private final class PhotoCell: UICollectionViewCell {
     func configure(index: Int?, isLive: Bool) {
         liveLabel.isHidden = !isLive
         if let idx = index {
-            badgeBtn.setTitle("\(idx)", for: .normal)
-            badgeBtn.setTitleColor(.white, for: .normal)
-            badgeBtn.backgroundColor = .systemGreen
-            badgeBtn.layer.borderWidth = 0
+            badgeLabel.text = "\(idx)"
+            badgeLabel.textColor = .white
+            badgeLabel.backgroundColor = .systemGreen
+            badgeLabel.layer.borderWidth = 0
             contentView.layer.borderWidth = 2.5
             contentView.layer.borderColor = UIColor.systemGreen.cgColor
         } else {
-            badgeBtn.setTitle("", for: .normal)
-            badgeBtn.backgroundColor = UIColor.black.withAlphaComponent(0.22)
-            badgeBtn.layer.borderWidth = 1.2
-            badgeBtn.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+            badgeLabel.text = ""
+            badgeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.22)
+            badgeLabel.layer.borderWidth = 1.2
+            badgeLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
             contentView.layer.borderWidth = 0
         }
     }

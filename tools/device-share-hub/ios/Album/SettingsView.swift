@@ -3,6 +3,9 @@ import AudioToolbox
 
 final class SettingsViewController: UITableViewController {
     private let library: WorkLibrary
+    private let liveQuickMenu = LiveQuickMenu()
+    private var engineStatus: OnlineGalleryClient.LiveEngineStatusSnapshot = .offline
+    private var pcTransferStats: [String: Any]?
 
     init(library: WorkLibrary) {
         self.library = library
@@ -15,11 +18,46 @@ final class SettingsViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Cell")
+        refreshLiveEngineStatus(force: false)
+        refreshPcTransferStats()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshLiveEngineStatus(force: false)
+        refreshPcTransferStats()
+    }
+
+    private func refreshPcTransferStats() {
+        OnlineGalleryClient.shared.fetchPcTransferStats { [weak self] stats in
+            self?.pcTransferStats = stats
+            self?.tableView.reloadData()
+        }
+    }
+
+    private func refreshLiveEngineStatus(force: Bool) {
+        OnlineGalleryClient.shared.fetchLiveEngineStatus(forceRefresh: force) { [weak self] snap in
+            self?.engineStatus = snap
+            self?.tableView.reloadData()
+        }
+    }
+
+    private func formattedEngineSummary() -> String {
+        switch LiveEnginePreference.preferred {
+        case .localOnly:
+            return "仅本地硬件无损渲染"
+        case .flowFirst:
+            guard engineStatus.reachable else { return "Google Flow · 电脑离线将自动切本地" }
+            return engineStatus.flowReady ? "Google Flow · 已就绪（\(engineStatus.flowCredits) 积分）" : "Google Flow · 暂不可用（将走本地）"
+        case .zhipuFirst:
+            guard engineStatus.reachable else { return "智谱免费优先 · 电脑离线将自动切本地" }
+            return engineStatus.zhipuReady ? "智谱 CogVideoX-Flash · 已就绪" : "智谱优先 · 待配置免费 Key"
+        }
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int { return 6 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return [7, 2, 2, 2, 1, 5][section]
+        return [9, 2, 2, 2, 2, 5][section]
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -69,13 +107,31 @@ final class SettingsViewController: UITableViewController {
             toggle.addTarget(self, action: #selector(autoLiveSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
         case (0, 5):
-            cell.textLabel?.text = "跨网传输策略"
+            cell.textLabel?.text = "连接方式"
             cell.detailTextLabel?.text = RemoteRelayProfile.transportStrategy.title
             cell.selectionStyle = .default
         case (0, 6):
-            cell.textLabel?.text = "流量与 R2 统计"
-            cell.detailTextLabel?.text = RemoteRelayProfile.load() != nil ? "已授权云端中转 · 点击查看配额与流量" : "查看本机与 R2 免费额度估算"
+            cell.textLabel?.text = "传输用量"
+            let alert80 = (pcTransferStats?["quotaAlert80"] as? Bool) == true
+            let devCount = (pcTransferStats?["devices"] as? [[String: Any]])?.count ?? 0
+            if alert80 {
+                cell.detailTextLabel?.text = "⚠️ R2 免费额度已达 80%！点击查看"
+                cell.detailTextLabel?.textColor = .systemOrange
+            } else if devCount > 0 {
+                cell.detailTextLabel?.text = "已记录 \(devCount) 台设备 · 点击查看各设备与 R2 额度"
+            } else {
+                cell.detailTextLabel?.text = "查看本机记录、团队云端和当前连接"
+            }
             cell.selectionStyle = .default
+        case (0, 7):
+            cell.textLabel?.text = "实况生成方式"
+            cell.detailTextLabel?.text = formattedEngineSummary()
+            cell.selectionStyle = .default
+        case (0, 8):
+            cell.textLabel?.text = "图片加工"
+            cell.detailTextLabel?.text = "设置分享加工、强度和效果预览"
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
         case (1, 0):
             cell.textLabel?.text = "当前文件夹"
             cell.detailTextLabel?.text = library.rootDescription
@@ -108,7 +164,12 @@ final class SettingsViewController: UITableViewController {
             toggle.addTarget(self, action: #selector(vibrationSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
         case (4, 0):
-            cell.textLabel?.text = "外观风格"
+            cell.textLabel?.text = "界面风格"
+            cell.detailTextLabel?.text = AppThemePreferences.currentStyle.title
+            cell.textLabel?.textColor = view.tintColor
+            cell.selectionStyle = .default
+        case (4, 1):
+            cell.textLabel?.text = "显示模式"
             cell.detailTextLabel?.text = AppThemePreferences.currentMode.title
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
@@ -139,11 +200,18 @@ final class SettingsViewController: UITableViewController {
         if indexPath.section == 0 && indexPath.row == 1 {
             promptForDeviceName()
         } else if indexPath.section == 0 && indexPath.row == 4 {
-            showAutoLiveModeChoices()
+            if let cell = tableView.cellForRow(at: indexPath) { showAutoLiveModeChoices(anchor: cell) }
         } else if indexPath.section == 0 && indexPath.row == 5 {
-            showTransportStrategyChoices()
+            let anchor = tableView.cellForRow(at: indexPath) ?? tableView
+            showTransportStrategyChoices(anchor: anchor)
         } else if indexPath.section == 0 && indexPath.row == 6 {
-            showTransferStatsAlert()
+            present(UINavigationController(rootViewController: TransferUsageView()), animated: true)
+        } else if indexPath.section == 0 && indexPath.row == 7 {
+            if let cell = tableView.cellForRow(at: indexPath) {
+                showLiveEngineChoices(anchor: cell)
+            }
+        } else if indexPath.section == 0 && indexPath.row == 8 {
+            present(UINavigationController(rootViewController: ProcessingSettingsView()), animated: true)
         } else if indexPath.section == 1 && indexPath.row == 1 {
             if library.supportsExternalFolderSelection {
                 guard #available(iOS 13.0, *) else { return }
@@ -159,9 +227,14 @@ final class SettingsViewController: UITableViewController {
                 present(UINavigationController(rootViewController: picker), animated: true)
             }
         } else if indexPath.section == 2 {
-            showCleanupChoices(editingMove: indexPath.row == 0)
+            let anchor = tableView.cellForRow(at: indexPath) ?? tableView
+            showCleanupChoices(editingMove: indexPath.row == 0, anchor: anchor)
+        } else if indexPath.section == 4 && indexPath.row == 0 {
+            let anchor = tableView.cellForRow(at: indexPath) ?? tableView
+            showThemeStyleChoices(anchor: anchor)
         } else if indexPath.section == 4 {
-            showThemeModeChoices()
+            let anchor = tableView.cellForRow(at: indexPath) ?? tableView
+            showThemeModeChoices(anchor: anchor)
         } else if indexPath.section == 5 && indexPath.row == 2 {
             AlbumUpdateChecker.check(from: self)
         } else if indexPath.section == 5 && indexPath.row == 3 {
@@ -174,173 +247,154 @@ final class SettingsViewController: UITableViewController {
         }
     }
 
-    private func showTransportStrategyChoices() {
-        let alert = UIAlertController(
-            title: "跨网传输策略",
-            message: "决定电脑与手机在不同网络时的传输通道优先级",
-            preferredStyle: .actionSheet
-        )
+    private func showTransportStrategyChoices(anchor: UIView) {
+        let strategies = RemoteTransportStrategy.allCases
         let current = RemoteRelayProfile.transportStrategy
-        RemoteTransportStrategy.allCases.forEach { strategy in
-            let isCurrent = strategy == current
-            alert.addAction(UIAlertAction(title: strategy.title + (isCurrent ? "  ✓" : ""), style: .default) { [weak self] _ in
-                RemoteRelayProfile.transportStrategy = strategy
-                self?.tableView.reloadData()
-            })
+        liveQuickMenu.show(
+            anchor: anchor,
+            labels: strategies.map { $0.title },
+            selected: strategies.firstIndex(of: current) ?? 0
+        ) { [weak self] idx in
+            RemoteRelayProfile.transportStrategy = strategies[idx]
+            OnlineGalleryClient.shared.invalidateBaseUrl()
+            self?.tableView.reloadData()
+        }
+    }
+
+    private func showLiveEngineChoices(anchor: UIView) {
+        let st = engineStatus
+        let zhipuLabel = st.reachable
+            ? (st.zhipuReady ? "智谱 CogVideoX-Flash（免费 AI · 已就绪）" : "智谱 CogVideoX-Flash（免费 AI · 待配 Key）")
+            : "智谱 CogVideoX-Flash（免费 AI · 连电脑可用）"
+        let localLabel = "仅手机本地无损渲染（0 流量 · 极速）"
+        let flowLabel = st.reachable
+            ? (st.flowReady ? "Google Flow 电脑联动（已就绪 · \(st.flowCredits) 积分）" : "Google Flow 电脑联动（未就绪）")
+            : "Google Flow 电脑联动（连电脑可用）"
+        let labels = [zhipuLabel, localLabel, flowLabel, "配置电脑端智谱免费 API Key…"]
+        let options: [LiveEnginePreference] = [.zhipuFirst, .localOnly, .flowFirst]
+        let selected = options.firstIndex(of: LiveEnginePreference.preferred) ?? 0
+        liveQuickMenu.show(anchor: anchor, labels: labels, selected: selected) { [weak self] idx in
+            guard let self = self else { return }
+            if idx == 3 {
+                self.promptForZhipuApiKey()
+                return
+            }
+            LiveEnginePreference.preferred = options[idx]
+            self.tableView.reloadData()
+            self.refreshLiveEngineStatus(force: true)
+        }
+    }
+
+    private func promptForZhipuApiKey() {
+        let alert = UIAlertController(
+            title: "配置电脑端智谱免费 API Key",
+            message: engineStatus.zhipuReady
+                ? "当前电脑已配置 Key（\(engineStatus.zhipuMasked)）；留空保存可清除。"
+                : "前往 bigmodel.cn 免费注册并创建 API Key，保存后直接写入电脑本机，手机端无需重装。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "粘贴智谱 API Key（cogvideox-flash 免费）"
+            field.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 20, width: 1, height: 1)
-        }
-        present(alert, animated: true)
-    }
-
-    private func showTransferStatsAlert() {
-        let enrolled = RemoteRelayProfile.load() != nil
-        let initialMsg = enrolled
-            ? "正在向 Cloudflare 工作区拉取本月用量与 R2 额度估算…"
-            : "当前尚未获取云端工作区凭证（与电脑同一 Wi-Fi 后将自动授权）。\n\n提示：Cloudflare R2 出站下载流量免费，临时中转文件在接收确认后会自动删除。"
-        let alert = UIAlertController(title: "传输流量与 R2 统计", message: initialMsg, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "确定", style: .default))
-        present(alert, animated: true)
-
-        guard enrolled else { return }
-        DispatchQueue.global(qos: .utility).async {
-            var summary = "拉取云端统计失败（当前可能离线）。"
-            if let session = try? RemoteRelayClient.ensureSession(),
-               let stats = try? RemoteRelayClient.fetchStats(session) {
-                let today = stats["today"] as? [String: Any] ?? [:]
-                let month = stats["month"] as? [String: Any] ?? [:]
-                let r2 = stats["r2"] as? [String: Any] ?? [:]
-                let quotas = r2["quotas"] as? [String: Any] ?? [:]
-                let fmt: (Any?) -> String = { raw in
-                    let b = (raw as? NSNumber)?.doubleValue ?? 0
-                    if b < 1024 { return "\(Int(b)) B" }
-                    if b < 1048576 { return String(format: "%.1f KB", b / 1024.0) }
-                    if b < 1073741824 { return String(format: "%.1f MB", b / 1048576.0) }
-                    return String(format: "%.2f GB", b / 1073741824.0)
+        alert.addAction(UIAlertAction(title: "保存到电脑", style: .default) { [weak self, weak alert] _ in
+            let key = alert?.textFields?.first?.text ?? ""
+            OnlineGalleryClient.shared.saveZhipuApiKey(key) { [weak self] res in
+                guard let self = self else { return }
+                switch res {
+                case .success(let snap):
+                    self.engineStatus = snap
+                    self.tableView.reloadData()
+                case .failure(let err):
+                    let errAlert = UIAlertController(title: "保存失败", message: "请先确认手机与电脑已连通（\(err.localizedDescription)）", preferredStyle: .alert)
+                    errAlert.addAction(UIAlertAction(title: "知道了", style: .default))
+                    self.present(errAlert, animated: true)
                 }
-                let sPct = ((quotas["storageUsageRatio"] as? NSNumber)?.doubleValue ?? 0) * 100.0
-                let aPct = ((quotas["classAUsageRatio"] as? NSNumber)?.doubleValue ?? 0) * 100.0
-                let bPct = ((quotas["classBUsageRatio"] as? NSNumber)?.doubleValue ?? 0) * 100.0
-                let usd = (r2["estimatedCostUsd"] as? NSNumber)?.doubleValue ?? 0
-                let note = (r2["billingNote"] as? String) ?? "预估费用仅供参考，实际账单以 Cloudflare 控制台为准"
-                summary = String(
-                    format: "今日团队流量：%@（R2 %@ / LAN %@）\n本月总流量：%@\nR2 当前驻留：%@（%d 个对象）\n免费额度占用：存储 %.2f%% · A类 %.2f%% · B类 %.2f%%\n预估超额费用：$%.4f USD（R2 出站下载流量免费）\n%@",
-                    fmt(today["bytes"]), fmt(today["r2Bytes"]), fmt(today["lanBytes"]),
-                    fmt(month["bytes"]),
-                    fmt(r2["activeBytes"]), (r2["activeObjects"] as? Int) ?? 0,
-                    sPct, aPct, bPct, usd, note
-                )
             }
-            DispatchQueue.main.async {
-                alert.message = summary
-            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func showThemeStyleChoices(anchor: UIView) {
+        let options: [(AppThemeStyle, String)] = [
+            (.classic, "经典纯色"),
+            (.flclashGlass, "通透玻璃（推荐）")
+        ]
+        let selected = options.firstIndex { $0.0 == AppThemePreferences.currentStyle } ?? 1
+        liveQuickMenu.show(anchor: anchor, labels: options.map { $0.1 }, selected: selected) { [weak self] idx in
+            AppThemePreferences.currentStyle = options[idx].0
+            self?.tableView.reloadData()
         }
     }
 
-    private func showThemeModeChoices() {
-        let alert = UIAlertController(title: "外观风格", message: "选择深色或浅色模式", preferredStyle: .actionSheet)
-        let current = AppThemePreferences.currentMode
+    private func showThemeModeChoices(anchor: UIView) {
         let options: [(AppThemeMode, String)] = [
             (.system, "跟随系统"),
             (.light, "浅色模式"),
             (.dark, "深色模式")
         ]
-        options.forEach { (mode, label) in
-            let isCurrent = mode == current
-            alert.addAction(UIAlertAction(title: label + (isCurrent ? "  ✓" : ""), style: .default) { [weak self] _ in
-                AppThemePreferences.currentMode = mode
-                self?.tableView.reloadData()
-            })
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 20, width: 1, height: 1)
-        }
-        present(alert, animated: true)
-    }
-
-    private func showAutoLiveModeChoices() {
-        let pct = (AutoLivePreferences.motionRatio - 1.0) * 100.0
-        let curTier = AutoLivePreferences.qualityTier
-        let alert = UIAlertController(
-            title: "实况动态效果与画质",
-            message: String(format: "静态原画无损 · %@（%.1f%% · %.1f 秒）", curTier.shortLabel, pct, AutoLivePreferences.motionDuration),
-            preferredStyle: .actionSheet
-        )
-        let current = AutoLivePreferences.motionMode
-        AutoLiveMotionMode.allCases.forEach { mode in
-            let isCurrent = mode == current
-            alert.addAction(UIAlertAction(title: mode.title + (isCurrent ? "  ✓" : ""), style: .default) { [weak self] _ in
-                AutoLivePreferences.motionMode = mode
-                OnlineGalleryClient.shared.syncLiveMotionMode(mode.rawValue)
-                self?.tableView.reloadData()
-            })
-        }
-        alert.addAction(UIAlertAction(title: "动态视频画质：\(curTier.shortLabel)…", style: .default) { [weak self] _ in
-            self?.showAutoLiveQualityTierChoices()
-        })
-        alert.addAction(UIAlertAction(title: "调整微动幅度与时长…", style: .default) { [weak self] _ in
-            self?.showAutoLiveStrengthChoices()
-        })
-        alert.addAction(UIAlertAction(title: "跳过已是实况的照片：\(AutoLivePreferences.skipExistingLive ? "已开启" : "已关闭")", style: .default) { [weak self] _ in
-            AutoLivePreferences.skipExistingLive.toggle()
+        let selected = options.firstIndex { $0.0 == AppThemePreferences.currentMode } ?? 0
+        liveQuickMenu.show(anchor: anchor, labels: options.map { $0.1 }, selected: selected) { [weak self] idx in
+            AppThemePreferences.currentMode = options[idx].0
             self?.tableView.reloadData()
-        })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 20, width: 1, height: 1)
         }
-        present(alert, animated: true)
     }
 
-    private func showAutoLiveQualityTierChoices() {
+    override func viewWillDisappear(_ animated: Bool) {
+        liveQuickMenu.dismiss()
+        super.viewWillDisappear(animated)
+    }
+
+    private func showAutoLiveModeChoices(anchor: UIView) {
+        let modes = AutoLiveMotionMode.allCases
+        let labels = modes.map { $0.title } + ["动态视频画质…", "微动幅度与时长…", "跳过已有实况："+(AutoLivePreferences.skipExistingLive ? "开" : "关")]
+        liveQuickMenu.show(anchor: anchor, labels: labels, selected: modes.firstIndex(of: AutoLivePreferences.motionMode) ?? 0) { [weak self] which in
+            guard let self = self else { return }
+            if which < modes.count {
+                AutoLivePreferences.motionMode = modes[which]
+                OnlineGalleryClient.shared.syncLiveMotionMode(modes[which].rawValue)
+                self.tableView.reloadData()
+            } else if which == modes.count {
+                self.showAutoLiveQualityTierChoices(anchor: anchor)
+            } else if which == modes.count + 1 {
+                self.showAutoLiveStrengthChoices(anchor: anchor)
+            } else {
+                AutoLivePreferences.skipExistingLive.toggle()
+                self.tableView.reloadData()
+            }
+        }
+    }
+
+    private func showAutoLiveQualityTierChoices(anchor: UIView) {
+        let tiers = LiveQualityTier.allCases
         let cur = AutoLivePreferences.qualityTier
-        let alert = UIAlertController(
-            title: "动态视频画质档位",
-            message: "静态封面图保持 JPEG/HEIC 原画无损直出；此设置仅决定动态视频渲染规格。",
-            preferredStyle: .actionSheet
-        )
-        for tier in LiveQualityTier.allCases {
-            let mark = (tier == cur) ? "  ✓" : ""
-            alert.addAction(UIAlertAction(title: "\(tier.title)（\(tier.shortLabel)）\(mark)", style: .default) { [weak self] _ in
-                AutoLivePreferences.qualityTier = tier
-                self?.tableView.reloadData()
-            })
+        liveQuickMenu.show(
+            anchor: anchor,
+            labels: tiers.map { "\($0.title)（\($0.shortLabel)）" },
+            selected: tiers.firstIndex(of: cur) ?? 0
+        ) { [weak self] idx in
+            AutoLivePreferences.qualityTier = tiers[idx]
+            self?.tableView.reloadData()
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 20, width: 1, height: 1)
-        }
-        present(alert, animated: true)
     }
 
-    private func showAutoLiveStrengthChoices() {
-        let options: [(String, Double, Double)] = [
+    private func showAutoLiveStrengthChoices(anchor: UIView) {
+        let options: [(String, Double, Double)] = AutoLivePreferences.motionMode == .pushDrift ? [
+            ("柔和（5.8% · 2.0秒）", 1.058, 2.0),
+            ("参考原版（11.6% · 2.0秒）", 1.116, 2.0),
+            ("明显（12.0% · 2.2秒）", 1.120, 2.2)
+        ] : [
             ("极微自然（1.0% · 1.3秒）", 1.010, 1.3),
             ("标准推荐（1.8% · 1.6秒）", 1.018, 1.6),
             ("轻柔明显（3.2% · 2.2秒）", 1.032, 2.2)
         ]
-        let alert = UIAlertController(title: "微动幅度与时长", message: nil, preferredStyle: .actionSheet)
-        for (label, ratio, dur) in options {
-            let isCur = abs(AutoLivePreferences.motionRatio - ratio) < 0.002
-            alert.addAction(UIAlertAction(title: label + (isCur ? "  ✓" : ""), style: .default) { [weak self] _ in
-                AutoLivePreferences.motionRatio = ratio
-                AutoLivePreferences.motionDuration = dur
-                self?.tableView.reloadData()
-            })
+        let selected = options.firstIndex { abs(AutoLivePreferences.motionRatio - $0.1) < 0.002 } ?? 1
+        liveQuickMenu.show(anchor: anchor, labels: options.map { $0.0 }, selected: selected) { [weak self] idx in
+            AutoLivePreferences.motionRatio = options[idx].1
+            AutoLivePreferences.motionDuration = options[idx].2
+            self?.tableView.reloadData()
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 20, width: 1, height: 1)
-        }
-        present(alert, animated: true)
     }
 
     @objc private func clipboardSyncSwitchChanged(_ sender: UISwitch) {
@@ -375,28 +429,26 @@ final class SettingsViewController: UITableViewController {
         present(alert, animated: true)
     }
 
-    private func showCleanupChoices(editingMove: Bool) {
+    private func showCleanupChoices(editingMove: Bool, anchor: UIView) {
         let current = editingMove ? CleanupPreferences.moveHours : CleanupPreferences.deleteHours
-        let title = editingMove ? "自动移入回收站" : "自动彻底删除"
-        let alert = UIAlertController(title: title, message: "选择后立即保存", preferredStyle: .actionSheet)
-        [(CleanupPreferences.manual, "手动"), (0, "立刻"),
-         (1, "1 小时后"), (3, "3 小时后"),
-         (6, "6 小时后"), (24, "24 小时后")].forEach { preset in
-            let (hours, label) = preset
-            alert.addAction(UIAlertAction(title: label + (hours == current ? "  ✓" : ""),
-                                          style: .default) { [weak self] _ in
-                self?.saveCleanupChoice(hours, editingMove: editingMove)
-            })
+        let presets: [(Int, String)] = [
+            (CleanupPreferences.manual, "手动"),
+            (0, "立刻"),
+            (1, "1 小时后"),
+            (3, "3 小时后"),
+            (6, "6 小时后"),
+            (24, "24 小时后")
+        ]
+        let labels = presets.map { $0.1 } + ["自定义…"]
+        let selected = presets.firstIndex { $0.0 == current } ?? -1
+        liveQuickMenu.show(anchor: anchor, labels: labels, selected: selected) { [weak self] idx in
+            guard let self = self else { return }
+            if idx == presets.count {
+                self.showCustomCleanupHours(editingMove: editingMove, current: current)
+            } else {
+                self.saveCleanupChoice(presets[idx].0, editingMove: editingMove)
+            }
         }
-        alert.addAction(UIAlertAction(title: "自定义…", style: .default) { [weak self] _ in
-            self?.showCustomCleanupHours(editingMove: editingMove, current: current)
-        })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 20, width: 1, height: 1)
-        }
-        present(alert, animated: true)
     }
 
     private func showCustomCleanupHours(editingMove: Bool, current: Int) {

@@ -1,6 +1,24 @@
 import UIKit
 
 enum AppColors {
+    static var albumCopyRedBackground: UIColor {
+        if #available(iOS 13.0, *) {
+            return UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.28, green: 0.18, blue: 0.21, alpha: 1)
+                : UIColor(red: 0.98, green: 0.92, blue: 0.94, alpha: 1) }
+        }
+        return UIColor(red: 0.98, green: 0.92, blue: 0.94, alpha: 1)
+    }
+
+    static var albumCopyRedText: UIColor {
+        if #available(iOS 13.0, *) {
+            return UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.95, green: 0.74, blue: 0.77, alpha: 1)
+                : UIColor(red: 0.52, green: 0.21, blue: 0.26, alpha: 1) }
+        }
+        return UIColor(red: 0.52, green: 0.21, blue: 0.26, alpha: 1)
+    }
+
     static var groupedTableStyle: UITableView.Style {
         if #available(iOS 13.0, *) { return .insetGrouped }
         return .grouped
@@ -277,7 +295,19 @@ enum AppColors {
     }
 }
 
-// MARK: - 主题外观模式（跟随系统、浅色模式、深色模式）
+// MARK: - 主题外观模式（跟随系统、浅色模式、深色模式）与 FlClash 玻璃视觉风格
+enum AppThemeStyle: Int {
+    case classic = 0
+    case flclashGlass = 1
+
+    var title: String {
+        switch self {
+        case .classic: return "经典纯色"
+        case .flclashGlass: return "通透玻璃（推荐）"
+        }
+    }
+}
+
 enum AppThemeMode: Int {
     case system = 0
     case light = 1
@@ -294,6 +324,25 @@ enum AppThemeMode: Int {
 
 enum AppThemePreferences {
     private static let key = "appThemeMode"
+    private static let styleKey = "appThemeStyle"
+
+    static var currentStyle: AppThemeStyle {
+        get {
+            if UserDefaults.standard.object(forKey: styleKey) == nil {
+                return .flclashGlass
+            }
+            let val = UserDefaults.standard.integer(forKey: styleKey)
+            return AppThemeStyle(rawValue: val) ?? .flclashGlass
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: styleKey)
+            NotificationCenter.default.post(name: NSNotification.Name("AppThemeStyleDidChange"), object: nil)
+        }
+    }
+
+    static var isFlClashGlass: Bool {
+        return currentStyle == .flclashGlass
+    }
 
     static var currentMode: AppThemeMode {
         get {

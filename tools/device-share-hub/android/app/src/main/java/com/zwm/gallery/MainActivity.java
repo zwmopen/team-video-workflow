@@ -176,7 +176,9 @@ public final class MainActivity extends Activity {
     private LinearLayout titleCluster;
     private LinearLayout statusRow;
     private TextView statusText;
+    private boolean onlineNeedsApproval;
     private TextView liveStatusPill;
+    private com.zwm.livecore.LiveQuickMenu liveQuickMenu;
     private LinearLayout collapsibleHeader;
     private int collapsibleHeaderExpandedHeight = 0;
     private boolean workHeaderCollapsed = false;
@@ -206,6 +208,19 @@ public final class MainActivity extends Activity {
     private ProgressBar refreshSpinner;
     private TextView refreshIndicatorText;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable refreshOnGalleryNetworkChange = () -> {
+        if (isVisible && this.isOnlineMode && !this.showingOnlineRecycle) refreshOnlineWorks(false);
+    };
+    private final android.net.ConnectivityManager.NetworkCallback galleryNetworkCallback =
+            new android.net.ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(android.net.Network network) { scheduleGalleryNetworkRefresh(); }
+        @Override public void onLost(android.net.Network network) { scheduleGalleryNetworkRefresh(); }
+    };
+
+    private void scheduleGalleryNetworkRefresh() {
+        uiHandler.removeCallbacks(refreshOnGalleryNetworkChange);
+        uiHandler.postDelayed(refreshOnGalleryNetworkChange, 600);
+    }
     private boolean updateReadyPromptShown;
     private final Map<String, Button> categoryButtons = new LinkedHashMap<>();
     private final Map<String, String> categoryLabels = new LinkedHashMap<>();
@@ -223,6 +238,7 @@ public final class MainActivity extends Activity {
     private final Set<String> selectedSeasons = new HashSet<>();
     private final Set<String> selectedFlowTypes = new HashSet<>();
     private int lastThemeMode = -1;
+    private int lastThemeStyle = -1;
     private long lastRemoteViewStateUpdatedAt = 0L;
     // DSH-111：在线相册自动刷新（页面可见时周期探测，服务端有变化才真刷列表）
     private Runnable onlineAutoRefreshRunnable;
@@ -233,10 +249,7 @@ public final class MainActivity extends Activity {
     private boolean isOnlineMode = false;
     private int activeSourceMode = SOURCE_LOCAL;
     private boolean enteredTrashFromOnline = false;
-    private ImageButton sourceModeButton;
-    private ImageButton modePcBtn;
-    private ImageButton modePhoneBtn;
-    private ImageButton modeGalleryBtn;
+    private com.zwm.livecore.SlidingGlassBar modeSlidingBar;
     private PhoneGalleryPane phoneGalleryPane;
     private OnlineGalleryClient.CategoriesResult lastCategoriesResult;
     /** 当前 onlineWorks 是否来自磁盘快照（用于状态栏标注「本地快照」） */
@@ -331,7 +344,7 @@ public final class MainActivity extends Activity {
             }
             if (OnlineService.ACTION_STATUS.equals(intent.getAction())) {
                 String message = intent.getStringExtra("message");
-                if (message != null) statusText.setText(message);
+                if (message != null && !isOnlineMode) statusText.setText(message);
             }
             if (UpdateDownloadReceiver.ACTION_UPDATE_READY.equals(intent.getAction())
                     && !updateReadyPromptShown) {
@@ -353,6 +366,7 @@ public final class MainActivity extends Activity {
         }
         isOnlineMode = (activeSourceMode == SOURCE_ONLINE);
         onlineClient = new OnlineGalleryClient(this);
+        liveQuickMenu = new com.zwm.livecore.LiveQuickMenu(this);
         ensureDeviceId();
         setContentView(ScreenInsets.protect(buildUi()));
         // 恢复上次的在线模式时，立刻开始接收电脑端信标（无需扫描即可拿到地址）
@@ -399,6 +413,9 @@ public final class MainActivity extends Activity {
         } else {
             importSelectedTree(false);
         }
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager != null) manager.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), galleryNetworkCallback);
     }
 
     @SuppressWarnings("UnspecifiedRegisterReceiverFlag")
@@ -406,8 +423,14 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (liveQuickMenu != null) liveQuickMenu.close();
         isVisible = false;
         stopOnlineAutoRefresh();           // DSH-111：退后台立刻停表，不在后台空转耗电
+        uiHandler.removeCallbacks(refreshOnGalleryNetworkChange);
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager != null) {
+            try { manager.unregisterNetworkCallback(galleryNetworkCallback); } catch (IllegalArgumentException ignored) {}
+        }
         onlineClient.stopBeaconListener();   // 退到后台停掉信标监听，回到前台会重新开启
         try { unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) { }
         super.onStop();
@@ -415,6 +438,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (liveQuickMenu != null) liveQuickMenu.close();
         if (workHeaderAnimator != null) {
             workHeaderAnimator.cancel();
             workHeaderAnimator = null;
@@ -432,6 +456,7 @@ public final class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (liveQuickMenu != null && liveQuickMenu.close()) return;
         if (activeSourceMode == SOURCE_GALLERY) {
             if (phoneGalleryPane != null && phoneGalleryPane.handleBack()) return;
             switchToLocalMode();
@@ -527,56 +552,49 @@ public final class MainActivity extends Activity {
         scannedCountText.setPadding(dp(5), dp(5), dp(5), dp(5));
         scannedCountText.setVisibility(View.GONE);
 
-        // 顶部 3 模式直切胶囊：💻 电脑在线 | 📱 手机本地库 | 🖼️ 手机相册
-        LinearLayout modeSwitcherPill = new LinearLayout(this);
-        modeSwitcherPill.setOrientation(LinearLayout.HORIZONTAL);
-        modeSwitcherPill.setGravity(Gravity.CENTER_VERTICAL);
-        modeSwitcherPill.setPadding(dp(3), dp(3), dp(3), dp(3));
-        modeSwitcherPill.setBackground(roundWithStroke(ThemePalette.getPillBg(this), 21, ThemePalette.getCardStroke(this)));
-
-        modePcBtn = pillModeButton(R.drawable.ic_mode_pc, "电脑在线作品（长按配服务器）");
-        modePcBtn.setOnClickListener(v -> selectSourceMode(SOURCE_ONLINE));
-        modePcBtn.setOnLongClickListener(v -> {
-            showOnlineStatusOrConfigDialog();
-            return true;
+        // 顶部 3 模式直切滑块胶囊（FlClash 玻璃滑块，支持点击与左右滑动）：💻 电脑在线 | 📱 手机本地库 | 🖼️ 手机相册
+        modeSlidingBar = new com.zwm.livecore.SlidingGlassBar(this, false);
+        modeSlidingBar.setSegments(new com.zwm.livecore.SlidingGlassBar.Segment[]{
+                new com.zwm.livecore.SlidingGlassBar.Segment("", "电脑在线作品（长按配服务器）", getDrawable(R.drawable.ic_mode_pc), false, false),
+                new com.zwm.livecore.SlidingGlassBar.Segment("", "手机本地作品库", getDrawable(R.drawable.ic_mode_phone), false, false),
+                new com.zwm.livecore.SlidingGlassBar.Segment("", "手机相册（本地图片与实况工坊）", getDrawable(R.drawable.ic_mode_gallery), false, false)
+        }, activeSourceMode == SOURCE_ONLINE ? 0 : (activeSourceMode == SOURCE_GALLERY ? 2 : 1));
+        modeSlidingBar.setOnSegmentSelectedListener((idx, fromScrub) -> {
+            int nextMode = idx == 0 ? SOURCE_ONLINE : (idx == 2 ? SOURCE_GALLERY : SOURCE_LOCAL);
+            if (fromScrub && nextMode == activeSourceMode) return;
+            selectSourceMode(nextMode);
         });
-
-        modePhoneBtn = pillModeButton(R.drawable.ic_mode_phone, "手机本地作品库");
-        modePhoneBtn.setOnClickListener(v -> selectSourceMode(SOURCE_LOCAL));
-        sourceModeButton = modePhoneBtn;
-
-        modeGalleryBtn = pillModeButton(R.drawable.ic_mode_gallery, "手机相册（本地图片与实况工坊）");
-        modeGalleryBtn.setOnClickListener(v -> selectSourceMode(SOURCE_GALLERY));
-
-        LinearLayout.LayoutParams pmLp1 = new LinearLayout.LayoutParams(dp(34), dp(32));
-        LinearLayout.LayoutParams pmLp2 = new LinearLayout.LayoutParams(dp(34), dp(32));
-        pmLp2.setMargins(dp(2), 0, dp(2), 0);
-        LinearLayout.LayoutParams pmLp3 = new LinearLayout.LayoutParams(dp(34), dp(32));
-        modeSwitcherPill.addView(modePcBtn, pmLp1);
-        modeSwitcherPill.addView(modePhoneBtn, pmLp2);
-        modeSwitcherPill.addView(modeGalleryBtn, pmLp3);
+        modeSlidingBar.setOnSegmentLongPressListener(idx -> {
+            if (idx == 0) {
+                showOnlineStatusOrConfigDialog();
+                return true;
+            }
+            return false;
+        });
         updateSourceModeButtonStyle();
-        titleRow.addView(modeSwitcherPill, new LinearLayout.LayoutParams(-2, -2));
+        titleRow.addView(modeSlidingBar, new LinearLayout.LayoutParams(-2, dp(40)));
 
         titleRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        modeButton = compactToolbarButton(R.drawable.ic_file_folder, "切换到文件浏览");
+        modeButton = compactToolbarButton(R.drawable.ic_file_folder, "文件浏览");
+        modeButton.setVisibility(isOnlineMode ? View.GONE : View.VISIBLE);
         modeButton.setOnClickListener(v -> {
-            if (isOnlineMode) {
-                showTrash();
-            } else if (fileMode) {
+            if (fileMode) {
                 showWorksMode();
             } else {
                 showFileMode();
             }
         });
-        titleRow.addView(modeButton, compactIconParams(false));
+        LinearLayout topActions = new LinearLayout(this);
+        topActions.setGravity(Gravity.CENTER_VERTICAL);
+        topActions.setBackground(round(ThemePalette.getPillBg(this), 22));
+        titleRow.addView(topActions, new LinearLayout.LayoutParams(-2, -2));
         ImageButton transfer = compactToolbarButton(R.drawable.ic_album_transfer, "传送文件");
         transfer.setOnClickListener(v -> {
             toast("文件传输");
             startActivity(new Intent(this, TransferActivity.class));
         });
-        titleRow.addView(transfer, compactIconParams(true));
+        topActions.addView(transfer, compactIconParams(false));
 
         leftModeButton = compactToolbarButton(R.drawable.ic_album_refresh, "刷新作品");
         leftModeButton.setVisibility(View.GONE);
@@ -597,11 +615,13 @@ public final class MainActivity extends Activity {
                 importSelectedTree(true);
             }
         });
-        titleRow.addView(leftModeButton, compactIconParams(true));
         rightModeButton = compactToolbarButton(R.drawable.ic_album_trash, "回收站");
         rightModeButton.setVisibility(View.VISIBLE);
         rightModeButton.setOnClickListener(v -> {
-            if (fileMode) {
+            if (activeSourceMode == SOURCE_GALLERY) {
+                selectSourceMode(SOURCE_LOCAL);
+                showTrash();
+            } else if (fileMode) {
                 leaveFileMode();
                 toast("回收站");
                 showTrash();
@@ -618,37 +638,42 @@ public final class MainActivity extends Activity {
                 showTrash();
             }
         });
-        titleRow.addView(rightModeButton, compactIconParams(true));
+        topActions.addView(rightModeButton, compactIconParams(false));
         ImageButton settings = compactToolbarButton(R.drawable.ic_album_settings, "设置");
         settings.setOnClickListener(v -> {
             toast("设置");
             startActivity(new Intent(this, SettingsActivity.class));
         });
-        titleRow.addView(settings, compactIconParams(true));
+        topActions.addView(settings, compactIconParams(false));
         categoryBar = new LinearLayout(this);
         categoryBar.setOrientation(LinearLayout.HORIZONTAL);
         categoryBar.setGravity(Gravity.CENTER_VERTICAL);
-        categoryBar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        categoryBar.setClipChildren(false);
+        categoryBar.setPadding(dp(2), 0, dp(2), 0);
 
         categoryScrollView = new HorizontalScrollView(this);
         categoryScrollView.setHorizontalScrollBarEnabled(false);
         categoryScrollView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        categoryScrollView.addView(categoryBar, new FrameLayout.LayoutParams(-2, -1));
+        categoryScrollView.setClipChildren(false);
+        categoryScrollView.setClipToPadding(false);
+        categoryScrollView.addView(categoryBar, new FrameLayout.LayoutParams(-2, -2));
 
         categorySelector = new FrameLayout(this);
-        categorySelector.setBackground(round(ThemePalette.isDarkMode(this) ? Color.rgb(28, 28, 30) : Color.rgb(232, 234, 233), 11));
-        categorySelector.addView(categoryScrollView, new FrameLayout.LayoutParams(-1, dp(36)));
+        categorySelector.setClipChildren(false);
+        categorySelector.setClipToPadding(false);
+        categorySelector.addView(categoryScrollView, new FrameLayout.LayoutParams(-1, -2));
 
         searchBar = new LinearLayout(this);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
-        searchBar.setBackground(roundWithStroke(ThemePalette.getCardBg(this), 12, ThemePalette.getCardStroke(this)));
-        searchBar.setPadding(dp(10), 0, dp(6), 0);
+        searchBar.setMinimumHeight(dp(38));
+        searchBar.setBackground(round(ThemePalette.getCardBg(this), 12));
+        searchBar.setPadding(dp(10), dp(4), dp(6), dp(4));
 
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_album_search);
         searchIcon.setImageTintList(ColorStateList.valueOf(ThemePalette.getTextSecondary(this)));
-        LinearLayout.LayoutParams sIconParams = new LinearLayout.LayoutParams(dp(18), dp(18));
+        LinearLayout.LayoutParams sIconParams = new LinearLayout.LayoutParams(dp(16), dp(16));
         sIconParams.setMargins(0, 0, dp(6), 0);
         searchBar.addView(searchIcon, sIconParams);
 
@@ -656,12 +681,13 @@ public final class MainActivity extends Activity {
         searchInput.setHint(isOnlineMode ? "搜索标题/地点" : "搜索标题/文件夹");
         searchInput.setHintTextColor(ThemePalette.getTextMuted(this));
         searchInput.setTextColor(ThemePalette.getTextPrimary(this));
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         searchInput.setBackground(null);
         searchInput.setSingleLine(true);
         searchInput.setEllipsize(TextUtils.TruncateAt.END);
         searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        searchInput.setPadding(0, dp(4), 0, dp(4));
+        searchInput.setIncludeFontPadding(false);
+        searchInput.setPadding(0, dp(2), 0, dp(2));
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -718,48 +744,38 @@ public final class MainActivity extends Activity {
                 .getStringSet(PREF_ONLINE_FILTER_FLOWS, null);
         if (savedFlows != null) selectedFlowTypes.addAll(savedFlows);
 
-        // ---- 1. 视图切换按钮（固定二字「视图▾」，点击选 图标/列表/对比） ----
+        // ---- 1. 视图切换按钮（紧凑嵌入式，支持点击与长按滑选） ----
         currentViewMode = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getString(PREF_ONLINE_VIEW_MODE, DEFAULT_ONLINE_VIEW_MODE);
         viewModeButton = new Button(this);
-        viewModeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         viewModeButton.setContentDescription("视图切换 (图标/列表/对比)");
         updateViewModeButtonStyle();
         LinearLayout.LayoutParams sViewModeParams = new LinearLayout.LayoutParams(
-                dp(48), dp(30));
-        sViewModeParams.setMargins(dp(2), 0, dp(1), 0);
-        viewModeButton.setPadding(0, 0, 0, 0);
-        viewModeButton.setOnClickListener(v -> showViewModeMenu());
-        viewModeButton.setOnLongClickListener(v -> {
-            cycleViewMode();
-            return true;
-        });
+                dp(44), dp(25));
+        sViewModeParams.setMargins(dp(2), 0, dp(2), 0);
+        liveQuickMenu.attachTapAndHold(viewModeButton, this::showViewModeMenu);
         searchBar.addView(viewModeButton, sViewModeParams);
 
         // ---- 2. 筛选按钮（春夏秋冬季节 + 流量场景多选，选中显示「筛选(N)」且翡翠绿高亮） ----
         filterButton = new Button(this);
-        filterButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         filterButton.setContentDescription("作品标签筛选 (春夏秋冬/流量场景)");
         updateFilterButtonStyle();
         LinearLayout.LayoutParams sFilterParams = new LinearLayout.LayoutParams(
-                dp(48), dp(30));
-        sFilterParams.setMargins(dp(1), 0, dp(1), 0);
-        filterButton.setPadding(0, 0, 0, 0);
+                dp(46), dp(25));
+        sFilterParams.setMargins(dp(1), 0, dp(2), 0);
         filterButton.setOnClickListener(v -> showOnlineFilterDialog());
         searchBar.addView(filterButton, sFilterParams);
 
-        // ---- 3. 排序按钮（固定二字「排序▾」，点击选 6 种排序方式） ----
+        // ---- 3. 排序按钮（紧凑嵌入式，支持点击与长按滑选） ----
         currentSortKey = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getString(PREF_ONLINE_SORT_KEY, DEFAULT_ONLINE_SORT);
         sortKeyButton = new Button(this);
-        sortKeyButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         sortKeyButton.setContentDescription("排序方式（DSH-109）");
         updateSortKeyButtonStyle();
         LinearLayout.LayoutParams sSortParams = new LinearLayout.LayoutParams(
-                dp(48), dp(30));
-        sSortParams.setMargins(dp(1), 0, dp(2), 0);
-        sortKeyButton.setPadding(0, 0, 0, 0);
-        sortKeyButton.setOnClickListener(v -> showSortKeyMenu());
+                dp(44), dp(25));
+        sSortParams.setMargins(dp(1), 0, dp(1), 0);
+        liveQuickMenu.attachTapAndHold(sortKeyButton, this::showSortKeyMenu);
         searchBar.addView(sortKeyButton, sSortParams);
 
         // ---- 在线回收站双 Tab（已发送 / 已标记垃圾）：默认隐藏，点顶栏「回收站」才出现 ----
@@ -805,8 +821,23 @@ public final class MainActivity extends Activity {
         statusText.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         statusText.setSingleLine(true);
         statusText.setEllipsize(TextUtils.TruncateAt.END);
-        statusText.setBackground(round(ThemePalette.getPillBg(MainActivity.this), 14));
-        statusText.setPadding(dp(10), dp(6), dp(10), dp(6));
+        statusText.setPadding(dp(6), dp(4), dp(4), dp(4));
+        statusText.setOnClickListener(view -> {
+            if (!isOnlineMode || !onlineNeedsApproval) return;
+            boolean paired = RemoteRelayProfile.isEnrolled(this);
+            new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                    .setTitle("电脑相册未授权")
+                    .setMessage(paired
+                            ? "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"
+                            : "连接电脑所在的 Wi-Fi，点「申请访问」。电脑批准后，再点一次即可连接。")
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton(paired ? "检查授权" : "申请访问", (dialog, which) -> {
+                        if (paired) refreshOnlineWorks(true);
+                        else requestAlbumAccess();
+                    })
+                    .show();
+        });
+        statusText.setClickable(false);
 
         liveStatusPill = text("", 11, true);
         liveStatusPill.setSingleLine(true);
@@ -817,23 +848,25 @@ public final class MainActivity extends Activity {
             boolean next = !OnlineService.isAutoLiveOnShareEnabled(MainActivity.this);
             OnlineService.setAutoLiveOnShareEnabled(MainActivity.this, next);
             refreshWorkLiveBadge();
+        if (phoneGalleryPane != null) phoneGalleryPane.refreshLiveChip();
             toast(next
                     ? ("已开启分享自动转实况 · " + OnlineService.getAutoLiveMotionTitle(OnlineService.getAutoLiveMotionMode(MainActivity.this)))
                     : "已关闭分享自动转实况（将按原静图分享）");
         });
-        liveStatusPill.setOnLongClickListener(v -> {
-            showQuickLiveModeDialog();
-            return true;
-        });
+        if (liveQuickMenu == null) liveQuickMenu = new com.zwm.livecore.LiveQuickMenu(this);
+        liveQuickMenu.attach(liveStatusPill, this::showQuickLiveModeDialog);
 
         statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.addView(leftModeButton, compactIconParams(false));
+        statusRow.addView(modeButton, compactIconParams(false));
         statusRow.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
         LinearLayout.LayoutParams livePillParams = new LinearLayout.LayoutParams(-2, -2);
         livePillParams.setMargins(dp(6), 0, 0, 0);
         statusRow.addView(liveStatusPill, livePillParams);
         refreshWorkLiveBadge();
+        if (phoneGalleryPane != null) phoneGalleryPane.refreshLiveChip();
         // 【0.8.43 修】statusText 不再 add 到滚动 root 末尾（之前会被作品列表推到底部屏幕外），
         // 改为由 buildUi() 末尾的 frozenLayout.addView 统一加到 titleRow 之下，
         // 做真正的 sticky 顶部状态栏。
@@ -938,7 +971,7 @@ public final class MainActivity extends Activity {
         collapsibleHeader.setOrientation(LinearLayout.VERTICAL);
         collapsibleHeader.setClipChildren(true);
         collapsibleHeader.setClipToPadding(true);
-        LinearLayout.LayoutParams categoryParams = new LinearLayout.LayoutParams(-1, dp(36));
+        LinearLayout.LayoutParams categoryParams = new LinearLayout.LayoutParams(-1, -2);
         categoryParams.setMargins(dp(12), 0, dp(12), dp(4));
         collapsibleHeader.addView(categorySelector, categoryParams);
         // 【DSH-108】搜索框挪到分类按钮之下，与 iOS「分类文件夹之下才是搜索框」对齐
@@ -959,6 +992,20 @@ public final class MainActivity extends Activity {
         quickParams.setMargins(0, 0, dp(22), dp(24));
         frame.addView(quickTrashButton, quickParams);
         return frame;
+    }
+
+    private void requestAlbumAccess() {
+        RemoteRelayClient.requestLanAlbumAccess(this, onlineClient.resolveBaseUrl(), new OnlineGalleryClient.Callback<Boolean>() {
+            @Override public void onSuccess(Boolean approved) {
+                if (!isOnlineMode || isFinishing()) return;
+                if (approved) refreshOnlineWorks(true);
+                else toast("申请已送达，请在电脑左上角批准");
+            }
+
+            @Override public void onError(Exception error) {
+                if (isOnlineMode && !isFinishing()) toast("申请未完成，请确认电脑在线并连接同一 Wi-Fi");
+            }
+        });
     }
 
     private void updateTitleClusterVisibility() {
@@ -983,23 +1030,28 @@ public final class MainActivity extends Activity {
 
     private void showQuickLiveModeDialog() {
         String curMode = OnlineService.getAutoLiveMotionMode(this);
-        int checked = 0;
-        String[] labels = new String[OnlineService.AUTO_LIVE_MODE_IDS.length];
+        int checked = OnlineService.isAutoLiveOnShareEnabled(this) ? -1 : OnlineService.AUTO_LIVE_MODE_IDS.length;
+        String[] labels = new String[OnlineService.AUTO_LIVE_MODE_IDS.length + 1];
+        labels[labels.length - 1] = "关闭自动实况";
         for (int i = 0; i < OnlineService.AUTO_LIVE_MODE_IDS.length; i++) {
-            if (OnlineService.AUTO_LIVE_MODE_IDS[i].equals(curMode)) checked = i;
-            labels[i] = OnlineService.AUTO_LIVE_MODE_TITLES[i] + "\n" + OnlineService.AUTO_LIVE_MODE_DESCS[i];
+            if (OnlineService.isAutoLiveOnShareEnabled(this) && OnlineService.AUTO_LIVE_MODE_IDS[i].equals(curMode)) checked = i;
+            labels[i] = OnlineService.AUTO_LIVE_MODE_TITLES[i];
         }
-        new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                .setTitle("选择分享自动转实况效果")
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    OnlineService.setAutoLiveMotionMode(this, OnlineService.AUTO_LIVE_MODE_IDS[which]);
-                    OnlineService.setAutoLiveOnShareEnabled(this, true);
-                    refreshWorkLiveBadge();
-                    toast("已启用：" + OnlineService.AUTO_LIVE_MODE_TITLES[which]);
-                    d.dismiss();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        liveQuickMenu.show(liveStatusPill, labels, checked, which -> {
+            if (which == labels.length - 1) {
+                OnlineService.setAutoLiveOnShareEnabled(this, false);
+                refreshWorkLiveBadge();
+        if (phoneGalleryPane != null) phoneGalleryPane.refreshLiveChip();
+                toast("已关闭分享自动转实况");
+                return;
+            }
+            String chosen = OnlineService.AUTO_LIVE_MODE_IDS[which];
+            OnlineService.setAutoLiveMotionMode(this, chosen);
+            OnlineService.setAutoLiveOnShareEnabled(this, true);
+            refreshWorkLiveBadge();
+        if (phoneGalleryPane != null) phoneGalleryPane.refreshLiveChip();
+            toast("已启用：" + OnlineService.getAutoLiveMotionTitle(chosen));
+        });
     }
 
     private void handleWorkScrollHeader(int scrollY, int oldScrollY) {
@@ -1411,26 +1463,19 @@ public final class MainActivity extends Activity {
     }
 
     private void showSortKeyMenu() {
-        android.widget.PopupMenu popup = new android.widget.PopupMenu(new android.view.ContextThemeWrapper(this, ThemePalette.popupThemeRes(this)), sortKeyButton);
-        for (String[] pair : SORT_MENU) {
-            android.view.MenuItem mi = popup.getMenu().add(pair[1]);
-            // 给当前选中的排序打勾（视觉状态显示）
-            if (pair[0].equals(currentSortKey)) {
-                mi.setCheckable(true);
-                mi.setChecked(true);
+        String[] labels = new String[SORT_MENU.length];
+        int checked = 0;
+        for (int i = 0; i < SORT_MENU.length; i++) {
+            labels[i] = SORT_MENU[i][1];
+            if (SORT_MENU[i][0].equals(currentSortKey)) {
+                checked = i;
             }
         }
-        popup.setOnMenuItemClickListener(item -> {
-            CharSequence title = item.getTitle();
-            for (String[] pair : SORT_MENU) {
-                if (pair[1].contentEquals(title)) {
-                    applySortKeyChange(pair[0]);
-                    return true;
-                }
+        liveQuickMenu.show(sortKeyButton, labels, checked, which -> {
+            if (which >= 0 && which < SORT_MENU.length) {
+                applySortKeyChange(SORT_MENU[which][0]);
             }
-            return false;
         });
-        popup.show();
     }
 
     private void sortOnlineWorks(List<OnlineWorkEntry> list, String sortKey) {
@@ -1495,28 +1540,19 @@ public final class MainActivity extends Activity {
     }
 
     private void showViewModeMenu() {
-        android.widget.PopupMenu popup = new android.widget.PopupMenu(new android.view.ContextThemeWrapper(this, ThemePalette.popupThemeRes(this)), viewModeButton);
         // The current renderer keeps one work card per row and enlarges its thumbnail strip.
         // Keep the menu text truthful until a real two-column card layout is implemented.
-        android.view.MenuItem miGrid = popup.getMenu().add("🔲 图标视图（大图缩略图）");
-        android.view.MenuItem miList = popup.getMenu().add("📑 列表视图（单列紧凑清单）");
-        android.view.MenuItem miComp = popup.getMenu().add("🆚 对比视图（素材 vs 成品并排）");
-
-        if ("grid".equals(currentViewMode)) { miGrid.setCheckable(true); miGrid.setChecked(true); }
-        else if ("list".equals(currentViewMode)) { miList.setCheckable(true); miList.setChecked(true); }
-        else if ("compare".equals(currentViewMode)) { miComp.setCheckable(true); miComp.setChecked(true); }
-
-        popup.setOnMenuItemClickListener(item -> {
-            CharSequence title = item.getTitle();
-            if (title != null) {
-                if (title.toString().contains("列表")) applyViewMode("list", false);
-                else if (title.toString().contains("对比")) applyViewMode("compare", false);
-                else applyViewMode("grid", false);
-                return true;
-            }
-            return false;
+        String[] labels = {
+                "🔲 图标视图（大图缩略图）",
+                "📑 列表视图（单列紧凑清单）",
+                "🆚 对比视图（素材 vs 成品并排）"
+        };
+        int checked = "list".equals(currentViewMode) ? 1 : ("compare".equals(currentViewMode) ? 2 : 0);
+        liveQuickMenu.show(viewModeButton, labels, checked, which -> {
+            if (which == 1) applyViewMode("list", false);
+            else if (which == 2) applyViewMode("compare", false);
+            else applyViewMode("grid", false);
         });
-        popup.show();
     }
 
     private void cycleViewMode() {
@@ -1573,48 +1609,50 @@ public final class MainActivity extends Activity {
         return "精准流量团建";
     }
 
+    private void styleCompactSearchPill(Button btn, boolean active) {
+        btn.setStateListAnimator(null);
+        btn.setAllCaps(false);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        btn.setIncludeFontPadding(false);
+        btn.setMinHeight(0);
+        btn.setMinimumHeight(0);
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(dp(4), 0, dp(4), 0);
+        btn.setElevation(0);
+        btn.setSingleLine(true);
+        if (active) {
+            btn.setTextColor(Color.WHITE);
+            btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 8));
+        } else {
+            boolean dark = ThemePalette.isDarkMode(this);
+            btn.setTextColor(dark ? Color.rgb(184, 190, 200) : Color.rgb(72, 80, 76));
+            btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+            btn.setBackground(roundWithStroke(
+                    dark ? Color.rgb(42, 44, 50) : Color.rgb(240, 243, 241), 8,
+                    dark ? Color.rgb(60, 64, 72) : Color.rgb(220, 224, 222)));
+        }
+    }
+
     private void updateViewModeButtonStyle() {
         if (viewModeButton == null) return;
         viewModeButton.setText("视图▾");
-        if (!DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode)) {
-            styleNeumorphicButton(viewModeButton, STYLE_PRIMARY_GREEN);
-        } else {
-            styleNeumorphicButton(viewModeButton, STYLE_MUTED_GRAY);
-        }
-        viewModeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        viewModeButton.setMinHeight(0);
-        viewModeButton.setMinimumHeight(0);
-        viewModeButton.setPadding(0, 0, 0, 0);
+        styleCompactSearchPill(viewModeButton, !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode));
     }
 
     private void updateSortKeyButtonStyle() {
         if (sortKeyButton == null) return;
         sortKeyButton.setText("排序▾");
-        if (!DEFAULT_ONLINE_SORT.equals(currentSortKey)) {
-            styleNeumorphicButton(sortKeyButton, STYLE_PRIMARY_GREEN);
-        } else {
-            styleNeumorphicButton(sortKeyButton, STYLE_MUTED_GRAY);
-        }
-        sortKeyButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        sortKeyButton.setMinHeight(0);
-        sortKeyButton.setMinimumHeight(0);
-        sortKeyButton.setPadding(0, 0, 0, 0);
+        styleCompactSearchPill(sortKeyButton, !DEFAULT_ONLINE_SORT.equals(currentSortKey));
     }
 
     private void updateFilterButtonStyle() {
         if (filterButton == null) return;
         int activeCount = selectedSeasons.size() + selectedFlowTypes.size();
-        if (activeCount > 0) {
-            filterButton.setText("筛选(" + activeCount + ")");
-            styleNeumorphicButton(filterButton, STYLE_PRIMARY_GREEN);
-        } else {
-            filterButton.setText("筛选▾");
-            styleNeumorphicButton(filterButton, STYLE_MUTED_GRAY);
-        }
-        filterButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        filterButton.setMinHeight(0);
-        filterButton.setMinimumHeight(0);
-        filterButton.setPadding(0, 0, 0, 0);
+        filterButton.setText(activeCount > 0 ? "筛选(" + activeCount + ")" : "筛选▾");
+        styleCompactSearchPill(filterButton, activeCount > 0);
     }
 
     private void updatePillStyle(Button btn, boolean selected) {
@@ -2145,14 +2183,16 @@ public final class MainActivity extends Activity {
         } else if (selecting) {
             card.addView(action, new LinearLayout.LayoutParams(-1, dp(44)));
         } else {
+            card.addView(albumLabelRow(work.workLabels, work.images.size()));
             FlowLayout platformRow = new FlowLayout(this);
             platformRow.setClipChildren(false);
             platformRow.setClipToPadding(false);
             // 【2026-09-23】版本按钮 = 解析结果的**原始顺序**（文案.txt 里版本块的先后顺序），
             // 不排序、不摘项。按钮的 height 用 WRAP_CONTENT：单行时由 `styleNeumorphicButton`
             // 的 `setMinHeight(dp(36))` 兜底 36dp，需要折成两行时自动长高，不会被裁。
-            platformRow.setHorizontalSpacing(dp(8));
-            platformRow.setVerticalSpacing(dp(8));
+            platformRow.setCenterRows(true);
+            platformRow.setHorizontalSpacing(dp(4));
+            platformRow.setVerticalSpacing(dp(4));
             List<PlatformCopyParser.AvailableItem> rawPlatforms =
                     PlatformCopyParser.parseAvailablePlatforms(work.text);
             List<PlatformCopyParser.AvailableItem> availablePlatforms =
@@ -2166,49 +2206,45 @@ public final class MainActivity extends Activity {
                         || item.platform == PlatformCopyParser.Platform.XHS_3) {
                     clickCount = work.xhsShareCount;
                 }
-                Button btn = compactButton(item.buttonLabel, clickCount == 0);
-                btn.setContentDescription(item.buttonLabel + "，已使用 " + clickCount + " 次");
-                final int finalClickCount = clickCount;
+                boolean numbered = PlatformCopyParser.albumSlot(item.buttonLabel) != 0;
+                Button btn = albumCopyButton(item, numbered
+                        ? work.usedCopyVersions.contains(item.buttonLabel) : clickCount > 0);
                 final String copyForPlatform = (item.copyText != null && !item.copyText.isEmpty())
                         ? item.copyText : PlatformCopyParser.extractPlatformCopy(work.text, item.platform);
                 btn.setOnClickListener(v -> {
-                    markPlatformButtonClicked(btn, item.buttonLabel, finalClickCount);
                     openShare(work, item.buttonLabel, copyForPlatform);
                 });
                 btn.setOnLongClickListener(v -> {
                     showCopyPreviewDialog(work.name, item.buttonLabel, copyForPlatform, () -> {
-                        markPlatformButtonClicked(btn, item.buttonLabel, finalClickCount);
-                        openShare(work, item.buttonLabel, copyForPlatform);
+                            openShare(work, item.buttonLabel, copyForPlatform);
                     });
                     return true;
                 });
                 platformRow.addView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             Button reset = new Button(this);
-            reset.setText("重置状态");
-            styleNeumorphicButton(reset, STYLE_MUTED_GRAY);
+            styleAlbumAction(reset, "↺ 重置状态", false);
             reset.setContentDescription("重置作品状态为未发布");
             reset.setOnClickListener(v -> confirmResetWork(work.id));
             Button delete = new Button(this);
-            delete.setText("删除");
-            styleNeumorphicButton(delete, STYLE_DANGER_WHITE);
+            styleAlbumAction(delete, "× 删除", true);
             delete.setContentDescription("删除作品，移到回收站");
             delete.setOnClickListener(v -> confirmMoveWorkToTrash(work.id));
             // 本地作品底部三按钮与在线卡片保持同一顺序与居中布局。
             String localPath = work.directory != null ? work.directory.getAbsolutePath() : "";
             Button copyPath = copyPathButton(localPath, "手机本地作品");
+            styleAlbumAction(copyPath, "▣ 复制路径", false);
             LinearLayout.LayoutParams platformRowParams = new LinearLayout.LayoutParams(-1, -2);
             platformRowParams.setMargins(0, dp(8), 0, dp(2));
             card.addView(platformRow, platformRowParams);
 
             LinearLayout bottomActionRow = new LinearLayout(this);
             bottomActionRow.setOrientation(LinearLayout.HORIZONTAL);
-            bottomActionRow.setGravity(Gravity.CENTER);
+            bottomActionRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
-            bottomParams.setMargins(0, dp(8), 0, dp(2));
-            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            actionParams.setMargins(dp(4), 0, dp(4), 0);
+            bottomParams.setMargins(0, dp(4), 0, dp(2));
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, -1, 1f);
+            actionParams.setMargins(dp(3), 0, dp(3), 0);
             bottomActionRow.addView(reset, actionParams);
             bottomActionRow.addView(copyPath, actionParams);
             bottomActionRow.addView(delete, actionParams);
@@ -2325,12 +2361,7 @@ public final class MainActivity extends Activity {
         if (name == null || name.trim().isEmpty() || WorkCategory.ALL.equals(name)) {
             return "全部";
         }
-        String trimmed = name.trim();
-        if (trimmed.codePointCount(0, trimmed.length()) > 5) {
-            int offset = trimmed.offsetByCodePoints(0, 5);
-            return trimmed.substring(0, offset) + "...";
-        }
-        return trimmed;
+        return name.trim();
     }
 
     private void updateCategoryCounts(List<WorkLibrary.WorkEntry> entries) {
@@ -2413,32 +2444,29 @@ public final class MainActivity extends Activity {
         button.setText(buttonText);
         button.setAllCaps(false);
         button.setTextSize(12);
-        button.setMinHeight(dp(34));
-        button.setMinimumWidth(dp(48));
-        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setSingleLine(true);
+        button.setEllipsize(null);
+        button.setMinHeight(dp(36));
+        button.setMinimumHeight(dp(36));
+        button.setMinWidth(0);
+        button.setMinimumWidth(dp(44));
+        button.setPadding(dp(10), dp(2), dp(10), dp(2));
+        button.setStateListAnimator(null);
         button.setElevation(0);
         button.setGravity(Gravity.CENTER);
         applyCategoryButtonStyle(button, isSelected);
 
         button.setOnClickListener(v -> selectCategory(folderKey, true));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(34));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.setMargins(dp(2), 0, dp(2), 0);
         button.setLayoutParams(params);
         return button;
     }
 
     private void applyCategoryButtonStyle(Button button, boolean isSelected) {
-        if (isSelected) {
-            button.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 10));
-            button.setTextColor(ThemePalette.getTextPrimary(MainActivity.this));
-            button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            button.setElevation(dp(1));
-        } else {
-            button.setBackgroundColor(Color.TRANSPARENT);
-            button.setTextColor(ThemePalette.getTextSecondary(MainActivity.this));
-            button.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-            button.setElevation(0);
-        }
+        button.setBackground(isSelected ? round(ThemePalette.getBrandLightBg(this), 14) : null);
+        button.setTextColor(isSelected ? ThemePalette.getBrandLightText(this) : ThemePalette.getTextSecondary(this));
+        button.setTypeface(Typeface.DEFAULT, isSelected ? Typeface.BOLD : Typeface.NORMAL);
     }
 
     private void showPullProgress(float progress, boolean ready) {
@@ -3198,14 +3226,19 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         int currentThemeMode = ThemePalette.getThemeMode(this);
-        if (lastThemeMode != -1 && lastThemeMode != currentThemeMode) {
+        int currentThemeStyle = ThemePalette.getThemeStyle(this);
+        if ((lastThemeMode != -1 && lastThemeMode != currentThemeMode)
+                || (lastThemeStyle != -1 && lastThemeStyle != currentThemeStyle)) {
             lastThemeMode = currentThemeMode;
+            lastThemeStyle = currentThemeStyle;
             recreate();
             return;
         }
         lastThemeMode = currentThemeMode;
+        lastThemeStyle = currentThemeStyle;
         ThemePalette.applySystemBarAppearance(this);
         refreshWorkLiveBadge();
+        if (phoneGalleryPane != null) phoneGalleryPane.refreshLiveChip();
         UpdateChecker.checkOnResume(this);
         UpdateChecker.reportDownloadProblem(this);
         if (!updateReadyPromptShown) updateReadyPromptShown = UpdateChecker.showReadyInstallPrompt(this);
@@ -3514,10 +3547,81 @@ public final class MainActivity extends Activity {
         return button;
     }
 
-    private void markPlatformButtonClicked(Button button, String label, int previousCount) {
-        styleNeumorphicButton(button, STYLE_MUTED_GRAY);
-        button.setContentDescription(label + "，已使用 " + Math.max(1, previousCount + 1) + " 次");
-        button.setEnabled(true);
+    private View albumLabelRow(AlbumWorkLabels labels, int imageCount) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton icon = compactToolbarButton(R.drawable.ic_album_tag, "查看作品标签");
+        row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        icon.setPadding(dp(9), dp(9), dp(9), dp(9));
+
+        List<String> core = labels.core();
+        int visibleCount = Math.min(core.size(), 4);
+        String summary = visibleCount == 0 ? "未分类" : String.join(" · ", core.subList(0, visibleCount));
+        TextView title = text(summary, 11, false);
+        title.setTextColor(ThemePalette.getTextSecondary(this));
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (core.size() > visibleCount) {
+            TextView more = text("+" + (core.size() - visibleCount), 11, true);
+            row.addView(more, new LinearLayout.LayoutParams(-2, -2));
+        }
+        View.OnClickListener details = v -> new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                .setTitle("作品标签")
+                .setMessage(labels.detail(imageCount))
+                .setPositiveButton("关闭", null)
+                .show();
+        icon.setOnClickListener(details);
+        row.setOnClickListener(details);
+        return row;
+    }
+
+    private Button albumCopyButton(PlatformCopyParser.AvailableItem item, boolean used) {
+        String label = PlatformCopyParser.albumLabel(item.buttonLabel);
+        Button button = new Button(this);
+        button.setText(used ? "✓ " + label : label);
+        button.setContentDescription(label + (used ? "，已使用" : ""));
+        button.setAllCaps(false);
+        button.setTextSize(11.5f);
+        button.setIncludeFontPadding(false);
+        button.setLetterSpacing(0);
+        button.setMinWidth(0);
+        button.setMinimumWidth(dp(44));
+        button.setMinHeight(0);
+        button.setMinimumHeight(dp(36));
+        button.setStateListAnimator(null);
+        boolean dark = ThemePalette.isDarkMode(this);
+        boolean xhs = label.startsWith("小红书") || item.platform == PlatformCopyParser.Platform.XHS
+                || item.platform == PlatformCopyParser.Platform.XHS_2 || item.platform == PlatformCopyParser.Platform.XHS_3;
+        button.setTextColor(xhs ? (dark ? 0xFFF4BCC5 : 0xFF853543) : ThemePalette.getTextPrimary(this));
+        int background = xhs ? (dark ? 0xFF482D35 : 0xFFFBECEF) : ThemePalette.getPillBg(this);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(0x18000000),
+                new android.graphics.drawable.InsetDrawable(round(background, 8), 0, dp(3), 0, dp(3)),
+                null));
+        button.setPadding(dp(5), dp(6), dp(5), dp(6));
+        return button;
+    }
+
+    private void styleAlbumAction(Button button, String label, boolean destructive) {
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(12);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(dp(36));
+        button.setIncludeFontPadding(false);
+        button.setLetterSpacing(0);
+        button.setPadding(dp(3), dp(3), dp(3), dp(3));
+        button.setStateListAnimator(null);
+        button.setElevation(0);
+        TypedValue feedback = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, feedback, true);
+        button.setBackgroundResource(feedback.resourceId);
+        button.setTextColor(destructive
+                ? (ThemePalette.isDarkMode(this) ? 0xFFF0AFAF : 0xFF9D4E51)
+                : ThemePalette.getTextSecondary(this));
     }
 
     private LinearLayout.LayoutParams compactButtonRowParams(boolean withLeftMargin) {
@@ -3584,15 +3688,17 @@ public final class MainActivity extends Activity {
         ImageButton button = new ImageButton(this);
         button.setImageResource(imageResource);
         button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        button.setImageTintList(ColorStateList.valueOf(ThemePalette.getBrandLightText(this)));
-        button.setBackground(round(ThemePalette.getBrandLightBg(this), 19));
-        button.setPadding(dp(8), dp(8), dp(8), dp(8));
+        button.setImageTintList(ColorStateList.valueOf(ThemePalette.getTextSecondary(this)));
+        TypedValue feedback = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, feedback, true);
+        button.setBackgroundResource(feedback.resourceId);
+        button.setPadding(dp(11), dp(11), dp(11), dp(11));
         button.setContentDescription(description);
         return button;
     }
 
     private LinearLayout.LayoutParams compactIconParams(boolean withLeftMargin) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(38), dp(38));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(44), dp(44));
         if (withLeftMargin) params.setMargins(dp(4), 0, 0, 0);
         return params;
     }
@@ -3617,30 +3723,20 @@ public final class MainActivity extends Activity {
         if (searchInput != null) {
             searchInput.setHint(isOnlineMode ? "搜索标题/地点" : "搜索标题/文件夹");
         }
-        boolean darkModeNow = ThemePalette.isDarkMode(this);
-        int mutedTint = ThemePalette.getPillText(this);
-        if (modePcBtn != null) {
-            boolean active = (activeSourceMode == SOURCE_ONLINE);
-            modePcBtn.setImageTintList(ColorStateList.valueOf(
-                    active ? (darkModeNow ? Color.rgb(86, 190, 240) : Color.rgb(2, 132, 199)) : mutedTint));
-            modePcBtn.setBackground(active
-                    ? round(darkModeNow ? Color.rgb(11, 54, 80) : Color.rgb(224, 242, 254), 17)
-                    : null);
-        }
-        if (modePhoneBtn != null) {
-            boolean active = (activeSourceMode == SOURCE_LOCAL);
-            modePhoneBtn.setImageTintList(ColorStateList.valueOf(
-                    active ? ThemePalette.getBrandLightText(this) : mutedTint));
-            modePhoneBtn.setBackground(active
-                    ? round(ThemePalette.getBrandLightBg(this), 17)
-                    : null);
-        }
-        if (modeGalleryBtn != null) {
-            boolean active = (activeSourceMode == SOURCE_GALLERY);
-            int galleryFg = darkModeNow ? Color.rgb(255, 205, 112) : Color.rgb(180, 83, 9);
-            int galleryBg = darkModeNow ? Color.rgb(66, 48, 13) : Color.rgb(254, 243, 199);
-            modeGalleryBtn.setImageTintList(ColorStateList.valueOf(active ? galleryFg : mutedTint));
-            modeGalleryBtn.setBackground(active ? round(galleryBg, 17) : null);
+        if (modeSlidingBar != null) {
+            boolean darkModeNow = ThemePalette.isDarkMode(this);
+            boolean glassStyle = ThemePalette.isFlClashGlassStyle(this);
+            int idx = activeSourceMode == SOURCE_ONLINE ? 0 : (activeSourceMode == SOURCE_GALLERY ? 2 : 1);
+            int accent;
+            if (activeSourceMode == SOURCE_ONLINE) {
+                accent = darkModeNow ? Color.rgb(86, 190, 240) : Color.rgb(2, 132, 199);
+            } else if (activeSourceMode == SOURCE_GALLERY) {
+                accent = darkModeNow ? Color.rgb(255, 205, 112) : Color.rgb(180, 83, 9);
+            } else {
+                accent = ThemePalette.getBrandLightText(this);
+            }
+            modeSlidingBar.setSelectedIndex(idx, true);
+            modeSlidingBar.applyAppearance(darkModeNow, glassStyle, accent);
         }
     }
 
@@ -3703,7 +3799,7 @@ public final class MainActivity extends Activity {
                 leftModeButton.setContentDescription("刷新本机相册");
                 leftModeButton.setVisibility(View.VISIBLE);
             }
-            if (rightModeButton != null) rightModeButton.setVisibility(View.GONE);
+            if (rightModeButton != null) rightModeButton.setVisibility(View.VISIBLE);
         } else {
             if (statusRow != null) statusRow.setVisibility(View.VISIBLE);
             if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
@@ -3711,6 +3807,7 @@ public final class MainActivity extends Activity {
             if (searchBar != null) searchBar.setVisibility(View.VISIBLE);
             setWorkHeaderCollapsed(false, false);
             refreshWorkLiveBadge();
+        if (phoneGalleryPane != null) phoneGalleryPane.refreshLiveChip();
         }
     }
 
@@ -3747,7 +3844,11 @@ public final class MainActivity extends Activity {
         updateSourceModeButtonStyle();
         selectedWorkIds.clear();
         quickTrashButton.setVisibility(View.GONE);
-        if (modeButton != null) modeButton.setVisibility(View.VISIBLE);
+        if (modeButton != null) {
+            modeButton.setImageResource(R.drawable.ic_file_folder);
+            modeButton.setContentDescription("文件浏览");
+            modeButton.setVisibility(View.VISIBLE);
+        }
         leftModeButton.setVisibility(View.GONE);
         rightModeButton.setVisibility(View.VISIBLE);
         footerNote.setText("📱 手机本地作品：点击文案复制并唤起分享；长按文案按钮可全屏预览。");
@@ -3772,9 +3873,7 @@ public final class MainActivity extends Activity {
         showingOnlineRecycle = false;
         if (onlineRecycleTabBar != null) onlineRecycleTabBar.setVisibility(View.GONE);
         if (localTrashTabBar != null) localTrashTabBar.setVisibility(View.GONE);
-        // DSH-188：DSH-097 明确要求 folderItem 双模式可见（在线模式点击进回收站）；
-        // 这里原先写 GONE，导致进出一次回收站后该按钮永久消失。
-        if (modeButton != null) modeButton.setVisibility(View.VISIBLE);
+        if (modeButton != null) modeButton.setVisibility(View.GONE);
         leftModeButton.setVisibility(View.GONE);
         rightModeButton.setVisibility(View.VISIBLE);
         footerNote.setText("💻 电脑在线作品：实时读取电脑首发成品，点击文案复制并唤起分享；长按文案按钮可全屏预览。");
@@ -3788,39 +3887,11 @@ public final class MainActivity extends Activity {
             // 秒开：先把已有数据（内存或开机预热好的磁盘快照）直接铺满屏幕，
             // 状态栏只说「正在后台刷新…」，不再出现阻塞感的「正在连接…」
             applyOnlineCategoryFilter(selectedOnlineCategory);
-            statusText.setText(onlineStatusLine("正在刷新…"));
+            statusText.setText("◌ 正在连接电脑");
             refreshOnlineWorks(false);
         } else {
             refreshOnlineWorks(true);
         }
-    }
-
-    /** 在线模式下状态栏左侧的统一前缀（「💻 电脑在线相册 (url)」）。 */
-    private String onlineSourceLabel() {
-        return "💻 电脑在线相册 (" + onlineClient.resolveBaseUrl() + ")";
-    }
-
-    /**
-     * 状态栏里的「数据来源后缀」。
-     * 当前展示的是本地快照时，明确告诉用户数据新鲜度 ——
-     * 否则「秒开」会被误读成「电脑已经连上了」，电脑真关机时反而更像故障。
-     */
-    private String onlineDataSuffix() {
-        if (!onlineListFromSnapshot) return "";
-        String age = snapshotAgeText();
-        return age != null ? "（本地快照 · " + age + "）" : "（本地快照）";
-    }
-
-    /**
-     * 在线列表状态栏的统一起草：`💻 电脑在线相册 (url) · 共 N 套（本地快照 · X 分钟前）`。
-     * @param tail 追加在末尾的短语（如「正在刷新…」），可为 null。
-     */
-    private String onlineStatusLine(String tail) {
-        StringBuilder sb = new StringBuilder(onlineSourceLabel())
-                .append(" · 共 ").append(onlineWorks.size()).append(" 套")
-                .append(onlineDataSuffix());
-        if (tail != null) sb.append(" · ").append(tail);
-        return sb.toString();
     }
 
     /**
@@ -3864,7 +3935,7 @@ public final class MainActivity extends Activity {
                     // 离线或 categories 快照缺失时用户连「全部 N」都看不到。
                     updateOnlineCategoryCounts(lastCategoriesResult, onlineWorks);
                     applyOnlineCategoryFilter(selectedOnlineCategory);
-                    statusText.setText(onlineStatusLine("正在后台刷新…"));
+                    statusText.setText("◌ 正在连接电脑");
                 }
             });
         });
@@ -3962,11 +4033,11 @@ public final class MainActivity extends Activity {
      *    电脑关机时用户连上次的内容都看不到。
      */
     private void refreshOnlineWorks(boolean userInitiated) {
-        final boolean hadData = !onlineWorks.isEmpty();
-        if (hadData) {
-            statusText.setText(onlineStatusLine("正在刷新…"));
-        } else {
-            statusText.setText("正在连接电脑在线相册…");
+        onlineNeedsApproval = false;
+        statusText.setClickable(false);
+        if (userInitiated || onlineWorks.isEmpty() || onlineListFromSnapshot) {
+            statusText.setText("◌ 正在连接电脑");
+            statusText.setContentDescription(null);
         }
 
         onlineClient.fetchWorks(null, null, currentSortKey, userInitiated, new OnlineGalleryClient.Callback<List<OnlineWorkEntry>>() {
@@ -4014,6 +4085,7 @@ public final class MainActivity extends Activity {
                             );
                             mergedEntry.videoFilename = w.videoFilename;
                             mergedEntry.livePhotos = w.livePhotos;
+                            mergedEntry.workLabels = w.workLabels;
                             onlineWorks.add(mergedEntry);
                         } else {
                             onlineWorks.add(w);
@@ -4030,9 +4102,9 @@ public final class MainActivity extends Activity {
                 }
                 applyOnlineCategoryFilter(selectedOnlineCategory);
                 String modeBanner = onlineClient.isRemoteCatalogActive()
-                        ? ("☁️ 云端在线相册 · 共 " + onlineWorks.size() + " 套")
-                        : ("已同步电脑在线作品 · 共 " + onlineWorks.size() + " 套");
+                        ? "● 远程已连接" : "● 局域网已连接";
                 statusText.setText(modeBanner);
+                statusText.setContentDescription(null);
                 finishVisibleRefresh(modeBanner);
                 refreshOnlineCategoriesAfterWorks(userInitiated);
             }
@@ -4040,10 +4112,20 @@ public final class MainActivity extends Activity {
             @Override
             public void onError(Exception error) {
                 if (!isOnlineMode) return;
+                if (OnlineGalleryClient.isApprovalRequired(error)) {
+                    onlineNeedsApproval = true;
+                    statusText.setText("○ 设备未授权 · 查看");
+                    statusText.setContentDescription("设备未授权，点按查看授权步骤");
+                    statusText.setClickable(true);
+                    finishVisibleRefresh(onlineWorks.isEmpty() ? "设备未授权，请在电脑相册批准"
+                            : "设备未授权 · 正在查看本地快照");
+                    return;
+                }
                 if (!onlineWorks.isEmpty()) {
                     // 有快照/旧数据：保留用户已经看到的列表，只做软提示
                     String msg = OnlineGalleryClient.userFacingErrorMessage(error);
-                    statusText.setText("💻 离线快照 · 共 " + onlineWorks.size() + " 套 · 刷新失败：" + msg);
+                    statusText.setText("○ 电脑离线");
+                    statusText.setContentDescription("电脑离线，保留快照：" + msg);
                     finishVisibleRefresh("已保留本地快照（刷新失败）");
                 } else {
                     handleOnlineError("读取作品列表失败", error);
@@ -4079,7 +4161,8 @@ public final class MainActivity extends Activity {
     private void startOnlineBeaconListener() {
         onlineClient.startBeaconListener(() -> {
             if (!isOnlineMode || statusText == null) return;
-            statusText.setText("📡 已同步电脑新地址 " + onlineClient.resolveBaseUrl());
+            statusText.setText("◌ 正在连接电脑");
+            statusText.setContentDescription(null);
             refreshOnlineWorks(false);
         });
     }
@@ -4105,14 +4188,13 @@ public final class MainActivity extends Activity {
         if (!force && now - lastAutoDiscoverAtMs < autoDiscoverRetryDelayMs) return;
         lastAutoDiscoverAtMs = now;
         autoDiscovering = true;
-        statusText.setText("正在自动搜索局域网内的电脑在线相册…");
+        statusText.setText("◌ 正在连接电脑");
         onlineClient.discoverPcServer(new OnlineGalleryClient.Callback<String>() {
             @Override
             public void onSuccess(String baseUrl) {
                 autoDiscovering = false;
                 lastAutoDiscoverAtMs = System.currentTimeMillis();
                 if (!isOnlineMode) return;
-                toast("✅ 已自动发现电脑相册服务 " + baseUrl);
                 refreshOnlineWorks(false);
             }
 
@@ -4124,11 +4206,12 @@ public final class MainActivity extends Activity {
                         AUTO_DISCOVER_MAX_RETRY_DELAY_MS);
                 if (!isOnlineMode) return;
                 // 【0.8.43 修】不再覆盖 snapshot 状态条；改成在底部悄悄提示，让顶部状态栏继续显示「本地快照 · X 分钟前」。
+                statusText.setText("○ 电脑离线");
                 String snapNote = snapshotAgeText();
                 if (snapNote != null) {
                     toast("⚠️ 暂时连不上电脑（本地快照 · " + snapNote + " 仍可秒开）");
                 } else {
-                    statusText.setText("暂未搜索到电脑在线相册，可稍后点「重试连接」再次搜索");
+                    statusText.setContentDescription("电脑离线，可稍后点重试连接");
                 }
             }
         });
@@ -4137,7 +4220,8 @@ public final class MainActivity extends Activity {
     private void handleOnlineError(String prefix, Exception error) {
         finishVisibleRefresh("连接失败");
         String msg = OnlineGalleryClient.userFacingErrorMessage(error);
-        statusText.setText(prefix + " (" + msg + ")");
+        statusText.setText("○ 电脑离线");
+        statusText.setContentDescription(prefix + "：" + msg);
         worksContainer.removeAllViews();
         scannedCountText.setText("0");
 
@@ -4350,9 +4434,14 @@ public final class MainActivity extends Activity {
         button.setText(finalLabel);
         button.setAllCaps(false);
         button.setTextSize(12);
-        button.setMinHeight(dp(34));
-        button.setMinimumWidth(dp(48));
-        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setSingleLine(true);
+        button.setEllipsize(null);
+        button.setMinHeight(dp(36));
+        button.setMinimumHeight(dp(36));
+        button.setMinWidth(0);
+        button.setMinimumWidth(dp(44));
+        button.setPadding(dp(10), dp(2), dp(10), dp(2));
+        button.setStateListAnimator(null);
         button.setElevation(0);
         button.setGravity(Gravity.CENTER);
         applyOnlineCategoryButtonStyle(button, isSelected, isPinned);
@@ -4370,32 +4459,14 @@ public final class MainActivity extends Activity {
             });
         }
 
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(34));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.setMargins(dp(2), 0, dp(2), 0);
         button.setLayoutParams(params);
         return button;
     }
 
     private void applyOnlineCategoryButtonStyle(Button button, boolean isSelected, boolean isPinned) {
-        boolean dark = ThemePalette.isDarkMode(this);
-        if (isSelected) {
-            button.setBackground(round(dark ? Color.rgb(50, 50, 54) : Color.WHITE, 10));
-            button.setTextColor(dark ? Color.WHITE : Color.rgb(24, 25, 24));
-            button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            button.setElevation(dp(1));
-        } else if (isPinned) {
-            button.setBackground(roundWithStroke(
-                    dark ? Color.rgb(22, 56, 38) : Color.rgb(242, 248, 244), 10,
-                    dark ? Color.rgb(35, 95, 65) : Color.rgb(180, 222, 202)));
-            button.setTextColor(dark ? Color.rgb(75, 215, 140) : Color.rgb(16, 120, 80));
-            button.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-            button.setElevation(0);
-        } else {
-            button.setBackgroundColor(Color.TRANSPARENT);
-            button.setTextColor(dark ? Color.rgb(142, 142, 147) : Color.rgb(104, 108, 106));
-            button.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-            button.setElevation(0);
-        }
+        applyCategoryButtonStyle(button, isSelected);
     }
 
     private void selectOnlineCategory(String catKey, boolean showToast) {
@@ -4508,6 +4579,7 @@ public final class MainActivity extends Activity {
         footerNote.setText("♻️ 在线回收站：读取电脑端「_已发送」与「_垃圾作品」两个阶段库。"
                 + "点「恢复」即移回「已发送0次」并归零次数、撤销垃圾标记；垃圾样本库电脑端永久保留，不会自动清理。");
         worksContainer.removeAllViews();
+        worksContainer.addView(recycleLocalTrashEntry(), margins(0, 0, 0, dp(10)));
         scannedCountText.setText("0");
 
         loadOnlineRecycle(onlineRecycleTab, false);
@@ -4548,6 +4620,7 @@ public final class MainActivity extends Activity {
         resetOnlineThumbScheduler();
         worksContainer.removeAllViews();
         scannedCountText.setText(String.valueOf(onlineRecycleWorks.size()));
+        worksContainer.addView(recycleLocalTrashEntry(), margins(0, 0, 0, dp(10)));
 
         if (onlineRecycleWorks.isEmpty()) {
             String emptyMsg = "garbage".equals(onlineRecycleTab)
@@ -4559,7 +4632,6 @@ public final class MainActivity extends Activity {
             empty.setPadding(dp(14), dp(28), dp(14), dp(28));
             empty.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 18));
             worksContainer.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-            worksContainer.addView(recycleLocalTrashEntry(), margins(0, dp(10), 0, dp(18)));
             return;
         }
 
@@ -4585,13 +4657,12 @@ public final class MainActivity extends Activity {
             worksContainer.addView(loadMoreBtn, btnParams);
         }
 
-        worksContainer.addView(recycleLocalTrashEntry(), margins(0, dp(6), 0, dp(18)));
     }
 
-    /** 在线回收站底部保留「手机本地回收站」入口，避免在线模式再也进不去本地回收站。 */
+    /** 电脑回收站列表顶部保留「手机本地回收站」入口，避免在线模式再也进不去本地回收站。 */
     private View recycleLocalTrashEntry() {
         Button btn = new Button(this);
-        btn.setText("📱 打开手机本地回收站");
+        btn.setText("切换到手机回收站");
         btn.setAllCaps(false);
         btn.setTextSize(13);
         btn.setTextColor(ThemePalette.getTextSecondary(MainActivity.this));
@@ -4609,7 +4680,7 @@ public final class MainActivity extends Activity {
     // 与 recycleLocalTrashEntry 互为镜像。
     private View buildOnlineRecycleEntry() {
         Button btn = new Button(this);
-        btn.setText("💻 打开电脑端回收站（_已发送 + _垃圾作品）");
+        btn.setText("切换到电脑回收站");
         btn.setAllCaps(false);
         btn.setTextSize(13);
         btn.setTextColor(ThemePalette.getInfoBadgeText(MainActivity.this));
@@ -5268,10 +5339,8 @@ public final class MainActivity extends Activity {
         }
 
         StringBuilder detail = new StringBuilder();
-        // DSH-170: 纯文字 3 标签（产线 · 图数 · 时间），绝对无 Emoji，单行排布不折行
-        detail.append(work.pipelineBadge).append(" · ")
-              .append(work.imageCountText).append(" · ")
-              .append(work.formattedDate);
+        // Source and production date are shown from the explicit label projection only.
+        detail.append(work.imageCountText);
 
         if ("compare".equals(currentViewMode)) {
             if (work.similarityTag != null && !work.similarityTag.isEmpty()) {
@@ -5293,14 +5362,16 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(-1, -2);
         metaParams.setMargins(0, dp(3), 0, dp(5));
         card.addView(meta, metaParams);
+        card.addView(albumLabelRow(work.workLabels, work.imageCount));
 
         FlowLayout platformRow = new FlowLayout(this);
         platformRow.setClipChildren(false);
         platformRow.setClipToPadding(false);
         // 【2026-09-23】同本地作品卡：按钮顺序 = 解析结果原始顺序（文案块先后顺序），
         // 不摘项、不 rank；高度 WRAP_CONTENT，单行靠 minHeight 兜 36dp，多行自动长高。
-        platformRow.setHorizontalSpacing(dp(8));
-        platformRow.setVerticalSpacing(dp(8));
+        platformRow.setCenterRows(true);
+        platformRow.setHorizontalSpacing(dp(4));
+        platformRow.setVerticalSpacing(dp(4));
 
         List<PlatformCopyParser.AvailableItem> rawPlatforms = PlatformCopyParser.parseAvailablePlatforms(work.copyText);
         List<PlatformCopyParser.AvailableItem> platforms = enrichPlatformSuite(rawPlatforms, work.copyText, work.title);
@@ -5332,12 +5403,7 @@ public final class MainActivity extends Activity {
                     work.dispatchedVersions,
                     work.dispatchedTo
             );
-            String btnLabel = isVersionDispatched ? ("✓ " + item.buttonLabel) : item.buttonLabel;
-            Button btn = compactButton(btnLabel, isVersionDispatched || work.useCount == 0);
-            if (isVersionDispatched) {
-                // 已分发的版本：专属翡翠绿高亮激活态（带 ✓ 打勾）
-                styleNeumorphicButton(btn, STYLE_PRIMARY_GREEN);
-            }
+            Button btn = albumCopyButton(item, isVersionDispatched);
             btn.setOnClickListener(v -> handleOnlineWorkUse(work, item.platform.code, item.buttonLabel, extracted));
             btn.setOnLongClickListener(v -> {
                 showCopyPreviewDialog(work.id, work.title, item.buttonLabel, extracted,
@@ -5351,28 +5417,27 @@ public final class MainActivity extends Activity {
         // 三按钮从 platformRow 拆出，单独一行横排在平台按钮下方。
         // 重置按钮 DSH-108 同步去掉 useCount>0 守卫（与 DSH-105 iOS 对齐），常驻可见。
         Button reset = new Button(this);
-        reset.setText("重置状态");
-        styleNeumorphicButton(reset, STYLE_MUTED_GRAY);
+        styleAlbumAction(reset, "↺ 重置状态", false);
         reset.setContentDescription("重置电脑在线作品使用记录");
         reset.setOnClickListener(v -> confirmResetOnlineWork(work.id));
 
         Button delete = new Button(this);
-        delete.setText("删除");
-        styleNeumorphicButton(delete, STYLE_DANGER_WHITE);
+        styleAlbumAction(delete, "× 删除", true);
         delete.setContentDescription("删除电脑在线作品");
         delete.setOnClickListener(v -> confirmDeleteOnlineWork(work));
 
         LinearLayout bottomActionRow = new LinearLayout(this);
         bottomActionRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomActionRow.setGravity(Gravity.CENTER);
+        bottomActionRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
-        bottomParams.setMargins(0, dp(8), 0, dp(2));
+        bottomParams.setMargins(0, dp(4), 0, dp(2));
         // DSH-108：bottomActionRow 的子视图需要用 LinearLayout.LayoutParams 才能设置 margin
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnParams.setMargins(dp(4), 0, dp(4), 0);
+        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(0, -1, 1f);
+        btnParams.setMargins(dp(3), 0, dp(3), 0);
         bottomActionRow.addView(reset, btnParams);
-        bottomActionRow.addView(copyPathButton(work.path, "电脑在线作品"), btnParams);
+        Button copyPath = copyPathButton(work.path, "电脑在线作品");
+        styleAlbumAction(copyPath, "▣ 复制路径", false);
+        bottomActionRow.addView(copyPath, btnParams);
         bottomActionRow.addView(delete, btnParams);
 
         LinearLayout.LayoutParams platformRowParams = new LinearLayout.LayoutParams(-1, -2);
@@ -5440,6 +5505,7 @@ public final class MainActivity extends Activity {
                                         );
                                         updated.videoFilename = old.videoFilename;
                                         updated.livePhotos = old.livePhotos;
+                                        updated.workLabels = old.workLabels;
                                         onlineWorks.set(i, updated);
                                         break;
                                     }
@@ -7145,6 +7211,7 @@ public final class MainActivity extends Activity {
                 );
                 updatedEntry.videoFilename = old.videoFilename;
                 updatedEntry.livePhotos = old.livePhotos;
+                updatedEntry.workLabels = old.workLabels;
                 break;
             }
         }
@@ -7206,7 +7273,8 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        final boolean autoLive = OnlineService.isAutoLiveOnShareEnabled(this);
+        final boolean processImages = ImageProcessing.enabled(this) && !work.hasLivePhotos();
+        final boolean autoLive = OnlineService.isAutoLiveOnShareEnabled(this) && !processImages;
         final String liveMode = OnlineService.getAutoLiveMotionMode(this);
 
         // ==================== DSH-136: 本地命中 0 弹窗秒呼系统分享 ====================
@@ -7328,8 +7396,37 @@ public final class MainActivity extends Activity {
 
     private void launchOnlineShare(OnlineWorkEntry work, List<java.io.File> files, String copyText, String platformCode) {
         if (files == null || files.isEmpty()) return;
+        if (ImageProcessing.enabled(this) && !work.hasLivePhotos()) {
+            toast("正在手机上加工图片…");
+            worker.execute(() -> {
+                try {
+                    ArrayList<java.io.File> prepared = new ArrayList<>();
+                    boolean live = OnlineService.isAutoLiveOnShareEnabled(this);
+                    String mode = OnlineService.getAutoLiveMotionMode(this);
+                    for (java.io.File input : files) {
+                        java.io.File image = ImageProcessing.prepare(this, input);
+                        if (live) {
+                            java.io.File cache = new java.io.File(getCacheDir(), "online_work_processed_live");
+                            java.io.File destination = new java.io.File(cache, mode + "_" + image.getName() + ".live.jpg");
+                            image = LiveLocalConverter.convertFileToFile(this, image, destination, mode,
+                                    OnlineService.getAutoLiveRatio(this), OnlineService.getAutoLiveDuration(this),
+                                    OnlineService.isAutoLiveSkipExisting(this));
+                        }
+                        prepared.add(image);
+                    }
+                    runOnUiThread(() -> presentOnlineShare(work, prepared, copyText, true));
+                } catch (Exception error) {
+                    runOnUiThread(() -> toast("图片准备失败：" + error.getMessage()));
+                }
+            });
+            return;
+        }
+        presentOnlineShare(work, files, copyText, false);
+    }
+
+    private void presentOnlineShare(OnlineWorkEntry work, List<java.io.File> files, String copyText, boolean processed) {
+        ArrayList<Uri> uris = new ArrayList<>();
         try {
-            ArrayList<Uri> uris = new ArrayList<>();
             // 将从电脑同步的原图，通过 GalleryShareBridge 发布到系统媒体库
             // 既彻底解决微信分身/小红书无法读取私有文件的问题，又自动享有 1 小时 TTL 自动清理生命周期治理！
             for (java.io.File f : files) {
@@ -7339,6 +7436,7 @@ public final class MainActivity extends Activity {
                         uris.add(pubUri);
                     }
                 } catch (Exception e) {
+                    if (processed) throw e;
                     Uri privUri = Uri.parse("content://" + getPackageName() + ".files/online/" + work.id + "/" + f.getName());
                     uris.add(privUri);
                 }
@@ -7381,6 +7479,7 @@ public final class MainActivity extends Activity {
             chooser.setClipData(clipData);
             startActivity(chooser);
         } catch (Exception e) {
+            if (processed) GalleryShareBridge.deletePublished(this, uris);
             toast("打开分享失败: " + e.getMessage());
         }
     }
@@ -7423,6 +7522,7 @@ public final class MainActivity extends Activity {
                 onlineWorks.remove(i);
                 updated.videoFilename = old.videoFilename;
                 updated.livePhotos = old.livePhotos;
+                updated.workLabels = old.workLabels;
                 onlineWorks.add(0, updated);
                 break;
             }
@@ -7459,6 +7559,7 @@ public final class MainActivity extends Activity {
                 );
                 updated.videoFilename = old.videoFilename;
                 updated.livePhotos = old.livePhotos;
+                updated.workLabels = old.workLabels;
                 onlineWorks.set(i, updated);
                 break;
             }
