@@ -205,7 +205,9 @@ final class SettingsViewController: UITableViewController {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
             showTransportStrategyChoices(anchor: anchor)
         } else if indexPath.section == 0 && indexPath.row == 6 {
-            presentSettingsPanel(TransferUsageView())
+            let usage = UINavigationController(rootViewController: TransferUsageView())
+            usage.modalPresentationStyle = .fullScreen
+            present(usage, animated: true)
         } else if indexPath.section == 0 && indexPath.row == 7 {
             if let cell = tableView.cellForRow(at: indexPath) {
                 showLiveEngineChoices(anchor: cell)
