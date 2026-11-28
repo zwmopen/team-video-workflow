@@ -825,6 +825,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let modes = AutoLiveMotionMode.allCases
         let labels = modes.map { $0.title } + ["关闭自动实况"]
         let selected = AutoLivePreferences.isEnabled ? (modes.firstIndex(of: AutoLivePreferences.motionMode) ?? 0) : modes.count
+        liveQuickMenu.usesGlass = AppThemePreferences.isFlClashGlass
         liveQuickMenu.handle(gesture, labels: labels, selected: selected) { [weak self] index in
             guard let self = self else { return }
             if index == modes.count {
@@ -1155,6 +1156,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func viewModeButtonTapped(_ sender: UIButton) {
         let modes = visibleViewModes
+        liveQuickMenu.usesGlass = AppThemePreferences.isFlClashGlass
         liveQuickMenu.show(anchor: sender, labels: modes.map(\.menuTitle),
                            selected: modes.firstIndex(of: currentViewMode) ?? 0) { [weak self] index in
             self?.applyViewMode(modes[index], syncToServer: true, remoteSource: nil)
@@ -1163,6 +1165,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func viewModeButtonLongPressed(_ gesture: UILongPressGestureRecognizer) {
         let modes = visibleViewModes
+        liveQuickMenu.usesGlass = AppThemePreferences.isFlClashGlass
         liveQuickMenu.handle(gesture, labels: modes.map(\.menuTitle),
                              selected: modes.firstIndex(of: currentViewMode) ?? 0) { [weak self] index in
             self?.applyViewMode(modes[index], syncToServer: true, remoteSource: nil)
@@ -1268,6 +1271,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func sortButtonTapped(_ sender: UIButton) {
         let choices = sortMenu
+        liveQuickMenu.usesGlass = AppThemePreferences.isFlClashGlass
         liveQuickMenu.show(anchor: sender, labels: choices.map { $0.label },
                            selected: choices.firstIndex { $0.key == currentSortKey } ?? 0) { [weak self] index in
             self?.applySortKey(choices[index].key)
@@ -5156,12 +5160,11 @@ private extension UIColor {
 
 // MARK: - 全屏原素材 vs AI 成品同框对比预览控制器（支持左右/上下同框切换、逐页翻页）
 
-final class OnlineComparePreviewController: UIViewController, UIScrollViewDelegate {
+final class OnlineComparePreviewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate {
     private let entry: OnlineWorkEntry
     private var currentIndex: Int
 
     private let topBar = UIView()
-    private let titleLabel = UILabel()
     private let pageLabel = UILabel()
     private let hintLabel = UILabel()
     private let similarityBadge = UILabel()
@@ -5169,6 +5172,15 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
     private let closeButton = UIButton(type: .system)
 
     private let containerStack = UIStackView()
+    private let splitContainer = UIView()
+    private let splitMask = CALayer()
+    private let divider = UISlider()
+    private var dividerHeight: NSLayoutConstraint!
+    private var splitConstraints: [NSLayoutConstraint] = []
+    private let modeMenu = LiveQuickMenu()
+    private let modes = ["上下同框", "左右同框", "滑杆对比", "仅看成品", "仅看素材", "全部缩略图"]
+    private var mode = 0
+    private lazy var overview = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     private let leftContainer = UIView()
     private let rightContainer = UIView()
     private let leftImageView = UIImageView()
@@ -5212,6 +5224,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateProgressLabelPositions()
+        updateDivider()
     }
 
     private func setupUI() {
@@ -5232,16 +5245,6 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         topBar.backgroundColor = UIColor.black.withAlphaComponent(0.65)
         view.addSubview(topBar)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = "对比视图"
-        titleLabel.textColor = .white
-        titleLabel.font = moduleFont
-        titleLabel.textAlignment = .center
-        titleLabel.backgroundColor = moduleBackground
-        titleLabel.layer.cornerRadius = moduleCornerRadius
-        titleLabel.clipsToBounds = true
-        topBar.addSubview(titleLabel)
-        titleLabel.isHidden = true
         let sequence = UIButton(type: .system)
         sequence.translatesAutoresizingMaskIntoConstraints = false
         sequence.setTitle("整套成品", for: .normal)
@@ -5283,7 +5286,10 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         layoutModeButton.contentHorizontalAlignment = .center
         layoutModeButton.contentVerticalAlignment = .center
         layoutModeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        layoutModeButton.addTarget(self, action: #selector(toggleLayoutMode), for: .touchUpInside)
+        layoutModeButton.addTarget(self, action: #selector(showModeMenu), for: .touchUpInside)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdModeMenu(_:)))
+        hold.minimumPressDuration = 0.35
+        layoutModeButton.addGestureRecognizer(hold)
         topBar.addSubview(layoutModeButton)
 
         closeButton.translatesAutoresizingMaskIntoConstraints = false
@@ -5335,6 +5341,26 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         containerStack.distribution = .fillEqually
         containerStack.alignment = .fill
         view.addSubview(containerStack)
+        splitContainer.translatesAutoresizingMaskIntoConstraints = false
+        splitContainer.isHidden = true
+        view.addSubview(splitContainer)
+        splitMask.backgroundColor = UIColor.black.cgColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.value = 0.5
+        divider.minimumTrackTintColor = .lightGray
+        divider.maximumTrackTintColor = .darkGray
+        divider.accessibilityLabel = "对比分界线"
+        divider.isHidden = true
+        divider.addTarget(self, action: #selector(dividerMoved), for: .valueChanged)
+        view.addSubview(divider)
+        dividerHeight = divider.heightAnchor.constraint(equalToConstant: 0)
+        overview.translatesAutoresizingMaskIntoConstraints = false
+        overview.backgroundColor = .black
+        overview.isHidden = true
+        overview.dataSource = self
+        overview.delegate = self
+        overview.register(CompareOverviewCell.self, forCellWithReuseIdentifier: "CompareOverviewCell")
+        view.addSubview(overview)
 
         setupImageViewContainer(
             container: leftContainer, imageView: leftImageView,
@@ -5389,11 +5415,6 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
             similarityBadge.widthAnchor.constraint(equalToConstant: similarityWidth),
             similarityBadge.heightAnchor.constraint(equalToConstant: 32),
 
-            titleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12),
-            titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            titleLabel.widthAnchor.constraint(equalToConstant: moduleWidth),
-            titleLabel.heightAnchor.constraint(equalToConstant: 32),
-
             bottomBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -5415,7 +5436,19 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
             containerStack.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 6),
             containerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             containerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            containerStack.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -6)
+            containerStack.bottomAnchor.constraint(equalTo: divider.topAnchor, constant: -4),
+            divider.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            divider.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            divider.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+            dividerHeight,
+            splitContainer.leadingAnchor.constraint(equalTo: containerStack.leadingAnchor),
+            splitContainer.trailingAnchor.constraint(equalTo: containerStack.trailingAnchor),
+            splitContainer.topAnchor.constraint(equalTo: containerStack.topAnchor),
+            splitContainer.bottomAnchor.constraint(equalTo: containerStack.bottomAnchor),
+            overview.leadingAnchor.constraint(equalTo: containerStack.leadingAnchor),
+            overview.trailingAnchor.constraint(equalTo: containerStack.trailingAnchor),
+            overview.topAnchor.constraint(equalTo: containerStack.topAnchor),
+            overview.bottomAnchor.constraint(equalTo: containerStack.bottomAnchor)
         ])
     }
 
@@ -5539,6 +5572,8 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(prevPage))
         swipeRight.direction = .right
         view.addGestureRecognizer(swipeRight)
+        swipeLeft.delegate = self
+        swipeRight.delegate = self
 
         // 2026-10-22 对比视图点图进大图模式：大图模态盖在对比视图之上，关闭后回到对比模式
         let tapLeft = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode(_:)))
@@ -5596,9 +5631,9 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         rightBadge.isHidden = true
         emptyLeftLabel.isHidden = !sourcePath.isEmpty
         rightProgressLabel.isHidden = false
-        rightProgressLabel.text = "高清原图加载中 0%"
+        rightProgressLabel.text = "高清预览加载中 0%"
         leftProgressLabel.isHidden = sourcePath.isEmpty
-        leftProgressLabel.text = sourcePath.isEmpty ? nil : "高清原图加载中 0%"
+        leftProgressLabel.text = sourcePath.isEmpty ? nil : "高清预览加载中 0%"
 
         // 只读取已缓存缩略图作为占位，不发起冷缩略图网络请求，避免与当前页原图争抢连接。
         if let fastCachedOut = client.getFastCachedImage(path: outputPath, workId: entry.id, isThumbnail: true) {
@@ -5617,7 +5652,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
             onProgress: { [weak self] pct in
                 guard let self = self, self.pageLoadGeneration == generation else { return }
                 self.rightProgressLabel.isHidden = false
-                self.rightProgressLabel.text = "高清原图加载中 \(pct)%"
+                self.rightProgressLabel.text = "高清预览加载中 \(pct)%"
                 self.updateProgressLabelPositions()
             },
             completion: { [weak self] img in
@@ -5627,7 +5662,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
                     self.rightBadge.isHidden = false
                     self.rightProgressLabel.isHidden = true
                 } else {
-                    self.rightProgressLabel.text = "原图加载失败"
+                    self.rightProgressLabel.text = "预览加载失败"
                 }
                 self.updateProgressLabelPositions()
                 self.finishVisiblePageLoad(generation: generation)
@@ -5641,7 +5676,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
                 onProgress: { [weak self] pct in
                     guard let self = self, self.pageLoadGeneration == generation else { return }
                     self.leftProgressLabel.isHidden = false
-                    self.leftProgressLabel.text = "高清原图加载中 \(pct)%"
+                    self.leftProgressLabel.text = "高清预览加载中 \(pct)%"
                     self.updateProgressLabelPositions()
                 },
                 completion: { [weak self] img in
@@ -5652,7 +5687,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
                         self.leftBadge.isHidden = false
                         self.leftProgressLabel.isHidden = true
                     } else {
-                        self.leftProgressLabel.text = "素材原图加载失败"
+                        self.leftProgressLabel.text = "素材预览加载失败"
                         if self.leftImageView.image == nil {
                             self.emptyLeftLabel.isHidden = false
                         }
@@ -5711,15 +5746,109 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         activeComparePrefetchRequest = request
     }
 
-    @objc private func toggleLayoutMode() {
-        isHorizontalLayout.toggle()
+    @objc private func showModeMenu() {
+        modeMenu.usesGlass = AppThemePreferences.isFlClashGlass
+        modeMenu.show(anchor: layoutModeButton, labels: modes, selected: mode) { [weak self] index in
+            self?.applyMode(index)
+        }
+    }
+
+    @objc private func holdModeMenu(_ gesture: UILongPressGestureRecognizer) {
+        modeMenu.usesGlass = AppThemePreferences.isFlClashGlass
+        modeMenu.handle(gesture, labels: modes, selected: mode) { [weak self] index in
+            self?.applyMode(index)
+        }
+    }
+
+    private func applyMode(_ index: Int) {
+        guard modes.indices.contains(index), index != mode else { return }
+        mode = index
+        layoutModeButton.setTitle(modes[index], for: .normal)
+        horizontalContainerHeightConstraints.forEach { $0.isActive = false }
+        NSLayoutConstraint.deactivate(splitConstraints)
+        splitConstraints.removeAll()
+        rightContainer.layer.mask = nil
+
+        for pane in [leftContainer, rightContainer] {
+            containerStack.removeArrangedSubview(pane)
+            pane.removeFromSuperview()
+        }
+
+        divider.isHidden = index != 2
+        dividerHeight.constant = index == 2 ? 44 : 0
+        splitContainer.isHidden = index != 2
+        overview.isHidden = index != 5
+        containerStack.isHidden = index == 2 || index == 5
+        isHorizontalLayout = index == 1
         containerStack.axis = isHorizontalLayout ? .horizontal : .vertical
         containerStack.alignment = isHorizontalLayout ? .center : .fill
-        horizontalContainerHeightConstraints.forEach { $0.isActive = isHorizontalLayout }
-        layoutModeButton.setTitle(isHorizontalLayout ? "左右并排" : "上下同框", for: .normal)
-        UIView.animate(withDuration: 0.2) { [weak self] in
-            self?.view.layoutIfNeeded()
+        if index == 2 {
+            for pane in [leftContainer, rightContainer] {
+                splitContainer.addSubview(pane)
+                splitConstraints += [
+                    pane.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
+                    pane.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
+                    pane.topAnchor.constraint(equalTo: splitContainer.topAnchor),
+                    pane.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor)
+                ]
+            }
+            NSLayoutConstraint.activate(splitConstraints)
+            rightContainer.layer.mask = splitMask
+        } else if index == 5 {
+            overview.reloadData()
+            overview.layoutIfNeeded()
+            overview.scrollToItem(at: IndexPath(item: currentIndex, section: 0), at: .centeredVertically, animated: false)
+        } else {
+            if index != 3 { containerStack.addArrangedSubview(leftContainer) }
+            if index != 4 { containerStack.addArrangedSubview(rightContainer) }
+            horizontalContainerHeightConstraints.forEach { $0.isActive = isHorizontalLayout }
         }
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        updateDivider()
+    }
+
+    @objc private func dividerMoved() { updateDivider() }
+
+    private func updateDivider() {
+        guard mode == 2 else { return }
+        let bounds = rightContainer.bounds
+        let offset = CGFloat(divider.value) * bounds.width
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        splitMask.frame = CGRect(x: offset, y: 0, width: max(0, bounds.width - offset), height: bounds.height)
+        CATransaction.commit()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard mode != 5 else { return false }
+        var candidate = touch.view
+        while let view = candidate {
+            if view is UIControl { return false }
+            candidate = view.superview
+        }
+        return true
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        entry.images.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "CompareOverviewCell", for: indexPath) as! CompareOverviewCell
+        cell.configure(workId: entry.id, path: entry.images[indexPath.item], page: indexPath.item + 1)
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        applyMode(0)
+        loadPage(indexPath.item)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let width = floor((collectionView.bounds.width - 24) / 3)
+        return CGSize(width: max(44, width), height: max(80, width * 1.25))
     }
 
     @objc private func prevPage() {
@@ -5739,6 +5868,56 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
     }
 }
 
+
+private final class CompareOverviewCell: UICollectionViewCell {
+    private let preview = UIImageView()
+    private let label = UILabel()
+    private var request: ImageLoadRequest?
+    private var asset: String?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        preview.contentMode = .scaleAspectFit
+        preview.clipsToBounds = true
+        label.textAlignment = .center
+        label.textColor = .white
+        label.font = .preferredFont(forTextStyle: .caption1)
+        let stack = UIStackView(arrangedSubviews: [preview, label])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        request?.cancel()
+        request = nil
+        asset = nil
+        preview.image = nil
+    }
+
+    func configure(workId: String, path: String, page: Int) {
+        request?.cancel()
+        asset = path
+        preview.image = nil
+        label.text = "P\(page)"
+        accessibilityLabel = "打开第 \(page) 页"
+        request = OnlineGalleryClient.shared.loadImage(path: path, workId: workId) { [weak self] image in
+            guard let self = self, self.asset == path else { return }
+            self.preview.image = image
+        }
+    }
+}
 
 /// Edits a derived copy of the explicitly selected source or result. The work viewer
 /// stays underneath this controller and retains its current page and layout.

@@ -20,6 +20,7 @@ final class LiveQuickMenu: NSObject {
         if let obs = bgObserver { NotificationCenter.default.removeObserver(obs) }
     }
 
+    var usesGlass = true
     var isOpen: Bool { overlay != nil }
     func dismiss() {
         if let obs = bgObserver {
@@ -108,12 +109,10 @@ final class LiveQuickMenu: NSObject {
         let labelColor: UIColor
         let selectedRowColor: UIColor
         if #available(iOS 13.0, *) {
-            let isDark = window.traitCollection.userInterfaceStyle == .dark
             blurStyle = .systemThickMaterial
             separatorColor = UIColor.separator
             labelColor = UIColor.label
             selectedRowColor = UIColor.tertiarySystemFill
-            _ = isDark
         } else {
             blurStyle = .extraLight
             separatorColor = UIColor(white: 0.78, alpha: 0.5)
@@ -121,7 +120,15 @@ final class LiveQuickMenu: NSObject {
             selectedRowColor = UIColor(white: 0.5, alpha: 0.14)
         }
 
-        let glass = UIVisualEffectView(effect: UIBlurEffect(style: blurStyle))
+        let translucent = usesGlass && !UIAccessibility.isReduceTransparencyEnabled
+        let glass = UIVisualEffectView(effect: translucent ? UIBlurEffect(style: blurStyle) : nil)
+        if !translucent {
+            if #available(iOS 13.0, *) {
+                glass.backgroundColor = .secondarySystemBackground
+            } else {
+                glass.backgroundColor = UIColor(white: 0.97, alpha: 1)
+            }
+        }
         glass.frame = CGRect(x: x, y: y, width: width, height: height)
         glass.layer.cornerRadius = 22
         glass.layer.borderWidth = 0.5
@@ -130,11 +137,11 @@ final class LiveQuickMenu: NSObject {
 
         let sc = UIScrollView(frame: glass.bounds)
         sc.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        sc.showsVerticalScrollIndicator = false
+        sc.showsVerticalScrollIndicator = desired > height
         sc.contentSize = CGSize(width: width, height: desired)
 
         let platter = UIView()
-        platter.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.17)
+        platter.backgroundColor = labelColor.withAlphaComponent(0.16)
         platter.layer.cornerRadius = 13
         platter.isUserInteractionEnabled = false
         platter.alpha = 0
