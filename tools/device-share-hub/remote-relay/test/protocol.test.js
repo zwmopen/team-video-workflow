@@ -40,6 +40,7 @@ class MemoryStorage {
   constructor() {
     this.values = new Map();
     this.alarm = null;
+    this.transactions = Promise.resolve();
   }
   async get(key) {
     return this.values.get(key);
@@ -58,6 +59,11 @@ class MemoryStorage {
   }
   async setAlarm(value) {
     this.alarm = value;
+  }
+  transaction(callback) {
+    const result = this.transactions.then(() => callback(this));
+    this.transactions = result.catch(() => {});
+    return result;
   }
 }
 
@@ -299,6 +305,33 @@ test("a self-signed replacement admin cannot create a session", async () => {
   );
   assert.equal(response.status, 403);
   assert.equal((await response.json()).code, "admin_identity_mismatch");
+});
+
+test("retained revocation blocks a signed certificate before first enrollment", async () => {
+  const state = await bootstrap();
+  const adminToken = await createAdminSession(state);
+  const certificate = { ...state.memberCertificate, deviceId: "device_not_enrolled" };
+  const path = `/v1/devices/${certificate.deviceId}/revoke`;
+  const response = await state.relay.fetch(await jsonRequest(path, { retain: true }, adminToken));
+  assert.equal(response.status, 200);
+  const revoked = await response.json();
+  const retry = await state.relay.fetch(await jsonRequest(path, { retain: true }, adminToken));
+  assert.equal((await retry.json()).revokedAt, revoked.revokedAt);
+  const challengeResponse = await state.relay.fetch(await jsonRequest("/v1/challenges", {
+    workspaceId: certificate.workspaceId,
+    deviceId: certificate.deviceId,
+  }));
+  const challenge = await challengeResponse.json();
+  const enrollment = await state.relay.fetch(await jsonRequest("/v1/sessions", {
+    certificate,
+    certificateSignature: await sign(state.admin.pair.privateKey, certificate),
+    challengeId: challenge.challengeId,
+    challengeSignature: await sign(state.member.pair.privateKey, challenge),
+  }));
+  assert.equal(enrollment.status, 403);
+  assert.equal((await enrollment.json()).code, "device_revoked");
+  const devices = await state.relay.fetch(await jsonRequest("/v1/devices", null, adminToken, "GET"));
+  assert.ok(!(await devices.json()).devices.some((item) => item.deviceId === certificate.deviceId));
 });
 
 test("admin can disable remote access and invalidate existing device sessions", async () => {

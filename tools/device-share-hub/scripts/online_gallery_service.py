@@ -399,11 +399,7 @@ DEFAULT_PORT = 45835
 DEFAULT_LIBRARY_ROOT = r"D:\江湖有旅人\03-生产车间\05-成品库"
 
 # ============================================================================
-# 已授权设备白名单（用户最终决定：默认放行所有设备，无需扫码/弹框）
-# 设计目标：
-#   1) 任何手机首次连上 → 直接 allow + 写白名单（不弹框不扫码）
-#   2) 白名单持久化（重启 PC 不丢），换电脑配置都在
-#   3) PC 端 share.html 能列出所有已授权设备 + 单台移除
+# 保存电脑核准的设备公钥及历史本机登记信息。历史登记字段不构成相册授权。
 # ============================================================================
 AUTHORIZED_DEVICES_FILE = os.path.join(
     os.path.expanduser("~"), ".device-share-hub-authorized-devices.json"
@@ -5011,41 +5007,54 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                  "message": "此设备需经电脑批准，通过远程相册访问作品"})
         return False
 
-    def _pairing_page(self):
+    def _pairing_cloud_devices(self):
+        if not self.bridge:
+            return {}
+        status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
+        if status != 200:
+            raise OSError(f"HTTP {status}")
+        return {item["deviceId"]: item for item in json.loads(raw)["devices"]}
+
+    def _pairing_page(self, confirm_device=None):
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
         cloud_status = ""
-        cloud_devices = {}
-        if self.bridge:
-            try:
-                status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
-                if status != 200:
-                    raise OSError(f"HTTP {status}")
-                cloud_devices = {item["deviceId"]: item for item in json.loads(raw)["devices"]
-                                 if item.get("role") == "member" and not item.get("revoked")}
-            except (OSError, ValueError, KeyError, RuntimeError):
-                cloud_status = '<p role="status">暂时无法读取云端授权，请刷新重试。</p>'
+        try:
+            cloud_devices = self._pairing_cloud_devices()
+        except (OSError, ValueError, KeyError, RuntimeError):
+            cloud_devices = {}
+            cloud_status = '<p role="status">暂时无法读取云端授权，请刷新重试。</p>'
         rows = []
         for device_id in dict.fromkeys((*cloud_devices, *devices)):
             item = devices.get(device_id, {})
             cloud = cloud_devices.get(device_id)
+            if cloud is not None and cloud.get("role") != "member":
+                continue
             key = item.get("approval_key")
-            if not key and cloud is None:
+            revoked = item.get("revoked_at") or (cloud is not None and cloud.get("revoked"))
+            if not key and not revoked and cloud is None:
                 continue
             checked = bool(cloud.get("remoteAllowed")) if cloud is not None else bool(item.get("approved_at"))
-            button = "暂停授权" if checked else "批准"
-            action = "disable" if checked else "approve"
             name = html.escape(str((cloud or {}).get("name") or item.get("device_name", "手机相册")))
             fingerprint = html.escape(key[:12]) if key else "历史配对"
-            state = "已授权" if checked else ("未授权" if cloud is not None else "待批准")
-            kind = "cloud" if cloud is not None else "local"
-            form = (
+            state = ("已撤销" if revoked else "已授权" if checked else
+                     "已暂停" if cloud is not None or item.get("paused_at") else "待批准")
+            form_head = (
                 '<form method="post" action="/device-permissions">'
                 f'<input type="hidden" name="csrf" value="{self.pairing_csrf}">'
                 f'<input type="hidden" name="device" value="{html.escape(device_id, quote=True)}">'
-                f'<input type="hidden" name="kind" value="{kind}">'
-                f'<input type="hidden" name="action" value="{action}"><button>{button}</button></form>'
             )
+            if revoked:
+                form = "须重新配对"
+            elif confirm_device == device_id:
+                form = (form_head + '<p>撤销后旧配对不能恢复。</p>'
+                        '<button name="action" value="revoke">确认撤销</button> '
+                        '<a href="/device-permissions">取消</a></form>')
+            else:
+                action = "disable" if checked else "approve"
+                button = "暂停授权" if checked else "恢复授权" if state == "已暂停" else "批准"
+                form = (form_head + f'<button name="action" value="{action}">{button}</button> '
+                        '<button name="action" value="confirm-revoke">撤销配对</button></form>')
             rows.append(f"<tr><td>{name}</td><td>{fingerprint}</td>"
                         f"<td>{state}</td><td>{form}</td></tr>")
         body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
@@ -5073,32 +5082,59 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if not 0 < count <= 2048:
             return self.send_json(400, {"ok": False})
         form = urllib.parse.parse_qs(self.rfile.read(count).decode("utf-8", "replace"))
-        if not secrets.compare_digest(form.get("csrf", [""])[0], self.pairing_csrf):
+        csrf = form.get("csrf", [""])[0]
+        if not csrf.isascii() or not secrets.compare_digest(csrf, self.pairing_csrf):
             return self.send_json(403, {"ok": False})
         device_id = form.get("device", [""])[0]
-        is_cloud_device = form.get("kind", [""])[0] == "cloud"
         action = form.get("action", [""])[0]
-        if action not in ("approve", "disable"):
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id)
+                or action not in ("approve", "disable", "confirm-revoke", "revoke")):
             return self.send_json(400, {"ok": False})
+        if action == "confirm-revoke":
+            return self._pairing_page(confirm_device=device_id)
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
-            device = devices.get(device_id)
-            if not is_cloud_device and (not device or not device.get("approval_key")):
+            device = devices.get(device_id, {})
+            try:
+                cloud = self._pairing_cloud_devices().get(device_id)
+            except (OSError, ValueError, KeyError, RuntimeError):
+                return self.send_json(502, {"ok": False, "message": "暂时无法更新云端授权，请重试"})
+            if ((cloud is None and not device.get("approval_key"))
+                    or (cloud is not None and cloud.get("role") != "member")):
                 return self.send_json(404, {"ok": False})
-            if self.bridge:
-                quote = urllib.parse.quote(device_id, safe="")
+            if action != "revoke" and (device.get("revoked_at") or (cloud is not None and cloud.get("revoked"))):
+                return self.send_json(409, {"ok": False, "message": "此配对已撤销，请重新配对"})
+            remotely_pending = (action in ("disable", "revoke")
+                                or (action == "approve" and bool(device.get("paused_at"))))
+            if remotely_pending and not self.bridge and (device.get("approved_at") or device.get("paused_at")):
+                return self.send_json(503, {"ok": False, "message": "请在云端授权服务恢复后重试"})
+            if cloud is not None or (remotely_pending and self.bridge):
+                operation = "revoke" if action == "revoke" else "remote"
+                payload = {"retain": True} if action == "revoke" else {"allowed": action == "approve"}
+                if cloud is None:
+                    payload["retain"] = True
                 try:
-                    status, _, _ = self.bridge._http(f"/v1/devices/{quote}/remote", "POST",
-                        json_body={"allowed": action == "approve"}, token=self.bridge.ensure_session(), timeout=5)
+                    status, _, _ = self.bridge._http(f"/v1/devices/{device_id}/{operation}", "POST",
+                        json_body=payload, token=self.bridge.ensure_session(), timeout=5)
                 except (OSError, RuntimeError):
                     status = 0
-                if status != 200 and (is_cloud_device or status != 404):
+                if status != 200:
                     return self.send_json(502, {"ok": False, "message": "暂时无法更新云端授权，请重试"})
-            elif is_cloud_device:
-                return self.send_json(503, {"ok": False, "message": "云端授权服务不可用"})
-            if device and device.get("approval_key"):
-                device["approved_at"] = int(time.time()) if action == "approve" else 0
-                save_authorized_devices(devices)
+            if device.get("approval_key") or action == "revoke":
+                now = int(time.time())
+                device["approved_at"] = now if action == "approve" else 0
+                device["paused_at"] = now if action == "disable" else 0
+                if action == "revoke":
+                    device.setdefault("revoked_at", now)
+                    if cloud is not None:
+                        device.setdefault("device_name", cloud.get("name") or "手机相册")
+                devices[device_id] = device
+                try:
+                    save_authorized_devices(devices)
+                except OSError:
+                    with type(self).lan_permissions_lock:
+                        type(self).lan_members_expires = 0
+                    return self.send_json(503, {"ok": False, "message": "本机授权记录暂时无法保存，请重试"})
         with type(self).lan_permissions_lock:
             type(self).lan_members_expires = 0
         self.send_response(303)
@@ -5516,7 +5552,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             data = {
                 "ok": True,
                 "server": "DeviceShareHub-OnlineGallery",
-                "version": "1.2.18",
+                "version": "1.2.19",
                 "ip": ip,
                 "port": self.server.server_port,
                 "totalWorks": total_works,
@@ -7039,14 +7075,20 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 with AUTHORIZED_DEVICES_LOCK:
                     devices = load_authorized_devices()
                     item = devices.get(device_id, {})
+                    if item.get("revoked_at"):
+                        return self.send_json(403, {"ok": False, "code": "device_revoked",
+                                                    "message": "此配对已撤销，请使用新的设备身份重新配对"})
                     if item.get("approval_key") and item["approval_key"] != key:
                         return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
                     if not item.get("approval_key"):
                         cutoff = int(time.time()) - 24 * 60 * 60
                         devices = {did: device for did, device in devices.items()
                                    if not device.get("approval_key") or device.get("approved_at")
+                                   or device.get("paused_at") or device.get("revoked_at")
                                    or device.get("requested_at", 0) >= cutoff}
-                        if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
+                        pending = (d for d in devices.values() if d.get("approval_key")
+                                   and not (d.get("approved_at") or d.get("paused_at") or d.get("revoked_at")))
+                        if sum(1 for _ in pending) >= 128:
                             return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
                         devices[device_id] = {"device_name": device_name, "approval_key": key, "approved_at": 0,
                                               "requested_at": int(time.time())}
@@ -7054,12 +7096,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     if not item.get("approved_at"):
                         return self.send_json(403, {"ok": False, "code": "approval_pending",
                                                     "message": "请在电脑的设备权限页面批准"})
-                enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
-                    device_id=device_id,
-                    device_name=device_name,
-                    signing_pub_jwk=signing_key,
-                    agreement_pub_jwk=signing_key,
-                )
+                    enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
+                        device_id=device_id,
+                        device_name=device_name,
+                        signing_pub_jwk=signing_key,
+                        agreement_pub_jwk=signing_key,
+                    )
                 self.send_json(200, enrolled)
             except ValueError as ve:
                 self.send_json(400, {"ok": False, "error": str(ve)})
@@ -8064,6 +8106,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
+            record = devices.get(device_id, {})
+            if record.get("approval_key") or record.get("revoked_at"):
+                return self.send_json(409, {"ok": False, "message": "请在设备权限页面撤销配对"})
             removed = devices.pop(device_id, None)
             if removed:
                 save_authorized_devices(devices)
