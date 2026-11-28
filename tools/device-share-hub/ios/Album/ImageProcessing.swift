@@ -134,6 +134,16 @@ enum ImageProcessing {
         return target
     }
 
+    static func prepare(_ data: Data, using options: Settings) throws -> Data {
+        guard options.active else { return data }
+        guard data.count <= 12 * 1024 * 1024 else { throw failure("图片超出手机加工大小限制") }
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".image")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try data.write(to: temporary)
+        let output = try prepare(temporary, using: options)
+        return try Data(contentsOf: output, options: [.mappedIfSafe])
+    }
+
     private static func failure(_ message: String) -> NSError {
         return NSError(domain: "ImageProcessing", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
