@@ -666,9 +666,9 @@ public final class MainActivity extends Activity {
         searchBar = new LinearLayout(this);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
-        searchBar.setMinimumHeight(dp(38));
+        searchBar.setMinimumHeight(dp(48));
         searchBar.setBackground(round(ThemePalette.getCardBg(this), 12));
-        searchBar.setPadding(dp(10), dp(4), dp(6), dp(4));
+        searchBar.setPadding(dp(10), 0, dp(4), 0);
 
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_album_search);
@@ -751,7 +751,7 @@ public final class MainActivity extends Activity {
         viewModeButton.setContentDescription("视图切换 (图标/列表/对比)");
         updateViewModeButtonStyle();
         LinearLayout.LayoutParams sViewModeParams = new LinearLayout.LayoutParams(
-                dp(44), dp(25));
+                dp(48), dp(48));
         sViewModeParams.setMargins(dp(2), 0, dp(2), 0);
         liveQuickMenu.attachTapAndHold(viewModeButton, this::showViewModeMenu);
         searchBar.addView(viewModeButton, sViewModeParams);
@@ -761,7 +761,7 @@ public final class MainActivity extends Activity {
         filterButton.setContentDescription("作品标签筛选 (春夏秋冬/流量场景)");
         updateFilterButtonStyle();
         LinearLayout.LayoutParams sFilterParams = new LinearLayout.LayoutParams(
-                dp(46), dp(25));
+                dp(48), dp(48));
         sFilterParams.setMargins(dp(1), 0, dp(2), 0);
         filterButton.setOnClickListener(v -> showOnlineFilterDialog());
         searchBar.addView(filterButton, sFilterParams);
@@ -773,7 +773,7 @@ public final class MainActivity extends Activity {
         sortKeyButton.setContentDescription("排序方式（DSH-109）");
         updateSortKeyButtonStyle();
         LinearLayout.LayoutParams sSortParams = new LinearLayout.LayoutParams(
-                dp(44), dp(25));
+                dp(48), dp(48));
         sSortParams.setMargins(dp(1), 0, dp(1), 0);
         liveQuickMenu.attachTapAndHold(sortKeyButton, this::showSortKeyMenu);
         searchBar.addView(sortKeyButton, sSortParams);
@@ -952,14 +952,19 @@ public final class MainActivity extends Activity {
         LinearLayout frozenLayout = new LinearLayout(this);
         frozenLayout.setOrientation(LinearLayout.VERTICAL);
         frozenLayout.setBackgroundColor(ThemePalette.getBgPrimary(this));
-        frozenLayout.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
+        collapsibleHeader = new LinearLayout(this);
+        collapsibleHeader.setOrientation(LinearLayout.VERTICAL);
+        collapsibleHeader.setClipChildren(true);
+        collapsibleHeader.setClipToPadding(true);
+        collapsibleHeader.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams subTitleParams = new LinearLayout.LayoutParams(-1, -2);
         subTitleParams.setMargins(dp(12), dp(1), dp(12), dp(2));
-        frozenLayout.addView(titleCluster, subTitleParams);
+        collapsibleHeader.addView(titleCluster, subTitleParams);
         // 【0.8.43 修】把 statusRow 提到顶栏下方做 sticky 状态栏：左侧状态 + 右侧轻巧 LIVE 胶囊。
         LinearLayout.LayoutParams statusBarParams = new LinearLayout.LayoutParams(-1, -2);
         statusBarParams.setMargins(dp(12), dp(2), dp(12), dp(4));
-        frozenLayout.addView(statusRow, statusBarParams);
+        collapsibleHeader.addView(statusRow, statusBarParams);
+        frozenLayout.addView(collapsibleHeader, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams recycleTabParams = new LinearLayout.LayoutParams(-1, dp(40));
         recycleTabParams.setMargins(dp(12), 0, dp(12), dp(4));
         frozenLayout.addView(onlineRecycleTabBar, recycleTabParams);
@@ -967,18 +972,13 @@ public final class MainActivity extends Activity {
         localTrashTabParams.setMargins(dp(12), 0, dp(12), dp(4));
         frozenLayout.addView(localTrashTabBar, localTrashTabParams);
 
-        collapsibleHeader = new LinearLayout(this);
-        collapsibleHeader.setOrientation(LinearLayout.VERTICAL);
-        collapsibleHeader.setClipChildren(true);
-        collapsibleHeader.setClipToPadding(true);
         LinearLayout.LayoutParams categoryParams = new LinearLayout.LayoutParams(-1, -2);
         categoryParams.setMargins(dp(12), 0, dp(12), dp(4));
-        collapsibleHeader.addView(categorySelector, categoryParams);
+        frozenLayout.addView(categorySelector, categoryParams);
         // 【DSH-108】搜索框挪到分类按钮之下，与 iOS「分类文件夹之下才是搜索框」对齐
-        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(36));
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(48));
         searchParams.setMargins(dp(12), 0, dp(12), dp(6));
-        collapsibleHeader.addView(searchBar, searchParams);
-        frozenLayout.addView(collapsibleHeader, new LinearLayout.LayoutParams(-1, -2));
+        frozenLayout.addView(searchBar, searchParams);
         frozenLayout.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout frame = new FrameLayout(this);
         frame.addView(frozenLayout, new FrameLayout.LayoutParams(-1, -1));
@@ -1059,6 +1059,9 @@ public final class MainActivity extends Activity {
         if (activeSourceMode == SOURCE_GALLERY || showingTrash || showingOnlineRecycle || fileMode) return;
         if (collapsibleHeader.getVisibility() != View.VISIBLE) return;
         if (searchInput != null && searchInput.isFocused()) return;
+        android.view.accessibility.AccessibilityManager accessibility = getSystemService(
+                android.view.accessibility.AccessibilityManager.class);
+        if (accessibility != null && accessibility.isTouchExplorationEnabled()) return;
         int dy = scrollY - oldScrollY;
         if (scrollY <= dp(12)) {
             setWorkHeaderCollapsed(false, true);
@@ -1081,6 +1084,8 @@ public final class MainActivity extends Activity {
             workHeaderAnimator = null;
         }
         workHeaderCollapsed = collapsed;
+        collapsibleHeader.setImportantForAccessibility(collapsed
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         if (collapsibleHeaderExpandedHeight <= 0) {
             int measured = collapsibleHeader.getHeight();
             if (measured <= 0) {
@@ -1095,7 +1100,7 @@ public final class MainActivity extends Activity {
         final int targetH = collapsed ? 0 : collapsibleHeaderExpandedHeight;
         final float targetAlpha = collapsed ? 0f : 1f;
         final ViewGroup.LayoutParams lp = collapsibleHeader.getLayoutParams();
-        if (!animate) {
+        if (!animate || !ValueAnimator.areAnimatorsEnabled()) {
             lp.height = collapsed ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
             collapsibleHeader.setLayoutParams(lp);
             collapsibleHeader.setAlpha(targetAlpha);
@@ -1225,6 +1230,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showTrash() {
+        setWorkHeaderCollapsed(false, false);
         selectedWorkIds.clear();
         quickTrashButton.setVisibility(View.GONE);
         showingOnlineRecycle = false;
@@ -1609,7 +1615,7 @@ public final class MainActivity extends Activity {
         return "精准流量团建";
     }
 
-    private void styleCompactSearchPill(Button btn, boolean active) {
+    private void styleCompactSearchPill(Button btn, int icon, String count, boolean active) {
         btn.setStateListAnimator(null);
         btn.setAllCaps(false);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
@@ -1622,45 +1628,47 @@ public final class MainActivity extends Activity {
         btn.setPadding(dp(4), 0, dp(4), 0);
         btn.setElevation(0);
         btn.setSingleLine(true);
-        if (active) {
-            btn.setTextColor(Color.WHITE);
-            btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 8));
-        } else {
-            boolean dark = ThemePalette.isDarkMode(this);
-            btn.setTextColor(dark ? Color.rgb(184, 190, 200) : Color.rgb(72, 80, 76));
-            btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-            btn.setBackground(roundWithStroke(
-                    dark ? Color.rgb(42, 44, 50) : Color.rgb(240, 243, 241), 8,
-                    dark ? Color.rgb(60, 64, 72) : Color.rgb(220, 224, 222)));
-        }
+        int foreground = active ? ThemePalette.getPillSelectedText(this) : ThemePalette.getTextPrimary(this);
+        int background = active ? ThemePalette.getPillSelectedBg(this) : ThemePalette.getPillBg(this);
+        Drawable glyph = getDrawable(icon).mutate();
+        glyph.setTint(foreground);
+        glyph.setBounds(0, 0, dp(18), dp(18));
+        android.text.SpannableString title = new android.text.SpannableString(count.isEmpty() ? " " : "  " + count);
+        title.setSpan(new android.text.style.ImageSpan(glyph, android.text.style.DynamicDrawableSpan.ALIGN_BOTTOM),
+                0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        btn.setText(title);
+        btn.setTextColor(foreground);
+        btn.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf((foreground & 0xFFFFFF) | 0x24000000),
+                new android.graphics.drawable.InsetDrawable(round(background, 12), dp(2), dp(5), dp(2), dp(5)),
+                null));
     }
 
     private void updateViewModeButtonStyle() {
         if (viewModeButton == null) return;
-        viewModeButton.setText("视图▾");
-        styleCompactSearchPill(viewModeButton, !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode));
+        viewModeButton.setText("");
+        styleCompactSearchPill(viewModeButton, R.drawable.ic_album_view, "", !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode));
     }
 
     private void updateSortKeyButtonStyle() {
         if (sortKeyButton == null) return;
-        sortKeyButton.setText("排序▾");
-        styleCompactSearchPill(sortKeyButton, !DEFAULT_ONLINE_SORT.equals(currentSortKey));
+        sortKeyButton.setText("");
+        styleCompactSearchPill(sortKeyButton, R.drawable.ic_album_sort, "", !DEFAULT_ONLINE_SORT.equals(currentSortKey));
     }
 
     private void updateFilterButtonStyle() {
         if (filterButton == null) return;
         int activeCount = selectedSeasons.size() + selectedFlowTypes.size();
-        filterButton.setText(activeCount > 0 ? "筛选(" + activeCount + ")" : "筛选▾");
-        styleCompactSearchPill(filterButton, activeCount > 0);
+        filterButton.setContentDescription(activeCount > 0 ? "筛选，" + activeCount + "个条件" : "筛选作品");
+        styleCompactSearchPill(filterButton, R.drawable.ic_album_filter, activeCount > 0 ? String.valueOf(activeCount) : "", activeCount > 0);
     }
 
     private void updatePillStyle(Button btn, boolean selected) {
         boolean dark = ThemePalette.isDarkMode(this);
         if (selected) {
-            btn.setTextColor(Color.WHITE);
+            btn.setTextColor(ThemePalette.getPillSelectedText(this));
             btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 10));
+            btn.setBackground(round(ThemePalette.getPillSelectedBg(this), 10));
         } else {
             btn.setTextColor(dark ? Color.rgb(174, 174, 178) : Color.rgb(50, 55, 53));
             btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
@@ -1731,10 +1739,10 @@ public final class MainActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
         Button resetBtn = new Button(this);
-        resetBtn.setText("重置清空");
+        resetBtn.setText("重置");
         resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         resetBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        resetBtn.setTextColor(ThemePalette.getDangerColor(MainActivity.this));
+        resetBtn.setTextColor(ThemePalette.getTextPrimary(this));
         resetBtn.setBackground(null);
         resetBtn.setPadding(dp(4), dp(4), dp(4), dp(4));
         resetBtn.setMinWidth(0);
@@ -1743,7 +1751,7 @@ public final class MainActivity extends Activity {
         topBar.addView(resetBtn);
 
         TextView title = new TextView(this);
-        title.setText("作品标签筛选（支持多选）");
+        title.setText("筛选作品");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setTextColor(ThemePalette.getTextPrimary(this));
@@ -1763,7 +1771,7 @@ public final class MainActivity extends Activity {
         cancelBtn.setOnClickListener(v -> dialog.dismiss());
         topBar.addView(cancelBtn);
 
-        cardView.addView(topBar, new LinearLayout.LayoutParams(-1, dp(36)));
+        cardView.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
         View div1 = new View(this);
         div1.setBackgroundColor(ThemePalette.getDividerColor(this));
@@ -1771,25 +1779,32 @@ public final class MainActivity extends Activity {
         divParams.setMargins(0, dp(10), 0, dp(12));
         cardView.addView(div1, divParams);
 
+        ScrollView filterScroll = new ScrollView(this);
+        filterScroll.setFillViewport(false);
+        LinearLayout filterOptions = new LinearLayout(this);
+        filterOptions.setOrientation(LinearLayout.VERTICAL);
+        filterScroll.addView(filterOptions);
+        cardView.addView(filterScroll, new LinearLayout.LayoutParams(-1, -2, 1));
+
         // 1. 季节标签标题 + 两行药丸按钮
         TextView sec1 = new TextView(this);
-        sec1.setText("1. 季节标签（可多选，不选默认显示全部季节）");
+        sec1.setText("季节 · 可多选");
         sec1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         sec1.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         sec1.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec1);
+        filterOptions.addView(sec1);
 
         LinearLayout seasonRow1 = new LinearLayout(this);
         seasonRow1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams row1Params = new LinearLayout.LayoutParams(-1, -2);
         row1Params.setMargins(0, dp(8), 0, dp(4));
-        cardView.addView(seasonRow1, row1Params);
+        filterOptions.addView(seasonRow1, row1Params);
 
         LinearLayout seasonRow2 = new LinearLayout(this);
         seasonRow2.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams row2Params = new LinearLayout.LayoutParams(-1, -2);
         row2Params.setMargins(0, dp(4), 0, dp(12));
-        cardView.addView(seasonRow2, row2Params);
+        filterOptions.addView(seasonRow2, row2Params);
 
         Map<String, Button> seasonButtonMap = new HashMap<>();
         for (int i = 0; i < ALL_SEASON_OPTIONS.length; i++) {
@@ -1814,7 +1829,7 @@ public final class MainActivity extends Activity {
             });
             updatePillStyle(b, tempSeasons.contains(opt));
 
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
             p.setMargins(dp(3), 0, dp(3), 0);
             if (i < 3) {
                 seasonRow1.addView(b, p);
@@ -1825,17 +1840,17 @@ public final class MainActivity extends Activity {
 
         // 2. 流量标签标题 + 一行药丸按钮
         TextView sec2 = new TextView(this);
-        sec2.setText("2. 流量标签（可多选，不选默认显示全部类型）");
+        sec2.setText("流量类型 · 可多选");
         sec2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         sec2.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         sec2.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec2);
+        filterOptions.addView(sec2);
 
         LinearLayout flowRow = new LinearLayout(this);
         flowRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams flowParams = new LinearLayout.LayoutParams(-1, -2);
         flowParams.setMargins(0, dp(8), 0, dp(16));
-        cardView.addView(flowRow, flowParams);
+        filterOptions.addView(flowRow, flowParams);
 
         Map<String, Button> flowButtonMap = new HashMap<>();
         for (String opt : ALL_FLOW_OPTIONS) {
@@ -1859,7 +1874,7 @@ public final class MainActivity extends Activity {
             });
             updatePillStyle(b, tempFlows.contains(opt));
 
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
             p.setMargins(dp(3), 0, dp(3), 0);
             flowRow.addView(b, p);
         }
@@ -1875,13 +1890,13 @@ public final class MainActivity extends Activity {
             }
         });
 
-        // 底部苹果同款全宽绿色确定按钮
+        // Keep confirmation outside the scrolling options.
         Button confirmBtn = new Button(this);
         confirmBtn.setText("确认筛选");
         confirmBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         confirmBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        confirmBtn.setTextColor(Color.WHITE);
-        confirmBtn.setBackground(ThemePalette.round(ThemePalette.getPillSelectedBg(), 12, getResources().getDisplayMetrics().density));
+        confirmBtn.setTextColor(ThemePalette.getPillSelectedText(this));
+        confirmBtn.setBackground(ThemePalette.round(ThemePalette.getPillSelectedBg(this), 12, getResources().getDisplayMetrics().density));
         confirmBtn.setAllCaps(false);
         confirmBtn.setOnClickListener(v -> {
             selectedSeasons.clear();
@@ -1910,17 +1925,28 @@ public final class MainActivity extends Activity {
             }
             dialog.dismiss();
         });
-        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, dp(46));
+        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, -2);
+        confirmBtn.setMinimumHeight(dp(48));
         confirmParams.setMargins(0, dp(14), 0, 0);
         cardView.addView(confirmBtn, confirmParams);
 
         dialog.setContentView(rootLayout);
         android.view.Window win = dialog.getWindow();
         if (win != null) {
-            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            cardView.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets bars = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                cardView.setPadding(dp(18), dp(16), dp(18), dp(16) + bars.bottom);
+                return insets;
+            });
+        }
         dialog.show();
+        if (win != null) {
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
     }
 
     // ---- DSH-111：在线相册自动刷新 ----
@@ -3497,11 +3523,11 @@ public final class MainActivity extends Activity {
         float elevationDp = 2.5f;
 
         if (style == STYLE_PRIMARY_GREEN) {
-            button.setTextColor(Color.WHITE);
+            button.setTextColor(ThemePalette.getPillSelectedText(this));
             button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            normalBg = round(ThemePalette.getPillSelectedBg(), 14);
-            pressedBg = round(Color.rgb(11, 122, 80), 14);
-            shadowColor = Color.argb(55, 16, 151, 99);
+            normalBg = round(ThemePalette.getPillSelectedBg(this), 14);
+            pressedBg = round(ThemePalette.isDarkMode(this) ? 0xFFDBDBDE : 0xFF404043, 14);
+            shadowColor = 0x30000000;
         } else if (style == STYLE_DANGER_WHITE) {
             boolean dark = ThemePalette.isDarkMode(this);
             button.setTextColor(dark ? Color.rgb(255, 69, 58) : Color.rgb(205, 58, 48));
@@ -3590,11 +3616,8 @@ public final class MainActivity extends Activity {
         button.setMinHeight(0);
         button.setMinimumHeight(dp(36));
         button.setStateListAnimator(null);
-        boolean dark = ThemePalette.isDarkMode(this);
-        boolean xhs = label.startsWith("小红书") || item.platform == PlatformCopyParser.Platform.XHS
-                || item.platform == PlatformCopyParser.Platform.XHS_2 || item.platform == PlatformCopyParser.Platform.XHS_3;
-        button.setTextColor(xhs ? (dark ? 0xFFF4BCC5 : 0xFF853543) : ThemePalette.getTextPrimary(this));
-        int background = xhs ? (dark ? 0xFF482D35 : 0xFFFBECEF) : ThemePalette.getPillBg(this);
+        button.setTextColor(used ? ThemePalette.getPillSelectedText(this) : ThemePalette.getTextPrimary(this));
+        int background = used ? ThemePalette.getPillSelectedBg(this) : ThemePalette.getPillBg(this);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(0x18000000),
                 new android.graphics.drawable.InsetDrawable(round(background, 8), 0, dp(3), 0, dp(3)),
@@ -4553,6 +4576,7 @@ public final class MainActivity extends Activity {
 
     /** 进入在线回收站（顶栏「回收站」按钮在在线模式下走这里，不再错进本地回收站）。 */
     private void showOnlineRecycle(String tab) {
+        setWorkHeaderCollapsed(false, false);
         selectedWorkIds.clear();
         quickTrashButton.setVisibility(View.GONE);
         showingTrash = false;
@@ -4645,7 +4669,7 @@ public final class MainActivity extends Activity {
             loadMoreBtn.setText("加载更多 (已显示 " + showCount + " / " + onlineRecycleWorks.size() + " 套)");
             loadMoreBtn.setAllCaps(false);
             loadMoreBtn.setTextSize(13);
-            loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg());
+            loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg(this));
             loadMoreBtn.setBackground(roundWithStroke(ThemePalette.getCardBg(MainActivity.this), 14, ThemePalette.getBrandSoftStroke(MainActivity.this)));
             loadMoreBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
             loadMoreBtn.setOnClickListener(v -> {
@@ -5059,7 +5083,7 @@ public final class MainActivity extends Activity {
         loadMoreBtn.setText(onlineLoadMoreLabel(shown, total));
         loadMoreBtn.setAllCaps(false);
         loadMoreBtn.setTextSize(13);
-        loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg());
+        loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg(this));
         loadMoreBtn.setBackground(roundWithStroke(ThemePalette.getCardBg(MainActivity.this), 14, ThemePalette.getBrandSoftStroke(MainActivity.this)));
         loadMoreBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
         loadMoreBtn.setOnClickListener(v -> expandOnlinePageLimit("click"));

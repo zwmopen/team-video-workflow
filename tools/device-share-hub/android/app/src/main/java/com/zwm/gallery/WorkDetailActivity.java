@@ -179,7 +179,7 @@ public final class WorkDetailActivity extends Activity {
         boolean chosen = selected.contains(name);
         FrameLayout frame = new FrameLayout(this);
         frame.setPadding(dp(5), dp(5), dp(5), dp(5));
-        frame.setBackground(round(chosen ? ThemePalette.getPillSelectedBg() : ThemePalette.getCardBg(WorkDetailActivity.this), 18));
+        frame.setBackground(round(chosen ? ThemePalette.getPillSelectedBg(this) : ThemePalette.getCardBg(WorkDetailActivity.this), 18));
         ImageView image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         loadThumbnailAsync(new File(work.directory, name), 420, image);

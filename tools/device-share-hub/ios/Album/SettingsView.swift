@@ -327,8 +327,8 @@ final class SettingsViewController: UITableViewController {
 
     private func showThemeStyleChoices(anchor: UIView) {
         let options: [(AppThemeStyle, String)] = [
-            (.classic, "经典纯色"),
-            (.flclashGlass, "通透玻璃（推荐）")
+            (.neo, "柔和拟态"),
+            (.flclashGlass, "通透玻璃")
         ]
         let selected = options.firstIndex { $0.0 == AppThemePreferences.currentStyle } ?? 1
         liveQuickMenu.show(anchor: anchor, labels: options.map { $0.1 }, selected: selected) { [weak self] idx in
