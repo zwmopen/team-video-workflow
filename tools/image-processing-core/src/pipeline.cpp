@@ -43,6 +43,10 @@ int luma(const std::uint8_t* c) {
     return (54 * c[0] + 183 * c[1] + 19 * c[2] + 128) / 256;
 }
 
+int round_divide(int value, int divisor) {
+    return value >= 0 ? (value + divisor / 2) / divisor : -((-value + divisor / 2) / divisor);
+}
+
 std::uint8_t mix(int original, int adjusted, int strength) {
     return static_cast<std::uint8_t>(std::clamp(original + (adjusted - original) * strength / 100, 0, 255));
 }
@@ -171,7 +175,8 @@ void simulate_sensor(Image& image, const Json& op, int strength, std::uint64_t s
 
 // Local detail bands use alpha-weighted sampling so fully transparent RGB cannot
 // contaminate neighboring visible pixels.
-void local_filter(Image& image, const std::string& kind, int amount, int strength, const Deadline& deadline) {
+void local_filter(Image& image, const std::string& kind, int amount, int strength, bool round_effects,
+                  const Deadline& deadline) {
     const auto original = image.rgba;
     for (int y = 0; y < static_cast<int>(image.height); ++y) {
         deadline.check();
@@ -196,7 +201,12 @@ void local_filter(Image& image, const std::string& kind, int amount, int strengt
                 if (kind == "denoise") delta = -delta;
                 if (kind == "edges") delta = std::abs(detail);
                 if (kind == "texture" || kind == "luma_detail") delta = std::clamp(detail, -24, 24);
-                image.rgba[index + c] = mix(current[c], current[c] + delta * amount / 100, strength);
+                if (round_effects) {
+                    image.rgba[index + c] = static_cast<std::uint8_t>(
+                        std::clamp(current[c] + round_divide(delta * amount * strength, 10000), 0, 255));
+                } else {
+                    image.rgba[index + c] = mix(current[c], current[c] + delta * amount / 100, strength);
+                }
             }
         }
     }
@@ -213,8 +223,9 @@ constexpr int dct_basis[8][8] = {
     {400, -1138, 1703, -2009, 2009, -1703, 1138, -400},
 };
 
-void luma_frequency(Image& image, const Json& op, int strength, const Deadline& deadline) {
-    const int gain = param(op, "gain", 8, -40, 40) * strength / 100;
+void luma_frequency(Image& image, const Json& op, int strength, bool round_effects, const Deadline& deadline) {
+    const int scaled = param(op, "gain", 8, -40, 40) * strength;
+    const int gain = round_effects ? round_divide(scaled, 100) : scaled / 100;
     const int min_band = param(op, "minBand", 4, 3, 14);
     const int max_band = param(op, "maxBand", 12, min_band, 14);
     if (!gain) return;
@@ -252,7 +263,7 @@ void luma_frequency(Image& image, const Json& op, int strength, const Deadline& 
                 for (int x = 0; x < 8; ++x) {
                     int delta = 0;
                     for (int u = 0; u < 8; ++u) delta += vertical[y][u] * dct_basis[u][x];
-                    delta = std::clamp(delta / 65536, -12, 12);
+                    delta = std::clamp(round_effects ? round_divide(delta, 65536) : delta / 65536, -12, 12);
                     auto* p = &image.rgba[pixel(image, bx + x, by + y)];
                     for (unsigned c = 0; c < 3; ++c) p[c] = mix(p[c], p[c] + delta, 100);
                 }
@@ -342,6 +353,7 @@ void orient(Image& image, unsigned orientation, const Deadline& deadline) {
 
 void apply_operators(Image& image, const Json& preset, const Deadline& deadline) {
     const int strength = param(preset, "strength", 100, 0, 100);
+    const bool round_effects = preset.at("pipelineVersion") == "1.1.0";
     auto seed = preset.at("seed").get<std::uint64_t>();
     for (const auto& op : preset.at("operators")) {
         deadline.check();
@@ -370,7 +382,7 @@ void apply_operators(Image& image, const Json& preset, const Deadline& deadline)
         } else if (kind == "lens") {
             lens(image, op, strength, deadline);
         } else if (kind == "luma_frequency") {
-            luma_frequency(image, op, strength, deadline);
+            luma_frequency(image, op, strength, round_effects, deadline);
         } else if (kind == "read_noise") {
             if (!strength) continue;
             per_pixel(image, strength, deadline, [&](int v, unsigned c, unsigned x, unsigned y) {
@@ -379,7 +391,7 @@ void apply_operators(Image& image, const Json& preset, const Deadline& deadline)
             });
         } else if (kind == "sharpen" || kind == "denoise" || kind == "texture" ||
                    kind == "edges" || kind == "luma_detail") {
-            if (strength) local_filter(image, kind, amount, strength, deadline);
+            if (strength) local_filter(image, kind, amount, strength, round_effects, deadline);
         } else {
             throw std::invalid_argument("unknown operator: " + kind);
         }

@@ -56,7 +56,7 @@ final class ImageProcessing {
             if (i == 10) op.put("gain", gain);
             operators.put(op);
         }
-        return new JSONObject().put("pipelineVersion", "1.0.0").put("presetSchemaVersion", 1)
+        return new JSONObject().put("pipelineVersion", "1.1.0").put("presetSchemaVersion", 1)
                 .put("seed", 18031).put("format", "png").put("strength", strength)
                 .put("metadata", "preserve").put("preserveSourceLocation", keepLocation)
                 .put("operators", operators).toString();

@@ -40,3 +40,5 @@
 0.9.1 构建日志见 [候选 CI](https://github.com/zwmopen/team-video-workflow/actions/runs/46156302869)。编译和装机结果与实际功能验收分别记录。
 
 0.9.2 候选为 iPhone 增加本机接收记录。使用本机首次记录之后的实际字节数，旧版缺失的统计保持未知。
+
+0.9.2 将两个设置入口改回弹窗，并按实际内容为传输用量提供紧凑的左右对照。Windows 本机实测 JPEG、PNG、WebP 都能读回来源文件中的相机、拍摄时间与 EXIF 坐标，原图摘要一致。管线 1.1.0 对 11 个手机算子逐项实测出图，对比 0% 强度确认像素不变。 [0.9.2 合并请求](https://github.com/zwmopen/team-video-workflow/pull/38)

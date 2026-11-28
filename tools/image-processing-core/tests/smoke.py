@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageCms, ImageOps, PngImagePlugin
+from PIL import Image, ImageChops, ImageCms, ImageOps, PngImagePlugin
 from PIL.TiffImagePlugin import IFDRational
 
 
@@ -108,7 +108,29 @@ def main():
         collision = subprocess.run([str(executable), "--preset", str(recipe), "--output", str(root / "jpeg"), str(source)],
                                    capture_output=True)
         assert collision.returncode == 2 and checksum(jpeg) == checksum(repeated)
-    print("PASS: three formats, alpha and orientation, JPEG quantization, determinism, SHA-256 and no replacement")
+
+        source = root / "operator-fixture.png"
+        reference = Image.new("RGB", (64, 48))
+        reference.putdata([(36 + 125 * (x // 2 % 2), 45 + 110 * (y // 3 % 2), 52 + (x * y) % 180)
+                           for y in range(48) for x in range(64)])
+        reference.save(source)
+        original = checksum(source)
+        stages = [
+            {"id": "exposure", "amount": 8}, {"id": "white_balance", "red": 104, "blue": 96},
+            {"id": "crf", "amount": 12}, {"id": "texture", "amount": 12},
+            {"id": "edges", "amount": 12}, {"id": "denoise", "amount": 12},
+            {"id": "sharpen", "amount": 12}, {"id": "sensor", "readNoise": 8},
+            {"id": "vignette", "amount": 12}, {"id": "lens", "radial": 5, "dispersion": 3},
+            {"id": "luma_frequency", "gain": 8},
+        ]
+        for stage in stages:
+            output = run(stage["id"], "png", {"pipelineVersion": "1.1.0", "strength": 45, "operators": [stage]})
+            with Image.open(output) as image:
+                assert ImageChops.difference(reference, image.convert("RGB")).getbbox(), stage["id"]
+        output = run("zero-strength", "png", {"pipelineVersion": "1.1.0", "strength": 0, "operators": stages})
+        with Image.open(output) as image:
+            assert image.convert("RGB").tobytes() == reference.tobytes()
+    print("PASS: three formats, all 11 mobile operators, zero strength, original metadata and SHA-256")
 
 
 if __name__ == "__main__":

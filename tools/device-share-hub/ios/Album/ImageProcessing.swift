@@ -61,7 +61,7 @@ enum ImageProcessing {
             return op
         }
         let recipe = try JSONSerialization.data(withJSONObject: [
-            "pipelineVersion": "1.0.0", "presetSchemaVersion": 1, "seed": 18031, "format": "png",
+            "pipelineVersion": "1.1.0", "presetSchemaVersion": 1, "seed": 18031, "format": "png",
             "metadata": "preserve", "preserveSourceLocation": options.keepLocation,
             "strength": options.strength, "operators": stages
         ], options: [.sortedKeys])
