@@ -1,5 +1,6 @@
 package com.zwm.gallery;
 
+import android.app.Activity;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -19,7 +20,8 @@ import android.widget.TextView;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class ProcessingSettingsActivity extends SettingsScreen {
+public final class ProcessingSettingsDialog extends SettingsScreen {
+    ProcessingSettingsDialog(Activity owner) { super(owner); }
     private final ExecutorService previewWorker = Executors.newSingleThreadExecutor();
     private final Switch[] operators = new Switch[ImageProcessing.LABELS.length];
     private Switch enabled;
@@ -35,7 +37,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        SharedPreferences prefs = ImageProcessing.prefs(this);
+        SharedPreferences prefs = ImageProcessing.prefs(getContext());
         enabled = toggle(section("分享设置"), "分享时加工图片", prefs.getBoolean("enabled", false));
         strength = adjustment(section("整体效果"), "加工强度", prefs.getInt("strength", 45), 100, "%");
         int selected = prefs.getInt("operators", ImageProcessing.DEFAULT_OPERATORS);
@@ -60,13 +62,13 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         refresh.setOnClickListener(v -> preview(refresh));
         preview.addView(refresh);
 
-        action("取消", this::finish);
+        action("取消", this::dismiss);
         action("保存", () -> {
             prefs.edit().putBoolean("enabled", enabled.isChecked()).putInt("strength", strength.getProgress())
                     .putInt("operators", selectedOperators()).putBoolean("keepLocation", keepLocation.isChecked())
                     .putInt("readNoise", noise.getProgress()).putInt("frequencyGain", frequency.getProgress() - 40)
                     .apply();
-            finish();
+            dismiss();
         });
     }
 
@@ -86,10 +88,10 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
     private SeekBar adjustment(LinearLayout panel, String title, int progress, int max, String unit) {
         TextView caption = label("", 15, false);
         panel.addView(caption);
-        SeekBar bar = new SeekBar(this);
+        SeekBar bar = new SeekBar(getContext());
         bar.setMax(max);
         bar.setProgress(progress);
-        ColorStateList tint = ColorStateList.valueOf(ThemePalette.getBrandLightText(this));
+        ColorStateList tint = ColorStateList.valueOf(ThemePalette.getBrandLightText(getContext()));
         bar.setThumbTintList(tint);
         bar.setProgressTintList(tint);
         bar.setContentDescription(title);
@@ -110,7 +112,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
     private ImageView previewImage(LinearLayout panel, String caption) {
         TextView label = label(caption, 14, false);
         panel.addView(label);
-        ImageView image = new ImageView(this);
+        ImageView image = new ImageView(getContext());
         image.setContentDescription(caption);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         panel.addView(image, new LinearLayout.LayoutParams(-1, dp(132)));
@@ -135,7 +137,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
             } catch (Exception ignored) {}
             Bitmap ready = output;
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (!isShowing()) return;
                 resultImage.setImageBitmap(ready);
                 previewStatus.setText(ready == null ? "预览失败，请重试" : "预览已更新，保存后应用于分享");
                 action.setEnabled(true);
@@ -157,8 +159,8 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         return image;
     }
 
-    @Override protected void onDestroy() {
+    @Override protected void onStop() {
         previewWorker.shutdownNow();
-        super.onDestroy();
+        super.onStop();
     }
 }
