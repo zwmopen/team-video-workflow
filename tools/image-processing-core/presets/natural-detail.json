@@ -1,0 +1,13 @@
+{
+  "pipelineVersion": "1.0.0",
+  "presetSchemaVersion": 1,
+  "seed": 18031,
+  "format": "png",
+  "metadata": "preserve",
+  "strength": 45,
+  "operators": [
+    {"id": "exposure", "amount": 4},
+    {"id": "crf", "amount": 10},
+    {"id": "texture", "amount": 12}
+  ]
+}

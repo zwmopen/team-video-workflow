@@ -5,13 +5,21 @@ plugins {
 android {
     namespace = "com.zwm.gallery"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        cmake {
+            path = file("../../../image-processing-core/adapters/android/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         applicationId = "com.zwm.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 266
-        versionName = "0.8.155"
+        versionCode = 267
+        versionName = "0.9.0"
     }
 
     signingConfigs {

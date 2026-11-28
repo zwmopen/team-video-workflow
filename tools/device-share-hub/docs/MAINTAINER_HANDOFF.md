@@ -1,3 +1,5 @@
+> 0.9.0 开发候选在 `tools/image-processing-core/` 新增共用 C ABI、三格式派生导出和 Windows CLI。Android 通过 JNI 调用，iOS 在 Xcode 构建前生成设备和模拟器静态库。构建要求与用法见 [Image Processing Core](../../image-processing-core/README.md)。
+
 # 2026-11-28 · 安卓远程原图优先直连
 
 电脑服务 1.2.14 和安卓 0.8.148 (259)。本机隔离依赖目录为 `%LOCALAPPDATA%/DeviceShareHub/remote_catalog/webrtc`，实测 aiortc 1.17.0。Worker 沿用现有 WebRTC 信令。小米 15 开蜂窝、关 Wi-Fi 后收到了同一页的两张未压缩原图。

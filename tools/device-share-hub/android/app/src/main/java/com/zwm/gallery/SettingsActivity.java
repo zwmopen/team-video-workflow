@@ -132,6 +132,12 @@ public final class SettingsActivity extends Activity {
         });
         autoLiveSwitch.setOnRowBodyClickListener(v -> showAutoLiveModeDialog(autoLiveSwitch));
         root.addView(autoLiveSwitch, settingMargins(dp(10)));
+        SettingSwitchRow imageProcessing = settingSwitch("分享时加工图片", "关闭后直接使用原图 · 点此配置算子和强度",
+                ImageProcessing.prefs(this).getBoolean("enabled", false));
+        imageProcessing.setOnCheckedChangeListener((button, enabled) ->
+                ImageProcessing.prefs(this).edit().putBoolean("enabled", enabled).apply());
+        imageProcessing.setOnRowBodyClickListener(v -> ImageProcessing.settings(this));
+        root.addView(imageProcessing, settingMargins(dp(10)));
         LinearLayout engineRow = choiceRow("处理引擎偏好", formatEngineSummaryText());
         engineValueText = (TextView) engineRow.getChildAt(1);
         liveQuickMenu.attachTapAndHold(engineRow, () -> showLiveEngineMenu(engineRow));

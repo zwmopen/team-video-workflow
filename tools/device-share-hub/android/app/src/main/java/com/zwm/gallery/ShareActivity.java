@@ -120,23 +120,37 @@ public final class ShareActivity extends Activity {
                 ArrayList<String> requested = getIntent().getStringArrayListExtra(EXTRA_IMAGE_NAMES);
                 java.util.List<String> sourceNames = (requested == null || requested.isEmpty()) ? work.images : requested;
                 GalleryShareBridge.PreparedShare prepared;
-                if (OnlineService.isAutoLiveOnShareEnabled(this)) {
+                final boolean processImages = ImageProcessing.enabled(this);
+                final boolean autoLive = OnlineService.isAutoLiveOnShareEnabled(this);
+                if (processImages || autoLive) {
                     String mode = OnlineService.getAutoLiveMotionMode(this);
                     float ratio = OnlineService.getAutoLiveRatio(this);
                     float duration = OnlineService.getAutoLiveDuration(this);
                     boolean skipExisting = OnlineService.isAutoLiveSkipExisting(this);
                     java.io.File cacheRoot = new java.io.File(getCacheDir(), "local_work_live/" + work.id);
                     ArrayList<Uri> liveUris = new ArrayList<>();
-                    for (String imageName : sourceNames) {
-                        if (!work.images.contains(imageName)) continue;
-                        java.io.File srcFile = new java.io.File(work.directory, imageName);
-                        java.io.File outFile = new java.io.File(cacheRoot, mode + "_" + imageName + ".live.jpg");
-                        java.io.File finalFile = LiveLocalConverter.convertFileToFile(
-                                this, srcFile, outFile, mode, ratio, duration, skipExisting);
-                        liveUris.add(GalleryShareBridge.publish(this, finalFile, finalFile.getName()));
+                    try {
+                        for (String imageName : sourceNames) {
+                            if (!work.images.contains(imageName)) continue;
+                            java.io.File srcFile = new java.io.File(work.directory, imageName);
+                            java.io.File finalFile = srcFile;
+                            if (processImages && !imageName.endsWith(".live.jpg")) {
+                                finalFile = ImageProcessing.prepare(this, srcFile);
+                            }
+                            if (autoLive) {
+                                java.io.File outFile = new java.io.File(cacheRoot, mode + "_" + finalFile.getName() + ".live.jpg");
+                                finalFile = LiveLocalConverter.convertFileToFile(
+                                        this, finalFile, outFile, mode, ratio, duration, skipExisting);
+                            }
+                            liveUris.add(GalleryShareBridge.publish(this, finalFile, finalFile.getName()));
+                        }
+                    } catch (Exception error) {
+                        GalleryShareBridge.deletePublished(this, liveUris);
+                        throw error;
                     }
                     GalleryShareBridge.remember(this, liveUris, System.currentTimeMillis());
-                    prepared = new GalleryShareBridge.PreparedShare(liveUris, "media_store_local_live", "");
+                    prepared = new GalleryShareBridge.PreparedShare(liveUris,
+                            autoLive ? "media_store_local_live" : "media_store_local_processed", "");
                 } else {
                     prepared = requested == null || requested.isEmpty()
                             ? GalleryShareBridge.prepare(this, work)
