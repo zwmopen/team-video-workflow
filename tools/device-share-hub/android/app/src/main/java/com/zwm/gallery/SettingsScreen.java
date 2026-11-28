@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -22,17 +23,20 @@ abstract class SettingsScreen extends Activity {
     protected LinearLayout actions;
 
     @Override protected void onCreate(Bundle saved) {
-        setTheme(ThemePalette.dialogThemeRes(this));
+        setTheme(ThemePalette.isDarkMode(this) ? R.style.SettingsModal_Dark : R.style.SettingsModal_Light);
         super.onCreate(saved);
-        requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(surface(ThemePalette.getBgPrimary(this), 24));
+        root.setBackground(surface(ThemePalette.isFlClashGlassStyle(this)
+                ? ThemePalette.getGlassDockBg(this) : ThemePalette.getBgPrimary(this), 24));
         root.setClipToOutline(true);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(18), dp(10), dp(9), dp(4));
-        header.addView(label(title(), 22, true), new LinearLayout.LayoutParams(0, -2, 1));
+        header.setPadding(dp(9), dp(10), dp(9), dp(4));
+        header.addView(new View(this), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView heading = label(title(), 22, true);
+        heading.setGravity(Gravity.CENTER);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         Button back = button("×", this::finish);
         back.setContentDescription("关闭");
         header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -104,6 +108,7 @@ abstract class SettingsScreen extends Activity {
         button.setMinHeight(dp(48));
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(12), dp(6), dp(12), dp(6));
+        button.setStateListAnimator(null);
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(ThemePalette.getGlassTrackStroke(this)),
                 surface(ThemePalette.getGlassPlatterBg(this), 24), null));
         button.setOnClickListener(view -> action.run());
