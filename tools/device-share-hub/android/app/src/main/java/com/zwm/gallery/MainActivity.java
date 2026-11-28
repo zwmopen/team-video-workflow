@@ -1713,242 +1713,90 @@ public final class MainActivity extends Activity {
             }
         }
 
-        final Set<String> tempSeasons = new HashSet<>(selectedSeasons);
-        final Set<String> tempFlows = new HashSet<>(selectedFlowTypes);
+        new SettingsScreen(this) {
+            private final Set<String> draftSeasons = new HashSet<>(selectedSeasons);
+            private final Set<String> draftFlows = new HashSet<>(selectedFlowTypes);
+            private final Map<String, Button> seasonButtons = new HashMap<>();
+            private final Map<String, Button> flowButtons = new HashMap<>();
+            private TextView selectionCount;
 
-        Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
-        dialog.setCancelable(true);
-        dialog.setCanceledOnTouchOutside(true);
+            @Override protected String title() { return "筛选作品"; }
 
-        FrameLayout rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(ThemePalette.getBackdropColor());
-        rootLayout.setOnClickListener(v -> dialog.dismiss());
+            @Override protected void onCreate(Bundle saved) {
+                super.onCreate(saved);
+                getWindow().setGravity(Gravity.BOTTOM);
+                android.util.DisplayMetrics metrics = MainActivity.this.getResources().getDisplayMetrics();
+                getWindow().setLayout(Math.min(metrics.widthPixels - dp(16), dp(520)),
+                        Math.min(metrics.heightPixels - dp(48), Math.round(dp(440) * metrics.scaledDensity / metrics.density)));
+                addChoices("季节", ALL_SEASON_OPTIONS, seasonCounts, draftSeasons, seasonButtons, 3);
+                addChoices("流量类型", ALL_FLOW_OPTIONS, flowCounts, draftFlows, flowButtons, 2);
+                selectionCount = label("", 13, false);
+                secondary(selectionCount);
+                selectionCount.setPadding(0, dp(10), 0, 0);
+                content.addView(selectionCount);
+                refreshChoices();
+                action("重置", () -> {
+                    draftSeasons.clear();
+                    draftFlows.clear();
+                    refreshChoices();
+                });
+                action("取消", this::dismiss);
+                Button apply = action("确认筛选", this::applyChoices);
+                apply.setTextColor(ThemePalette.getPillSelectedText(MainActivity.this));
+                apply.setBackground(round(ThemePalette.getPillSelectedBg(MainActivity.this), 22));
+            }
 
-        LinearLayout cardView = new LinearLayout(this);
-        cardView.setOrientation(LinearLayout.VERTICAL);
-        cardView.setPadding(dp(18), dp(16), dp(18), dp(24));
-        cardView.setBackground(ThemePalette.roundTop(ThemePalette.getCardBg(this), 18, getResources().getDisplayMetrics().density));
-        cardView.setClickable(true);
-        cardView.setFocusable(true);
-        cardView.setOnClickListener(v -> {}); // 阻止点击穿透到背景遮罩
-
-        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        rootLayout.addView(cardView, cardParams);
-
-        // 顶部栏：重置清空 | 标题 | 取消（100% 对齐 iOS 顶部栏）
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-
-        Button resetBtn = new Button(this);
-        resetBtn.setText("重置");
-        resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        resetBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        resetBtn.setTextColor(ThemePalette.getTextPrimary(this));
-        resetBtn.setBackground(null);
-        resetBtn.setPadding(dp(4), dp(4), dp(4), dp(4));
-        resetBtn.setMinWidth(0);
-        resetBtn.setMinimumWidth(0);
-        resetBtn.setAllCaps(false);
-        topBar.addView(resetBtn);
-
-        TextView title = new TextView(this);
-        title.setText("筛选作品");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setTextColor(ThemePalette.getTextPrimary(this));
-        title.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
-        topBar.addView(title, titleParams);
-
-        Button cancelBtn = new Button(this);
-        cancelBtn.setText("取消");
-        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        cancelBtn.setTextColor(ThemePalette.getTextSecondary(this));
-        cancelBtn.setBackground(null);
-        cancelBtn.setPadding(dp(4), dp(4), dp(4), dp(4));
-        cancelBtn.setMinWidth(0);
-        cancelBtn.setMinimumWidth(0);
-        cancelBtn.setAllCaps(false);
-        cancelBtn.setOnClickListener(v -> dialog.dismiss());
-        topBar.addView(cancelBtn);
-
-        cardView.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
-
-        View div1 = new View(this);
-        div1.setBackgroundColor(ThemePalette.getDividerColor(this));
-        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, dp(1));
-        divParams.setMargins(0, dp(10), 0, dp(12));
-        cardView.addView(div1, divParams);
-
-        ScrollView filterScroll = new ScrollView(this);
-        filterScroll.setFillViewport(false);
-        LinearLayout filterOptions = new LinearLayout(this);
-        filterOptions.setOrientation(LinearLayout.VERTICAL);
-        filterScroll.addView(filterOptions);
-        cardView.addView(filterScroll, new LinearLayout.LayoutParams(-1, -2, 1));
-
-        // 1. 季节标签标题 + 两行药丸按钮
-        TextView sec1 = new TextView(this);
-        sec1.setText("季节 · 可多选");
-        sec1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec1.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec1.setTextColor(ThemePalette.getTextSecondary(this));
-        filterOptions.addView(sec1);
-
-        LinearLayout seasonRow1 = new LinearLayout(this);
-        seasonRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row1Params = new LinearLayout.LayoutParams(-1, -2);
-        row1Params.setMargins(0, dp(8), 0, dp(4));
-        filterOptions.addView(seasonRow1, row1Params);
-
-        LinearLayout seasonRow2 = new LinearLayout(this);
-        seasonRow2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row2Params = new LinearLayout.LayoutParams(-1, -2);
-        row2Params.setMargins(0, dp(4), 0, dp(12));
-        filterOptions.addView(seasonRow2, row2Params);
-
-        Map<String, Button> seasonButtonMap = new HashMap<>();
-        for (int i = 0; i < ALL_SEASON_OPTIONS.length; i++) {
-            String opt = ALL_SEASON_OPTIONS[i];
-            int count = seasonCounts.containsKey(opt) ? seasonCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            seasonButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempSeasons.contains(opt)) {
-                    tempSeasons.remove(opt);
-                } else {
-                    tempSeasons.add(opt);
+            private void addChoices(String title, String[] values, Map<String, Integer> counts,
+                                    Set<String> draft, Map<String, Button> buttons, int columns) {
+                LinearLayout panel = section(title);
+                LinearLayout row = null;
+                for (int i = 0; i < values.length; i++) {
+                    if (i % columns == 0) {
+                        row = new LinearLayout(getContext());
+                        panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                    }
+                    String value = values[i];
+                    Button choice = button(value + " " + counts.getOrDefault(value, 0), () -> {
+                        if (!draft.remove(value)) draft.add(value);
+                        refreshChoices();
+                    });
+                    choice.setTextSize(13);
+                    choice.setMinimumWidth(0);
+                    choice.setPadding(dp(3), dp(5), dp(3), dp(5));
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+                    params.setMargins(dp(2), dp(3), dp(2), dp(3));
+                    row.addView(choice, params);
+                    buttons.put(value, choice);
                 }
-                updatePillStyle(b, tempSeasons.contains(opt));
-            });
-            updatePillStyle(b, tempSeasons.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            if (i < 3) {
-                seasonRow1.addView(b, p);
-            } else {
-                seasonRow2.addView(b, p);
-            }
-        }
-
-        // 2. 流量标签标题 + 一行药丸按钮
-        TextView sec2 = new TextView(this);
-        sec2.setText("流量类型 · 可多选");
-        sec2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec2.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec2.setTextColor(ThemePalette.getTextSecondary(this));
-        filterOptions.addView(sec2);
-
-        LinearLayout flowRow = new LinearLayout(this);
-        flowRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams flowParams = new LinearLayout.LayoutParams(-1, -2);
-        flowParams.setMargins(0, dp(8), 0, dp(16));
-        filterOptions.addView(flowRow, flowParams);
-
-        Map<String, Button> flowButtonMap = new HashMap<>();
-        for (String opt : ALL_FLOW_OPTIONS) {
-            int count = flowCounts.containsKey(opt) ? flowCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            flowButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempFlows.contains(opt)) {
-                    tempFlows.remove(opt);
-                } else {
-                    tempFlows.add(opt);
-                }
-                updatePillStyle(b, tempFlows.contains(opt));
-            });
-            updatePillStyle(b, tempFlows.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            flowRow.addView(b, p);
-        }
-
-        resetBtn.setOnClickListener(v -> {
-            tempSeasons.clear();
-            tempFlows.clear();
-            for (Map.Entry<String, Button> entry : seasonButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
-            }
-            for (Map.Entry<String, Button> entry : flowButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
-            }
-        });
-
-        // Keep confirmation outside the scrolling options.
-        Button confirmBtn = new Button(this);
-        confirmBtn.setText("确认筛选");
-        confirmBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        confirmBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        confirmBtn.setTextColor(ThemePalette.getPillSelectedText(this));
-        confirmBtn.setBackground(ThemePalette.round(ThemePalette.getPillSelectedBg(this), 12, getResources().getDisplayMetrics().density));
-        confirmBtn.setAllCaps(false);
-        confirmBtn.setOnClickListener(v -> {
-            selectedSeasons.clear();
-            selectedSeasons.addAll(tempSeasons);
-            selectedFlowTypes.clear();
-            selectedFlowTypes.addAll(tempFlows);
-
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putStringSet(PREF_ONLINE_FILTER_SEASONS, new HashSet<>(selectedSeasons))
-                    .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes))
-                    .apply();
-
-            updateFilterButtonStyle();
-            if (isOnlineMode) {
-                applyOnlineCategoryFilter(selectedOnlineCategory);
-            } else {
-                applyCategoryFilter(selectedCategory);
             }
 
-            int totalActive = selectedSeasons.size() + selectedFlowTypes.size();
-            if (totalActive == 0) {
-                toast("已重置标签筛选，显示全部作品");
-            } else {
-                int matchedCount = isOnlineMode ? currentOnlineFilteredEntries.size() : (renderedWorks != null ? renderedWorks.size() : 0);
-                toast("筛选已生效：匹配 " + matchedCount + " 套作品");
+            private void refreshChoices() {
+                seasonButtons.forEach((value, choice) -> {
+                    choice.setSelected(draftSeasons.contains(value));
+                    updatePillStyle(choice, choice.isSelected());
+                });
+                flowButtons.forEach((value, choice) -> {
+                    choice.setSelected(draftFlows.contains(value));
+                    updatePillStyle(choice, choice.isSelected());
+                });
+                selectionCount.setText("已选择 " + (draftSeasons.size() + draftFlows.size()) + " 个条件");
             }
-            dialog.dismiss();
-        });
-        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, -2);
-        confirmBtn.setMinimumHeight(dp(48));
-        confirmParams.setMargins(0, dp(14), 0, 0);
-        cardView.addView(confirmBtn, confirmParams);
 
-        dialog.setContentView(rootLayout);
-        android.view.Window win = dialog.getWindow();
-        if (win != null) {
-            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            cardView.setOnApplyWindowInsetsListener((v, insets) -> {
-                android.graphics.Insets bars = insets.getInsets(
-                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
-                cardView.setPadding(dp(18), dp(16), dp(18), dp(16) + bars.bottom);
-                return insets;
-            });
-        }
-        dialog.show();
-        if (win != null) {
-            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        }
+            private void applyChoices() {
+                selectedSeasons.clear();
+                selectedSeasons.addAll(draftSeasons);
+                selectedFlowTypes.clear();
+                selectedFlowTypes.addAll(draftFlows);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putStringSet(PREF_ONLINE_FILTER_SEASONS, new HashSet<>(selectedSeasons))
+                        .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes))
+                        .apply();
+                updateFilterButtonStyle();
+                if (isOnlineMode) applyOnlineCategoryFilter(selectedOnlineCategory);
+                else applyCategoryFilter(selectedCategory);
+                dismiss();
+            }
+        }.show();
     }
 
     // ---- DSH-111：在线相册自动刷新 ----
