@@ -133,7 +133,7 @@ public final class ThemePalette {
 
     /** 卡片表面 */
     public static int getCardBg(Context c) {
-        return isDarkMode(c) ? getBgSecondary(c);
+        return getBgSecondary(c);
     }
 
     /** 表面分隔 */
@@ -148,7 +148,7 @@ public final class ThemePalette {
 
     /** 已使用作品边界 */
     public static int getCardUsedStroke(Context c) {
-        return isDarkMode(c) ? getCardStroke(c);
+        return getCardStroke(c);
     }
 
     /** 正文 */
@@ -163,7 +163,7 @@ public final class ThemePalette {
 
     /** 可读提示 */
     public static int getTextMuted(Context c) {
-        return isDarkMode(c) ? getTextSecondary(c);
+        return getTextSecondary(c);
     }
 
     /** 未选控件填充 */
@@ -173,7 +173,7 @@ public final class ThemePalette {
 
     /** 未选控件文字 */
     public static int getPillText(Context c) {
-        return isDarkMode(c) ? getTextSecondary(c);
+        return getTextSecondary(c);
     }
 
     /** 主操作填充 */
@@ -188,7 +188,7 @@ public final class ThemePalette {
 
     /** 分隔线 */
     public static int getDividerColor(Context c) {
-        return isDarkMode(c) ? getCardStroke(c);
+        return getCardStroke(c);
     }
 
     /** 主操作填充 */
@@ -198,17 +198,17 @@ public final class ThemePalette {
 
     /** 中性徽章背景 */
     public static int getBrandLightBg(Context c) {
-        return isDarkMode(c) ? getPillBg(c);
+        return getPillBg(c);
     }
 
     /** 中性徽章文字 */
     public static int getBrandLightText(Context c) {
-        return isDarkMode(c) ? getTextPrimary(c);
+        return getTextPrimary(c);
     }
 
     /** 强调文字 */
     public static int getAccentText(Context c) {
-        return isDarkMode(c) ? getTextPrimary(c);
+        return getTextPrimary(c);
     }
 
     /** DSH-193：危险/删除色（深色亮红 #FF6961，浅色砖红 #BC423C） */
@@ -258,7 +258,7 @@ public final class ThemePalette {
 
     /** DSH-193：中性控件浅描边 */
     public static int getBrandSoftStroke(Context c) {
-        return isDarkMode(c) ? getCardStroke(c);
+        return getCardStroke(c);
     }
 
     /** 半屏面板/弹窗遮罩背景色：45% 黑色透明遮罩 */

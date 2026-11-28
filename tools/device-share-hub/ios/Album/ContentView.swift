@@ -5241,6 +5241,22 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         titleLabel.layer.cornerRadius = moduleCornerRadius
         titleLabel.clipsToBounds = true
         topBar.addSubview(titleLabel)
+        titleLabel.isHidden = true
+        let sequence = UIButton(type: .system)
+        sequence.translatesAutoresizingMaskIntoConstraints = false
+        sequence.setTitle("整套成品", for: .normal)
+        sequence.setTitleColor(.white, for: .normal)
+        sequence.titleLabel?.font = moduleFont
+        sequence.backgroundColor = moduleBackground
+        sequence.layer.cornerRadius = moduleCornerRadius
+        sequence.addTarget(self, action: #selector(openProductSequence), for: .touchUpInside)
+        topBar.addSubview(sequence)
+        NSLayoutConstraint.activate([
+            sequence.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12),
+            sequence.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            sequence.widthAnchor.constraint(equalToConstant: moduleWidth),
+            sequence.heightAnchor.constraint(equalToConstant: 44)
+        ])
 
         similarityBadge.translatesAutoresizingMaskIntoConstraints = false
         if hasSimilarity {
@@ -5525,18 +5541,29 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         view.addGestureRecognizer(swipeRight)
 
         // 2026-10-22 对比视图点图进大图模式：大图模态盖在对比视图之上，关闭后回到对比模式
-        let tapLeft = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode))
+        let tapLeft = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode(_:)))
         leftContainer.addGestureRecognizer(tapLeft)
-        let tapRight = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode))
+        let tapRight = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode(_:)))
         rightContainer.addGestureRecognizer(tapRight)
     }
 
-    /// 在当前页打开全屏大图（成品序列），右图当前画面做 0ms 占位；关闭大图即回到对比模式
-    @objc private func openBigImageMode() {
-        let vc = OnlineImagePreviewController(entry: entry, initialIndex: currentIndex, initialImage: rightImageView.image)
-        vc.modalPresentationStyle = .fullScreen
-        vc.modalTransitionStyle = .crossDissolve
-        present(vc, animated: true)
+    @objc private func openBigImageMode(_ gesture: UITapGestureRecognizer) {
+        let source = gesture.view === leftContainer
+        let paths = source ? entry.sourceImages : entry.images
+        guard paths.indices.contains(currentIndex), !paths[currentIndex].isEmpty else { return }
+        let preview = source ? leftImageView.image : rightImageView.image
+        let controller = OnlineSingleImageStudio(workId: entry.id, path: paths[currentIndex],
+                                                 label: "\(source ? "素材" : "成品") P\(currentIndex + 1)",
+                                                 preview: preview)
+        controller.modalPresentationStyle = .fullScreen
+        present(controller, animated: !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    @objc private func openProductSequence() {
+        let controller = OnlineImagePreviewController(entry: entry, initialIndex: currentIndex,
+                                                      initialImage: rightImageView.image)
+        controller.modalPresentationStyle = .fullScreen
+        present(controller, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     deinit {
@@ -5709,5 +5736,268 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
 
     @objc private func closeTapped() {
         dismiss(animated: true)
+    }
+}
+
+
+/// Edits a derived copy of the explicitly selected source or result. The work viewer
+/// stays underneath this controller and retains its current page and layout.
+final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
+    private let workId: String
+    private let path: String
+    private let imageTitle: String
+    private var original: URL?
+    private var originalPreview: UIImage?
+    private var processed: URL?
+    private var options = ImageProcessing.Settings(enabled: true)
+    private var busy = false
+    private let canvas = UIScrollView()
+    private let imageView = UIImageView()
+    private let status = UILabel()
+    private let toolbar = UIStackView()
+    private let queue = DispatchQueue(label: "album.image-studio", qos: .userInitiated)
+
+    init(workId: String, path: String, label: String, preview: UIImage?) {
+        self.workId = workId
+        self.path = path
+        self.imageTitle = label
+        self.originalPreview = preview
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let back = tool("‹ 返回", #selector(closeStudio))
+        back.accessibilityLabel = "返回整套作品预览"
+        let title = UILabel()
+        title.text = imageTitle
+        title.textColor = .white
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.textAlignment = .center
+        let header = UIStackView(arrangedSubviews: [back, title])
+        header.spacing = 12
+
+        imageView.image = originalPreview
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        canvas.delegate = self
+        canvas.maximumZoomScale = 4
+        canvas.backgroundColor = .black
+        canvas.addSubview(imageView)
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        canvas.addGestureRecognizer(doubleTap)
+        status.text = "正在下载原始文件…"
+        status.font = .preferredFont(forTextStyle: .footnote)
+        status.textColor = UIColor(white: 0.82, alpha: 1)
+        status.textAlignment = .center
+        status.numberOfLines = 2
+        toolbar.distribution = .fillEqually
+        toolbar.spacing = 6
+        for (name, selector) in [("加工", #selector(edit)), ("对比", #selector(compare)),
+                                 ("详情", #selector(details)), ("分享", #selector(share))] {
+            toolbar.addArrangedSubview(tool(name, selector))
+        }
+        let column = UIStackView(arrangedSubviews: [header, canvas, status, toolbar])
+        column.axis = .vertical
+        column.spacing = 8
+        column.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(column)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            column.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            column.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            column.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
+            column.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
+            imageView.leadingAnchor.constraint(equalTo: canvas.contentLayoutGuide.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: canvas.contentLayoutGuide.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: canvas.contentLayoutGuide.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: canvas.contentLayoutGuide.bottomAnchor),
+            imageView.widthAnchor.constraint(equalTo: canvas.frameLayoutGuide.widthAnchor),
+            imageView.heightAnchor.constraint(equalTo: canvas.frameLayoutGuide.heightAnchor)
+        ])
+        loadOriginal()
+    }
+
+    private func tool(_ title: String, _ selector: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(.white, for: .normal)
+        button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.backgroundColor = UIColor(white: 0.20, alpha: 1)
+        button.layer.cornerRadius = 18
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.addTarget(self, action: selector, for: .touchUpInside)
+        return button
+    }
+
+    private func loadOriginal() {
+        guard !busy else { return }
+        busy = true
+        status.text = "正在下载原始文件…"
+        OnlineGalleryClient.shared.downloadOriginal(workId: workId, path: path) { [weak self] result in
+            self?.queue.async {
+                let url = try? result.get()
+                let preview = url.flatMap { Self.preview($0) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.busy = false
+                    guard let url = url, let preview = preview else {
+                        self.status.text = "原始文件读取失败"
+                        return
+                    }
+                    self.original = url
+                    self.originalPreview = preview
+                    self.imageView.image = preview
+                    self.status.text = "原图 · \(Self.dimensions(url))"
+                }
+            }
+        }
+    }
+
+    private static func preview(_ url: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2400
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    private static func dimensions(_ url: URL) -> String {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return "尺寸未知" }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation) ? "\(height) × \(width)" : "\(width) × \(height)"
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
+        if canvas.zoomScale > 1.01 {
+            canvas.setZoomScale(1, animated: !UIAccessibility.isReduceMotionEnabled)
+        } else {
+            let center = gesture.location(in: imageView)
+            let size = CGSize(width: canvas.bounds.width / 2.5, height: canvas.bounds.height / 2.5)
+            canvas.zoom(to: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                   width: size.width, height: size.height), animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+    }
+
+    private func requireOriginal() -> URL? {
+        if let original = original { return original }
+        if !busy { loadOriginal() }
+        return nil
+    }
+
+    @objc private func closeStudio() { dismiss(animated: true) }
+
+    @objc private func edit() {
+        guard requireOriginal() != nil, !busy else { return }
+        let form = UIAlertController(title: "调整当前图片", message: "输入 0–100 的强度，生成独立的全分辨率 PNG。",
+                                     preferredStyle: .alert)
+        form.addTextField {
+            $0.keyboardType = .numberPad
+            $0.text = String(self.options.strength)
+            $0.accessibilityLabel = "加工强度"
+        }
+        form.addAction(UIAlertAction(title: "取消", style: .cancel))
+        form.addAction(UIAlertAction(title: "恢复原图", style: .default) { [weak self] _ in self?.restoreOriginal() })
+        form.addAction(UIAlertAction(title: "生成副本", style: .default) { [weak self, weak form] _ in
+            guard let self = self else { return }
+            guard let raw = form?.textFields?.first?.text, let value = Int(raw), (0...100).contains(value) else {
+                self.status.text = "请输入 0–100 的整数"
+                return
+            }
+            self.render(strength: value)
+        })
+        present(form, animated: true)
+    }
+
+    private func restoreOriginal() {
+        processed = nil
+        imageView.image = originalPreview
+        if let original = original { status.text = "原图 · \(Self.dimensions(original))" }
+    }
+
+    private func render(strength: Int) {
+        guard let original = original, !busy else { return }
+        options.strength = strength
+        if strength == 0 { restoreOriginal(); return }
+        let snapshot = options
+        busy = true
+        status.text = "正在生成加工副本…"
+        queue.async { [weak self] in
+            let result = Result { () throws -> (URL, UIImage) in
+                let output = try ImageProcessing.prepare(original, using: snapshot)
+                guard Self.dimensions(output) == Self.dimensions(original), let preview = Self.preview(output) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return (output, preview)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.busy = false
+                switch result {
+                case .success(let (url, preview)):
+                    self.processed = url
+                    self.imageView.image = preview
+                    self.status.text = "加工副本 · \(Self.dimensions(url))"
+                case .failure:
+                    self.restoreOriginal()
+                    self.status.text = "加工失败，已回到原图"
+                }
+            }
+        }
+    }
+
+    @objc private func compare() {
+        guard let output = processed, !busy else { status.text = "先生成加工副本"; return }
+        if imageView.image !== originalPreview {
+            imageView.image = originalPreview
+            status.text = "加工前"
+        } else {
+            imageView.image = Self.preview(output)
+            status.text = "加工后"
+        }
+    }
+
+    @objc private func details() {
+        guard let original = requireOriginal() else { return }
+        let bytes = (try? original.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let source = CGImageSourceCreateWithURL(original as CFURL, nil)
+        let type = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String } ?? "未记录"
+        let message = "\(path.replacingOccurrences(of: "__src__:", with: ""))\n\(Self.dimensions(original)) · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))\n\(type)"
+        let alert = UIAlertController(title: "图片详情", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "完成", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    @objc private func share(_ sender: UIButton) {
+        guard let original = requireOriginal(), !busy else { return }
+        let menu = UIAlertController(title: "分享当前图片", message: nil, preferredStyle: .actionSheet)
+        func add(_ title: String, url: URL) {
+            menu.addAction(UIAlertAction(title: title, style: .default) { [weak self, weak sender] _ in
+                guard let self = self, let sender = sender else { return }
+                let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                activity.popoverPresentationController?.sourceView = sender
+                activity.popoverPresentationController?.sourceRect = sender.bounds
+                self.present(activity, animated: true)
+            })
+        }
+        add("分享原始文件", url: original)
+        if let processed = processed { add("分享加工副本", url: processed) }
+        menu.addAction(UIAlertAction(title: "取消", style: .cancel))
+        menu.popoverPresentationController?.sourceView = sender
+        menu.popoverPresentationController?.sourceRect = sender.bounds
+        present(menu, animated: true)
     }
 }

@@ -6557,47 +6557,36 @@ public final class MainActivity extends Activity {
             }
         });
 
-        // 手势检测：左右滑动整张对比图切换页码
-        final android.view.GestureDetector gestureDetector = new android.view.GestureDetector(this,
-                new android.view.GestureDetector.SimpleOnGestureListener() {
-                    @Override
-                    public boolean onSingleTapUp(android.view.MotionEvent e) {
-                        // 2026-10-22 对齐 iOS：对比视图点击图区进入全屏大图模式，
-                        // 大图 Dialog 盖在对比 Dialog 之上，关闭后自然回到对比模式。
-                        if (!dialog.isShowing()) return false;
-                        android.graphics.drawable.Drawable d = rightImage.getDrawable();
-                        Bitmap currentBm = (d instanceof android.graphics.drawable.BitmapDrawable)
-                                ? ((android.graphics.drawable.BitmapDrawable) d).getBitmap() : null;
-                        showOnlineImageDialog(work.id, work.title, work.images, currentIndex[0], currentBm);
-                        return true;
-                    }
-                    @Override
-                    public boolean onFling(android.view.MotionEvent e1, android.view.MotionEvent e2, float velocityX, float velocityY) {
-                        if (e1 == null || e2 == null) return false;
-                        float diffX = e2.getX() - e1.getX();
-                        float diffY = e2.getY() - e1.getY();
-                        if (Math.abs(diffX) > Math.abs(diffY) && Math.abs(diffX) > 80 && Math.abs(velocityX) > 150) {
-                            if (diffX > 0 && currentIndex[0] > 0) {
-                                currentIndex[0]--;
-                                renderPage.run();
-                                return true;
-                            } else if (diffX < 0 && currentIndex[0] < total - 1) {
-                                currentIndex[0]++;
-                                renderPage.run();
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                });
+        titleView.setText("整套成品");
+        titleView.setContentDescription("整套成品大图");
+        titleView.setOnClickListener(v -> showOnlineImageDialog(work.id, work.title, work.images,
+                currentIndex[0], bitmapShownIn(rightImage)));
 
-        View.OnTouchListener touchListener = (v, event) -> {
-            gestureDetector.onTouchEvent(event);
-            return true;
-        };
-        leftFrame.setOnTouchListener(touchListener);
-        rightFrame.setOnTouchListener(touchListener);
-        compareContainer.setOnTouchListener(touchListener);
+        leftFrame.setContentDescription("打开当前页素材");
+        rightFrame.setContentDescription("打开当前页成品");
+        leftFrame.setOnClickListener(v -> {
+            int index = currentIndex[0];
+            String path = work.sourceImages != null && index < work.sourceImages.size()
+                    ? work.sourceImages.get(index) : null;
+            if (path == null || path.isEmpty()) {
+                toast("这页没有关联素材");
+                return;
+            }
+            new OnlineSingleImageStudio(this, onlineClient, work.id, path, "素材 P" + (index + 1),
+                    bitmapShownIn(leftImage)).show();
+        });
+        rightFrame.setOnClickListener(v -> {
+            int index = currentIndex[0];
+            new OnlineSingleImageStudio(this, onlineClient, work.id, work.images.get(index), "成品 P" + (index + 1),
+                    bitmapShownIn(rightImage)).show();
+        });
+        attachComparePageGesture(leftFrame, () -> prevBtn.performClick(), () -> nextBtn.performClick());
+        attachComparePageGesture(rightFrame, () -> prevBtn.performClick(), () -> nextBtn.performClick());
+        compareContainer.setOnClickListener(v -> {
+            int visibility = topBar.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE;
+            topBar.setVisibility(visibility);
+            bottomBar.setVisibility(visibility);
+        });
 
         updateLayoutStructure.run();
         dialog.show();
@@ -6753,6 +6742,32 @@ public final class MainActivity extends Activity {
         } else {
             onlineThumbDraining = false;
         }
+    }
+
+    private static Bitmap bitmapShownIn(ImageView image) {
+        Drawable drawable = image.getDrawable();
+        return drawable instanceof android.graphics.drawable.BitmapDrawable
+                ? ((android.graphics.drawable.BitmapDrawable) drawable).getBitmap() : null;
+    }
+
+    private void attachComparePageGesture(View pane, Runnable previous, Runnable next) {
+        android.view.GestureDetector detector = new android.view.GestureDetector(this,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override public boolean onDown(android.view.MotionEvent event) { return true; }
+                    @Override public boolean onSingleTapConfirmed(android.view.MotionEvent event) {
+                        return pane.performClick();
+                    }
+                    @Override public boolean onFling(android.view.MotionEvent first, android.view.MotionEvent last,
+                                                     float speedX, float speedY) {
+                        if (first == null || last == null) return false;
+                        float horizontal = last.getX() - first.getX();
+                        float vertical = last.getY() - first.getY();
+                        if (Math.abs(horizontal) <= Math.max(dp(40), Math.abs(vertical))) return false;
+                        if (horizontal > 0) previous.run(); else next.run();
+                        return true;
+                    }
+                });
+        pane.setOnTouchListener((view, event) -> detector.onTouchEvent(event) || event.getActionMasked() == 0);
     }
 
     private void showOnlineImageDialog(OnlineWorkEntry work, int imageIndex) {
