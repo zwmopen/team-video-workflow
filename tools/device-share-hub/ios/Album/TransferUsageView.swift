@@ -16,6 +16,9 @@ final class TransferUsageView: UITableViewController {
     private var waitPC = false
     private var waitCloud = false
     private var devices: [[String: Any]]?
+    private let scope = UISegmentedControl(items: ["本机", "全部设备"])
+    private let period = UISegmentedControl(items: ["今日", "本月"])
+    private let selectors = UIStackView()
 
     init() {
         if #available(iOS 13.0, *) { super.init(style: .insetGrouped) }
@@ -30,7 +33,32 @@ final class TransferUsageView: UITableViewController {
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "刷新", style: .plain, target: self, action: #selector(refresh))
         tableView.backgroundColor = AppColors.background
+        scope.selectedSegmentIndex = 0
+        period.selectedSegmentIndex = 0
+        scope.addTarget(self, action: #selector(changeScope), for: .valueChanged)
+        period.addTarget(self, action: #selector(changeScope), for: .valueChanged)
+        selectors.axis = .vertical
+        selectors.spacing = 8
+        selectors.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        selectors.isLayoutMarginsRelativeArrangement = true
+        selectors.addArrangedSubview(scope)
+        selectors.addArrangedSubview(period)
         refresh()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = CGSize(width: tableView.bounds.width, height: scope.selectedSegmentIndex == 0 ? 98 : 54)
+        if selectors.frame.size != size || tableView.tableHeaderView == nil {
+            selectors.frame = CGRect(origin: .zero, size: size)
+            tableView.tableHeaderView = selectors
+        }
+    }
+
+    @objc private func changeScope() {
+        period.isHidden = scope.selectedSegmentIndex != 0
+        view.setNeedsLayout()
+        tableView.reloadData()
     }
 
     @objc private func close() { dismiss(animated: true) }
@@ -160,8 +188,8 @@ final class TransferUsageView: UITableViewController {
             return (name.isEmpty || name == id ? "设备 \(idx + 1)" : name,
                     "今日 \(bytes(item["todayBytes"])) · 本月 \(bytes(item["monthBytes"]))")
         }
-        let today = TransferUsageHistory.shared.today()
-        let monthHistory = TransferUsageHistory.shared.month()
+        let localHistory = period.selectedSegmentIndex == 0
+            ? TransferUsageHistory.shared.today() : TransferUsageHistory.shared.month()
         let local: (Int64?) -> String = { value in
             value.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .binary) } ?? "未知"
         }
@@ -180,24 +208,26 @@ final class TransferUsageView: UITableViewController {
         if storage?["quotaAlert80"] as? Bool == true {
             team.append(("用量提醒", "至少一项用量达到免费额度的 80%。"))
         }
-        return [
-            [("今日已接收", local(today.total)), ("今日同一网络", local(today.localNetwork)),
-             ("今日经数据线接收", local(today.usb)), ("今日经设备直连接收", local(today.peer)),
-             ("今日经云端接收", local(today.cloud)), ("本月已接收", local(monthHistory.total))],
-            [("云端授权配置", accessStatus),
-             ("电脑统计服务", pcStatus), ("手机访问云端", cloudStatus), ("云端数据更新时间", updated)],
-            team,
-            deviceRows.isEmpty ? [("设备统计", devices == nil ? "未知" : "暂无设备记录")] : deviceRows
-        ]
+        let status = [("云端授权配置", accessStatus),
+                      ("电脑统计服务", pcStatus), ("手机访问云端", cloudStatus), ("云端数据更新时间", updated)]
+        if scope.selectedSegmentIndex == 0 {
+            return [
+                [("接收总量", local(localHistory.total)), ("同一网络", local(localHistory.localNetwork)),
+                 ("数据线", local(localHistory.usb)), ("设备直连", local(localHistory.peer)),
+                 ("云端转发", local(localHistory.cloud))],
+                status
+            ]
+        }
+        return [team, deviceRows.isEmpty ? [("设备统计", devices == nil ? "未知" : "暂无设备记录")] : deviceRows, status]
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    override func numberOfSections(in tableView: UITableView) -> Int { scope.selectedSegmentIndex == 0 ? 2 : 3 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows[section].count }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        ["本机记录", "当前状态", "团队云端", "各设备用量"][section]
+        (scope.selectedSegmentIndex == 0 ? ["本机接收记录", "当前状态"] : ["团队云端", "各设备用量", "当前状态"])[section]
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 2 else { return nil }
+        guard scope.selectedSegmentIndex == 1, section == 0 else { return nil }
         return "存储按存放量和时长计费。当前暂存是这一刻的存量。云端下载不按流量收费。费用估算仅覆盖本应用的云端存储与操作，实际以账单为准。"
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

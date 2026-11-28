@@ -32,6 +32,12 @@ public final class TransferUsageDialog extends SettingsScreen {
     private ProgressBar writeProgress, readProgress;
     private LinearLayout devices;
     private Button refresh;
+    private Button localTab, teamTab, todayTab, monthTab;
+    private LinearLayout periodControls;
+    private boolean showTeam, showMonth;
+    private int localStart, localEnd, teamStart, teamEnd;
+    private TextView received, lan, usb, peer, relay;
+
     private boolean waitPc, waitCloud;
     private int sequence;
     private JSONObject computerUsage, directUsage;
@@ -39,28 +45,26 @@ public final class TransferUsageDialog extends SettingsScreen {
     private boolean hasSnapshot;
 
     @Override protected String title() { return "传输用量"; }
+    @Override protected boolean fullPage() { return true; }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        JSONObject local = TransferStatsStore.localSnapshot(getContext());
-        JSONObject today = local.optJSONObject("today");
-        JSONObject month = local.optJSONObject("month");
+        LinearLayout scope = tabs();
+        localTab = addTab(scope, "本机", () -> { showTeam = false; updateTabs(); });
+        teamTab = addTab(scope, "全部设备", () -> { showTeam = true; updateTabs(); });
+        periodControls = tabs();
+        todayTab = addTab(periodControls, "今日", () -> { showMonth = false; updateTabs(); });
+        monthTab = addTab(periodControls, "本月", () -> { showMonth = true; updateTabs(); });
+        localStart = content.getChildCount();
         LinearLayout history = section("本机接收记录");
-        metric(history, "今日已接收", bytes(today, "totalBytes"));
-        metric(history, "今日同一网络", bytes(today, "lanBytes"));
-        metric(history, "今日经数据线接收", bytes(today, "usbBytes"));
-        metric(history, "今日经设备直连接收", bytes(today, "p2pBytes"));
-        metric(history, "今日经云端接收", bytes(today, "r2Bytes"));
-        metric(history, "本月已接收", bytes(month, "totalBytes"));
-        TextView historyNote = label("本机历史记录会保留，当前连接状态见下方。", 13, false);
-        secondary(historyNote);
-        history.addView(historyNote);
+        received = metric(history, "接收总量", "未知");
+        lan = metric(history, "同一网络", "未知");
+        usb = metric(history, "数据线", "未知");
+        peer = metric(history, "设备直连", "未知");
+        relay = metric(history, "云端转发", "未知");
+        localEnd = content.getChildCount();
 
-        LinearLayout status = section("当前状态");
-        access = metric(status, "云端授权配置", "未知");
-        pcStatus = metric(status, "电脑统计服务", "待刷新");
-        cloudStatus = metric(status, "手机访问云端", "待刷新");
-        updated = metric(status, "云端数据更新时间", "尚无成功记录");
+        teamStart = content.getChildCount();
         LinearLayout team = section("团队云端");
         teamTraffic = metric(team, "本月统计总量", "未知");
         cloudTraffic = metric(team, "本月经云端转发", "未知");
@@ -77,8 +81,57 @@ public final class TransferUsageDialog extends SettingsScreen {
         note(team, "云端下载不按流量收费。费用估算仅覆盖本应用的云端存储与操作，实际以账单为准。");
         devices = section("各设备用量");
         setDeviceUsage(null);
+        teamEnd = content.getChildCount();
+        LinearLayout status = section("当前状态");
+        access = metric(status, "云端授权配置", "未知");
+        pcStatus = metric(status, "电脑统计服务", "待刷新");
+        cloudStatus = metric(status, "手机访问云端", "待刷新");
+        updated = metric(status, "云端数据更新时间", "尚无成功记录");
+        updateTabs();
         refresh = action("刷新", this::refresh);
         refresh();
+    }
+
+    private LinearLayout tabs() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setPadding(0, dp(4), 0, dp(4));
+        content.addView(row);
+        return row;
+    }
+
+    private Button addTab(LinearLayout row, String name, Runnable onSelect) {
+        Button tab = button(name, onSelect);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        params.setMargins(dp(3), 0, dp(3), 0);
+        row.addView(tab, params);
+        return tab;
+    }
+
+    private void styleTab(Button tab, boolean selected) {
+        tab.setSelected(selected);
+        tab.setTextColor(selected ? ThemePalette.getPillSelectedText(getContext()) : ThemePalette.getTextPrimary(getContext()));
+        tab.setBackground(ThemePalette.round(selected ? ThemePalette.getPillSelectedBg(getContext()) :
+                ThemePalette.getPillBg(getContext()), 22, getContext().getResources().getDisplayMetrics().density));
+    }
+
+    private void updateTabs() {
+        styleTab(localTab, !showTeam);
+        styleTab(teamTab, showTeam);
+        styleTab(todayTab, !showMonth);
+        styleTab(monthTab, showMonth);
+        periodControls.setVisibility(showTeam ? android.view.View.GONE : android.view.View.VISIBLE);
+        for (int i = localStart; i < localEnd; i++) {
+            content.getChildAt(i).setVisibility(showTeam ? android.view.View.GONE : android.view.View.VISIBLE);
+        }
+        for (int i = teamStart; i < teamEnd; i++) {
+            content.getChildAt(i).setVisibility(showTeam ? android.view.View.VISIBLE : android.view.View.GONE);
+        }
+        JSONObject data = TransferStatsStore.localSnapshot(getContext()).optJSONObject(showMonth ? "month" : "today");
+        received.setText(bytes(data, "totalBytes"));
+        lan.setText(bytes(data, "lanBytes"));
+        usb.setText(bytes(data, "usbBytes"));
+        peer.setText(bytes(data, "p2pBytes"));
+        relay.setText(bytes(data, "r2Bytes"));
     }
 
     private TextView metric(LinearLayout panel, String caption, String value) {
