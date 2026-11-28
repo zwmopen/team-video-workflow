@@ -63,6 +63,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
@@ -367,6 +368,7 @@ public final class MainActivity extends Activity {
         isOnlineMode = (activeSourceMode == SOURCE_ONLINE);
         onlineClient = new OnlineGalleryClient(this);
         liveQuickMenu = new com.zwm.livecore.LiveQuickMenu(this);
+        liveQuickMenu.setAppearance(ThemePalette.isDarkMode(this), ThemePalette.isFlClashGlassStyle(this));
         ensureDeviceId();
         setContentView(ScreenInsets.protect(buildUi()));
         // 恢复上次的在线模式时，立刻开始接收电脑端信标（无需扫描即可拿到地址）
@@ -6007,7 +6009,9 @@ public final class MainActivity extends Activity {
         final int[] currentIndex = new int[]{Math.max(0, Math.min(imageIndex, total - 1))};
         final int[] pageGeneration = new int[]{0};
         final int[] comparePrefetchGeneration = new int[]{0};
-        final boolean[] isHorizontal = new boolean[]{false}; // 默认上下同框
+        final boolean[] isHorizontal = new boolean[]{false};
+        final int[] compareMode = new int[]{0};
+        final String[] compareModes = {"上下同框", "左右同框", "滑杆对比", "仅看成品", "仅看素材", "全部缩略图"};
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -6213,18 +6217,108 @@ public final class MainActivity extends Activity {
         bottomBar.addView(pageText, pageParams);
         bottomBar.addView(nextBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
+        SeekBar divider = new SeekBar(this);
+        divider.setMax(100);
+        divider.setProgress(50);
+        divider.setContentDescription("对比分界线");
+        divider.setVisibility(View.GONE);
+        root.addView(divider, new LinearLayout.LayoutParams(-1, dp(48)));
         root.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
 
         android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         dialog.setContentView(root);
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(false);
-        dialog.setOnDismissListener(ignored -> comparePrefetchGeneration[0]++);
+        com.zwm.livecore.LiveQuickMenu compareMenu = new com.zwm.livecore.LiveQuickMenu(this);
+        compareMenu.setAppearance(true, ThemePalette.isFlClashGlassStyle(this));
+        dialog.setOnDismissListener(ignored -> {
+            comparePrefetchGeneration[0]++;
+            compareMenu.close();
+        });
+        dialog.setOnKeyListener((ignored, key, event) -> key == android.view.KeyEvent.KEYCODE_BACK
+                && event.getAction() == android.view.KeyEvent.ACTION_UP && compareMenu.close());
         closeBtn.setOnClickListener(v -> dialog.dismiss());
 
-        // 重新排布函数
+        FrameLayout overlayPair = new FrameLayout(this);
+        android.widget.GridView overview = new android.widget.GridView(this);
+        overview.setNumColumns(3);
+        overview.setHorizontalSpacing(dp(6));
+        overview.setVerticalSpacing(dp(6));
+        overview.setStretchMode(android.widget.GridView.STRETCH_COLUMN_WIDTH);
+        overview.setAdapter(new android.widget.BaseAdapter() {
+            @Override public int getCount() { return total; }
+            @Override public String getItem(int position) { return work.images.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                LinearLayout tile;
+                ImageView preview;
+                TextView number;
+                if (recycled instanceof LinearLayout) {
+                    tile = (LinearLayout) recycled;
+                    preview = (ImageView) tile.getChildAt(0);
+                    number = (TextView) tile.getChildAt(1);
+                } else {
+                    tile = new LinearLayout(MainActivity.this);
+                    tile.setOrientation(LinearLayout.VERTICAL);
+                    preview = new ImageView(MainActivity.this);
+                    preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    tile.addView(preview, new LinearLayout.LayoutParams(-1, dp(108)));
+                    number = text("", 12, false);
+                    number.setTextColor(Color.WHITE);
+                    number.setGravity(Gravity.CENTER);
+                    tile.addView(number);
+                }
+                String asset = getItem(position);
+                preview.setTag(asset);
+                preview.setImageDrawable(null);
+                number.setText("P" + (position + 1));
+                onlineClient.loadThumbnail(work.id, asset, new OnlineGalleryClient.Callback<Bitmap>() {
+                    @Override public void onSuccess(Bitmap bitmap) {
+                        if (asset.equals(preview.getTag())) preview.setImageBitmap(bitmap);
+                    }
+                    @Override public void onError(Exception ignored) {}
+                });
+                return tile;
+            }
+        });
+
+        Runnable updateDivider = () -> {
+            if (compareMode[0] != 2) { rightFrame.setClipBounds(null); return; }
+            int left = Math.round(rightFrame.getWidth() * divider.getProgress() / 100f);
+            rightFrame.setClipBounds(new android.graphics.Rect(left, 0, rightFrame.getWidth(), rightFrame.getHeight()));
+        };
+        divider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) { updateDivider.run(); }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        rightFrame.addOnLayoutChangeListener((v, l, t, r, b, previousL, previousT, previousR, previousB) -> updateDivider.run());
+
         Runnable updateLayoutStructure = () -> {
+            overlayPair.removeAllViews();
             compareContainer.removeAllViews();
+            int mode = compareMode[0];
+            isHorizontal[0] = mode == 1;
+            divider.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
+            rightFrame.setClipBounds(null);
+            toggleLayoutBtn.setText(compareModes[mode]);
+            toggleLayoutBtn.setContentDescription("查看模式，" + compareModes[mode]);
+            if (mode >= 2) {
+                compareContainer.setOrientation(LinearLayout.VERTICAL);
+                leftImage.setPadding(0, 0, 0, 0);
+                rightImage.setPadding(0, 0, 0, 0);
+                if (mode == 2) {
+                    overlayPair.addView(leftFrame, new FrameLayout.LayoutParams(-1, -1));
+                    overlayPair.addView(rightFrame, new FrameLayout.LayoutParams(-1, -1));
+                    compareContainer.addView(overlayPair, new LinearLayout.LayoutParams(-1, -1));
+                    overlayPair.post(updateDivider);
+                } else {
+                    compareContainer.addView(mode == 3 ? rightFrame : mode == 4 ? leftFrame : overview,
+                            new LinearLayout.LayoutParams(-1, -1));
+                    if (mode == 5) overview.setSelection(currentIndex[0]);
+                }
+                return;
+            }
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) leftBadge.getLayoutParams();
             FrameLayout.LayoutParams rp = (FrameLayout.LayoutParams) rightBadge.getLayoutParams();
             if (isHorizontal[0]) {
@@ -6241,8 +6335,6 @@ public final class MainActivity extends Activity {
                 p2.gravity = Gravity.CENTER_VERTICAL;
                 compareContainer.addView(leftFrame, p1);
                 compareContainer.addView(rightFrame, p2);
-                toggleLayoutBtn.setText("左右并排");
-                toggleLayoutBtn.setContentDescription("当前左右并排，点击切换上下同框");
                 if (lp != null) {
                     lp.gravity = Gravity.TOP | Gravity.START;
                     lp.setMargins(0, 0, 0, 0);
@@ -6279,8 +6371,6 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(-1, 0, 1.0f);
                 compareContainer.addView(leftFrame, p1);
                 compareContainer.addView(rightFrame, p2);
-                toggleLayoutBtn.setText("上下同框");
-                toggleLayoutBtn.setContentDescription("当前上下同框，点击切换左右并排");
                 if (lp != null) {
                     lp.gravity = Gravity.TOP | Gravity.START;
                     lp.setMargins(0, 0, 0, 0);
@@ -6329,10 +6419,11 @@ public final class MainActivity extends Activity {
             }
         });
 
-        toggleLayoutBtn.setOnClickListener(v -> {
-            isHorizontal[0] = !isHorizontal[0];
-            updateLayoutStructure.run();
-        });
+        compareMenu.attachTapAndHold(toggleLayoutBtn, () -> compareMenu.show(toggleLayoutBtn,
+                compareModes, compareMode[0], selection -> {
+                    compareMode[0] = selection;
+                    updateLayoutStructure.run();
+                }));
 
         // 刷新单页内容
         Runnable renderPage = () -> {
@@ -6437,7 +6528,7 @@ public final class MainActivity extends Activity {
 
             // 异步加载成品 100% 高清原图（带百分比进度）
             rightProgress.setVisibility(View.VISIBLE);
-            rightProgress.setText("高清原图加载中 0%");
+            rightProgress.setText("高清预览加载中 0%");
             positionCompareOverlayOnImage(rightFrame, rightImage, rightProgress, false);
             onlineClient.loadFullImage(work.id, outImg, new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                 @Override
@@ -6445,7 +6536,7 @@ public final class MainActivity extends Activity {
                     if (dialog.isShowing() && currentIndex[0] == idx
                             && pageGeneration[0] == requestGeneration) {
                         rightProgress.setVisibility(View.VISIBLE);
-                        rightProgress.setText("高清原图加载中 " + percent + "%");
+                        rightProgress.setText("高清预览加载中 " + percent + "%");
                         positionCompareOverlayOnImage(rightFrame, rightImage, rightProgress, false);
                     }
                 }
@@ -6463,7 +6554,7 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {
                     if (dialog.isShowing() && currentIndex[0] == idx
                             && pageGeneration[0] == requestGeneration) {
-                        rightProgress.setText("原图加载失败");
+                        rightProgress.setText("预览加载失败");
                         positionCompareOverlayOnImage(rightFrame, rightImage, rightProgress, false);
                     }
                     visibleOriginalFinished.run();
@@ -6497,7 +6588,7 @@ public final class MainActivity extends Activity {
 
                 // 异步加载原素材 100% 高清原图（带百分比进度）
                 leftProgress.setVisibility(View.VISIBLE);
-                leftProgress.setText("高清原图加载中 0%");
+                leftProgress.setText("高清预览加载中 0%");
                 positionCompareOverlayOnImage(leftFrame, leftImage, leftProgress, false);
                 onlineClient.loadFullImage(work.id, srcImg, new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                     @Override
@@ -6505,7 +6596,7 @@ public final class MainActivity extends Activity {
                         if (dialog.isShowing() && currentIndex[0] == idx
                                 && pageGeneration[0] == requestGeneration) {
                             leftProgress.setVisibility(View.VISIBLE);
-                            leftProgress.setText("高清原图加载中 " + percent + "%");
+                            leftProgress.setText("高清预览加载中 " + percent + "%");
                             positionCompareOverlayOnImage(leftFrame, leftImage, leftProgress, false);
                         }
                     }
@@ -6524,7 +6615,7 @@ public final class MainActivity extends Activity {
                     @Override public void onError(Exception e) {
                         if (dialog.isShowing() && currentIndex[0] == idx
                                 && pageGeneration[0] == requestGeneration) {
-                            leftProgress.setText("素材原图加载失败");
+                            leftProgress.setText("素材预览加载失败");
                             positionCompareOverlayOnImage(leftFrame, leftImage, leftProgress, false);
                             if (leftImage.getDrawable() == null) {
                                 leftEmpty.setVisibility(View.VISIBLE);
@@ -6542,6 +6633,13 @@ public final class MainActivity extends Activity {
             // Visible originals have priority; the callbacks start this guarded serial queue
             // only after all visible originals have finished.
         };
+
+        overview.setOnItemClickListener((parent, tile, position, id) -> {
+            compareMode[0] = 0;
+            currentIndex[0] = position;
+            updateLayoutStructure.run();
+            renderPage.run();
+        });
 
         prevBtn.setOnClickListener(v -> {
             if (currentIndex[0] > 0) {
@@ -6586,6 +6684,7 @@ public final class MainActivity extends Activity {
             int visibility = topBar.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE;
             topBar.setVisibility(visibility);
             bottomBar.setVisibility(visibility);
+            if (compareMode[0] == 2) divider.setVisibility(visibility);
         });
 
         updateLayoutStructure.run();

@@ -178,12 +178,12 @@ def main():
 
     # DSH-171：两端加载文案一致，进度胶囊受实际 FIT_CENTER/aspectFit 图片矩形约束。
     dsh171_android_copy = (
-        'rightProgress.setText("高清原图加载中 " + percent + "%")' in and_main and
-        'leftProgress.setText("高清原图加载中 " + percent + "%")' in and_main
+        'rightProgress.setText("高清预览加载中 " + percent + "%")' in and_main and
+        'leftProgress.setText("高清预览加载中 " + percent + "%")' in and_main
     )
     dsh171_ios_copy = (
-        'self.rightProgressLabel.text = "高清原图加载中 \\(pct)%"' in cv and
-        'self.leftProgressLabel.text = "高清原图加载中 \\(pct)%"' in cv
+        'self.rightProgressLabel.text = "高清预览加载中 \\(pct)%"' in cv and
+        'self.leftProgressLabel.text = "高清预览加载中 \\(pct)%"' in cv
     )
     dsh171_android_bounds = (
         "overlay.setMaxWidth(maxOverlayWidth);" in and_main and

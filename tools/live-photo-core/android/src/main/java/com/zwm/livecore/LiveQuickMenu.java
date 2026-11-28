@@ -39,10 +39,18 @@ public final class LiveQuickMenu {
     private boolean tracking, held, moved;
     private int highlighted = -1, current = -1;
     private Runnable activeHold;
+    private Boolean darkOverride;
+    private boolean usesGlass = true;
 
     public LiveQuickMenu(Activity activity) { this.activity = activity; }
+    public void setAppearance(boolean dark, boolean glass) {
+        darkOverride = dark;
+        usesGlass = glass;
+    }
+
     private int dp(float value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
     private boolean dark() {
+        if (darkOverride != null) return darkOverride;
         return (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
     }
@@ -170,7 +178,8 @@ public final class LiveQuickMenu {
     public void show(View target, String[] labels, int selected, Selection onSelect) {
         close();
         if (target == null || !target.isAttachedToWindow() || labels.length == 0 || activity.isFinishing()) return;
-        ViewGroup root = (ViewGroup) activity.getWindow().getDecorView();
+        if (!(target.getRootView() instanceof ViewGroup)) return;
+        ViewGroup root = (ViewGroup) target.getRootView();
         if (root.getWidth() == 0 || root.getHeight() == 0) return;
 
         int[] a = new int[2], r = new int[2];
@@ -192,7 +201,8 @@ public final class LiveQuickMenu {
 
         panel = new FrameLayout(activity);
         panel.setClickable(true);
-        panel.setBackground(shape(night ? 0xF2252830 : 0xF7FAFBFD, 24, night ? 0x42FFFFFF : 0x26000000));
+        panel.setBackground(shape(night ? (usesGlass ? 0xF2252527 : 0xFF252527) : (usesGlass ? 0xF7FAFAFA : 0xFFFAFAFA),
+                24, night ? 0x42FFFFFF : 0x26000000));
         panel.setElevation(dp(12));
         panel.setClipToOutline(true);
 
@@ -204,12 +214,12 @@ public final class LiveQuickMenu {
         int pad = dp(6);
         int rowW = width - pad * 2;
         currentPlatter = new View(activity);
-        currentPlatter.setBackground(shape(night ? 0xFF383C47 : 0xFFEBEEF4, 14, 0));
+        currentPlatter.setBackground(shape(night ? 0xFF353537 : 0xFFECECEE, 14, 0));
         currentPlatter.setVisibility(View.GONE);
         listHolder.addView(currentPlatter, new FrameLayout.LayoutParams(rowW, dp(38)));
 
         hoverPlatter = new View(activity);
-        hoverPlatter.setBackground(shape(night ? 0xFF4D5870 : 0xFFD9E6F7, 14, night ? 0x33FFFFFF : 0x223B72C8));
+        hoverPlatter.setBackground(shape(night ? 0xFF515154 : 0xFFE1E1E4, 14, night ? 0x33FFFFFF : 0x22000000));
         hoverPlatter.setVisibility(View.GONE);
         hoverPlatter.setAlpha(0f);
         listHolder.addView(hoverPlatter, new FrameLayout.LayoutParams(rowW, dp(38)));
