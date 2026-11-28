@@ -904,7 +904,7 @@ public final class SettingsActivity extends Activity {
             paint.clearShadowLayer();
             paint.setStyle(Paint.Style.FILL);
             int inactiveTrack = ThemePalette.isDarkMode(SettingsActivity.this) ? Color.rgb(58, 58, 60) : Color.rgb(209, 209, 214);
-            paint.setColor(blend(inactiveTrack, Color.rgb(52, 199, 89), position));
+            paint.setColor(blend(inactiveTrack, ThemePalette.getPillSelectedBg(SettingsActivity.this), position));
             canvas.drawRoundRect(track, radius, radius, paint);
 
             float inset = 2f * density;
@@ -913,7 +913,7 @@ public final class SettingsActivity extends Activity {
             float endX = right - radius;
             float centerX = startX + (endX - startX) * position;
             float centerY = (top + bottom) / 2f;
-            paint.setColor(Color.WHITE);
+            paint.setColor(blend(Color.WHITE, ThemePalette.getPillSelectedText(SettingsActivity.this), position));
             paint.setShadowLayer(2.5f * density, 0, 1f * density, 0x55000000);
             canvas.drawCircle(centerX, centerY, thumbRadius, paint);
             paint.clearShadowLayer();
@@ -941,7 +941,7 @@ public final class SettingsActivity extends Activity {
         b.setText(value);
         b.setAllCaps(false);
         b.setTextSize(15);
-        b.setTextColor(primary ? Color.WHITE : ThemePalette.getTextPrimary(this));
+        b.setTextColor(primary ? ThemePalette.getPillSelectedText(this) : ThemePalette.getTextPrimary(this));
         b.setBackground(round(primary ? ThemePalette.getBrandPrimary(this) : ThemePalette.getCardBg(this), 14));
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(48));
