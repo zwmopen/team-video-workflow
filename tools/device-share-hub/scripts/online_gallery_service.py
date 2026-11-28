@@ -4925,7 +4925,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     lan_read_routes = frozenset({
         "/api/online/works", "/api/online/categories", "/api/online/filter-options",
         "/api/online/image", "/api/online/video", "/api/online/live-video",
-        "/api/online/recycle", "/api/online/view-state",
+        "/api/online/recycle", "/api/online/view-state", "/api/online/transfer-stats",
     })
     lan_permissions_lock = threading.Lock()
     lan_members_expires = 0
@@ -5516,7 +5516,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             data = {
                 "ok": True,
                 "server": "DeviceShareHub-OnlineGallery",
-                "version": "1.2.17",
+                "version": "1.2.18",
                 "ip": ip,
                 "port": self.server.server_port,
                 "totalWorks": total_works,
