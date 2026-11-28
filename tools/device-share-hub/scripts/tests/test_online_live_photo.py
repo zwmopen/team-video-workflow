@@ -349,9 +349,24 @@ def test_nine_motion_presets_ffmpeg_studio_and_auto_live(tmp_path, monkeypatch):
             server.shutdown()
 
 
+def test_transfer_usage_requires_approved_lan_proof(monkeypatch):
+    handler = object.__new__(OnlineGalleryHandler)
+    replies = []
+    monkeypatch.setattr(handler, "_local_admin_request", lambda: False)
+    monkeypatch.setattr(handler, "_is_trusted_lan_client", lambda: True)
+    monkeypatch.setattr(handler, "send_json", lambda status, payload: replies.append(status))
+    path = "/api/online/transfer-stats"
+    monkeypatch.setattr(handler, "_approved_lan_request", lambda method: True)
+    assert handler._allow_gallery_request(path, "GET")
+    monkeypatch.setattr(handler, "_approved_lan_request", lambda method: False)
+    assert not handler._allow_gallery_request(path, "GET")
+    assert replies == [403]
+
+
 def test_pc_live_engine_gateway_and_fallback(tmp_path, monkeypatch):
     import online_gallery_service as svc
 
+    fixture_key = "unit-test-only"
     key_file = tmp_path / "zhipu_api_key.txt"
     monkeypatch.delenv("ZHIPUAI_API_KEY", raising=False)
     monkeypatch.setattr(svc, "_zhipu_key_file_path", lambda: key_file)
@@ -394,7 +409,7 @@ def test_pc_live_engine_gateway_and_fallback(tmp_path, monkeypatch):
 
             cfg_req = Request(
                 f"{base}/api/online/live-engine-config",
-                data=json.dumps({"zhipuApiKey": "zhipu_test_123456789"}).encode("utf-8"),
+                data=json.dumps({"zhipuApiKey": fixture_key}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
@@ -402,7 +417,7 @@ def test_pc_live_engine_gateway_and_fallback(tmp_path, monkeypatch):
                 cfg_res = json.loads(resp.read().decode("utf-8"))
                 assert cfg_res["ok"] is True
                 assert cfg_res["engines"]["zhipu"]["ready"] is True
-                assert key_file.read_text(encoding="utf-8") == "zhipu_test_123456789"
+                assert key_file.read_text(encoding="utf-8") == fixture_key
 
             b64_img = base64.b64encode(_make_jpeg_bytes((100, 140, 200))).decode("ascii")
             gen_req = Request(

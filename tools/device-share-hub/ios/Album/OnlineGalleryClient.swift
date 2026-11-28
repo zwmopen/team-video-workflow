@@ -2393,10 +2393,11 @@ public final class OnlineGalleryClient {
             DispatchQueue.main.async { completion(nil) }
             return
         }
-        var req = URLRequest(url: url)
+        var req = galleryRead(url)
         req.timeoutInterval = 6
-        session.dataTask(with: req) { data, _, _ in
+        session.dataTask(with: req) { data, response, _ in
             guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion(nil) }
                 return
