@@ -10,7 +10,9 @@ image-build/Release/image-process.exe --preset tools/image-processing-core/prese
 
 Pass multiple input paths to process a batch. Use a fresh output directory on a filesystem with hard-link support. The output manifest records source and derived SHA-256, seed, pipeline and schema versions, and each item's outcome. Exit 1 indicates one or more failed images. Exit 2 indicates a batch or invocation error. Existing output paths are never replaced.
 
-This development candidate supports JPEG, PNG and WebP. Alpha is preserved where the output supports it. JPEG output with non-opaque alpha, animated/multi-image input, and stripping embedded ICC without a color conversion provider return an explicit error. Metadata rewriting covers compatible EXIF, XMP, IPTC and ICC fields and does not carry forward invalid content credentials. HEIC, ICC conversion, full metadata mapping and device templates require further work.
+This development candidate supports JPEG, PNG and WebP. Alpha is preserved where the output supports it. JPEG output with non-opaque alpha and animated or multi-image input return explicit errors. RGB ICC inputs are converted into sRGB for processing. Preserve mode converts back to the source ICC. Strip mode exports sRGB and removes the profile. Metadata rewriting covers compatible EXIF, XMP, IPTC and ICC fields and removes invalid content credentials. HEIC, full metadata mapping and device templates require further work.
+
+Run the optional Windows comparison window with `powershell -File tools/image-processing-core/adapters/windows/ImageProcessing.ps1 -Cli image-build/Release/image-process.exe`. Its preview uses Windows image support. Use PNG output for a preview when the system lacks a decoder for the chosen output format.
 
 The Windows benchmark requires Python 3.11+, Pillow, numpy, psutil and scikit-image. It generates its own input images and verifies the derived and source digests.
 

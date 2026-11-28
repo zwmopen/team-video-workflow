@@ -2,6 +2,7 @@
 #include "metadata.hpp"
 #include "pipeline.hpp"
 #include "digest.hpp"
+#include "color.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -117,14 +118,14 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
         const std::vector<std::uint8_t> source(input, input + size);
         const auto metadata = read_metadata(source);
         if (metadata.has_additional_images) throw std::invalid_argument("multi-image or animated input is unsupported");
-        if (policy == "strip" && !metadata.icc.empty()) {
-            throw std::invalid_argument("stripping an embedded color profile requires color conversion");
-        }
+        const ColorProfile color(metadata.icc);
         deadline.check();
         const auto checkpoint = [&deadline] { deadline.check(); };
         auto image = decode(source, limits.max_pixels, checkpoint);
         orient(image, metadata.orientation, deadline);
+        color.convert(image, true, deadline);
         apply_operators(image, preset, deadline);
+        if (policy == "preserve") color.convert(image, false, deadline);
 
         std::vector<std::uint8_t> encoded;
         for (std::uint64_t round = 0; round < rounds; ++round) {
@@ -161,7 +162,8 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
             {"sourceSha256", sha256(input, size)}, {"outputSha256", sha256(encoded.data(), encoded.size())},
             {"width", image.width}, {"height", image.height}, {"format", format},
             {"orientationApplied", metadata.orientation}, {"metadata", policy},
-            {"sourceContainedC2pa", metadata.has_c2pa}, {"outputBytes", encoded.size()}
+            {"sourceContainedC2pa", metadata.has_c2pa}, {"outputBytes", encoded.size()},
+            {"outputColor", policy == "preserve" && !metadata.icc.empty() ? "embedded-icc" : "srgb"}
         };
         const auto json = manifest.dump();
         deadline.check();

@@ -40,12 +40,8 @@ std::string hash_file(const fs::path& path) {
 class Staging {
 public:
     explicit Staging(const fs::path& directory) {
-        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-        for (int attempt = 0; attempt < 100; ++attempt) {
-            root_ = directory / (".ipc-" + std::to_string(nonce) + "-" + std::to_string(attempt));
-            if (fs::create_directory(root_)) return;
-        }
-        throw std::runtime_error("could not create staging directory");
+        root_ = directory / ".ipc-export-in-progress";
+        if (!fs::create_directory(root_)) throw std::runtime_error("output directory has an active or interrupted export");
     }
     ~Staging() {
         std::error_code error;
@@ -72,7 +68,6 @@ public:
         }
         std::error_code error;
         fs::remove(pending, error);
-        if (error) throw std::runtime_error("could not release completed staging file");
     }
 private:
     fs::path root_;
@@ -94,11 +89,11 @@ int run(const std::vector<fs::path>& args) {
     const Json preset = Json::parse(recipe);
     const auto directory = fs::absolute(args[4]);
     fs::create_directories(directory);
+    Staging staging(directory);
     const auto manifest_path = directory / "image-processing-manifest.json";
     if (fs::symlink_status(manifest_path).type() != fs::file_type::not_found) {
         throw std::runtime_error("output already contains a manifest, choose a fresh directory");
     }
-    Staging staging(directory);
     Json manifests = Json::array();
     bool failed = false;
     for (std::size_t i = 5; i < args.size(); ++i) {

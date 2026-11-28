@@ -16,9 +16,9 @@ libraries=()
 while IFS= read -r library; do libraries+=("$library"); done < <(
     find "$build" -type f \( -name libimage_processing_core.a -o -name libjpeg.a \
         -o -name libpng16.a -o -name libz.a -o -name libwebp.a \
-        -o -name libsharpyuv.a \) | sort
+        -o -name libsharpyuv.a -o -name libipc_lcms.a \) | sort
 )
-if [ "${#libraries[@]}" -lt 5 ]; then
+if [ "${#libraries[@]}" -lt 7 ]; then
     echo "Expected core and codec static libraries in $build" >&2
     exit 1
 fi
