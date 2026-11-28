@@ -1,15 +1,14 @@
 package com.zwm.gallery;
 
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Shader;
 import android.os.Bundle;
-import android.view.View;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -90,6 +89,9 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         SeekBar bar = new SeekBar(this);
         bar.setMax(max);
         bar.setProgress(progress);
+        ColorStateList tint = ColorStateList.valueOf(ThemePalette.getBrandLightText(this));
+        bar.setThumbTintList(tint);
+        bar.setProgressTintList(tint);
         bar.setContentDescription(title);
         bar.setMinHeight(dp(48));
         panel.addView(bar, new LinearLayout.LayoutParams(-1, -2));
