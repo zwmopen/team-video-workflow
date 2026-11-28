@@ -7,6 +7,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.text.DateFormat;
@@ -24,6 +25,7 @@ public final class TransferUsageActivity extends SettingsScreen {
     private Future<?> cloudTask;
     private TextView pcStatus, cloudStatus, access, updated;
     private TextView teamTraffic, stored, requests, estimated;
+    private LinearLayout devices;
     private Button refresh;
     private boolean waitPc, waitCloud;
     private int sequence;
@@ -56,6 +58,8 @@ public final class TransferUsageActivity extends SettingsScreen {
         stored = metric(team, "当前存储", "未知");
         requests = metric(team, "本月请求次数", "未知");
         estimated = metric(team, "预计费用", "未知");
+        devices = section("各设备用量");
+        setDeviceUsage(null);
         refresh = button("刷新", this::refresh);
         actions.addView(refresh);
         refresh();
@@ -88,6 +92,9 @@ public final class TransferUsageActivity extends SettingsScreen {
                 if (run != sequence || !waitPc || isDestroyed()) return;
                 waitPc = false;
                 pcStatus.setText(result != null ? "已取得电脑统计" : "未取得数据，请重试");
+                if (result != null && result.optJSONArray("devices") != null) {
+                    setDeviceUsage(result.optJSONArray("devices"));
+                }
                 if (result != null && (latestCloud == null || computerSnapshot)) {
                     JSONObject snapshot = result.optJSONObject("cloud");
                     if (snapshot != null && (snapshot.has("month") || snapshot.has("r2"))) {
@@ -100,15 +107,27 @@ public final class TransferUsageActivity extends SettingsScreen {
         if (configured) {
             cloudTask = worker.submit(() -> {
                 JSONObject response = null;
+                int failureCode = 0;
                 try {
                     response = RemoteRelayClient.fetchStats(RemoteRelayClient.ensureSession(this));
+                } catch (RemoteRelayClient.HttpStatusException error) {
+                    failureCode = error.statusCode;
                 } catch (Exception ignored) {}
                 JSONObject result = response;
+                boolean denied = failureCode == 401 || failureCode == 403;
                 handler.post(() -> {
                     if (run != sequence || !waitCloud || isDestroyed()) return;
                     waitCloud = false;
-                    cloudStatus.setText(result == null ? "刷新失败，请重试" : "已连接并取得统计");
-                    if (result != null) showCloud(result, false);
+                    if (denied) access.setText("云端未接受当前授权");
+                    cloudStatus.setText(denied ? "已收到云端回应，访问被拒绝"
+                            : result == null ? "刷新失败，请重试" : "已连接并取得统计");
+                    if (result != null) {
+                        access.setText("已验证可访问");
+                        showCloud(result, false);
+                        if (devices.getChildCount() <= 1 && result.optJSONArray("devices") != null) {
+                            setDeviceUsage(result.optJSONArray("devices"));
+                        }
+                    }
                     endRefresh();
                 });
             });
@@ -151,6 +170,22 @@ public final class TransferUsageActivity extends SettingsScreen {
                 a.longValue() + b.longValue()) : "未知");
         Number cost = number(storage, "estimatedCostUsd");
         estimated.setText(cost != null ? String.format(Locale.US, "$%.2f USD（估算）", cost.doubleValue()) : "未知");
+    }
+
+    private void setDeviceUsage(JSONArray entries) {
+        devices.removeAllViews();
+        for (int i = 0; entries != null && i < entries.length(); i++) {
+            JSONObject row = entries.optJSONObject(i);
+            if (row == null) continue;
+            String name = row.optString("deviceName", "").trim();
+            metric(devices, name.isEmpty() ? "设备 " + (i + 1) : name, "今日 " + bytes(row, "todayBytes")
+                    + " · 本月 " + bytes(row, "monthBytes"));
+        }
+        if (devices.getChildCount() == 0) {
+            TextView noData = label(entries == null ? "未知" : "暂无设备记录", 15, false);
+            secondary(noData);
+            devices.addView(noData);
+        }
     }
 
     private static Number number(JSONObject data, String key) {

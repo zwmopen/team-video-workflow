@@ -5,7 +5,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -93,6 +92,12 @@ abstract class SettingsScreen extends Activity {
         Switch control = new Switch(this);
         control.setText(text);
         control.setTextColor(ThemePalette.getTextPrimary(this));
+        control.setSingleLine(false);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        control.setThumbTintList(new ColorStateList(states,
+                new int[]{ThemePalette.getBrandLightText(this), ThemePalette.getTextSecondary(this)}));
+        control.setTrackTintList(new ColorStateList(states,
+                new int[]{ThemePalette.getGlassPlatterBg(this), ThemePalette.getGlassTrackStroke(this)}));
         control.setMinHeight(dp(48));
         control.setChecked(checked);
         panel.addView(control, new LinearLayout.LayoutParams(-1, -2));
