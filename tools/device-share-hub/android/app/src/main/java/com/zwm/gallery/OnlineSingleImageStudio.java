@@ -147,10 +147,14 @@ final class OnlineSingleImageStudio {
         int[] index = {0, 1, 2, 3, 5, 6};
         CheckBox[] boxes = new CheckBox[index.length];
         TextView amount = new TextView(owner);
+        amount.setTextColor(ThemePalette.getTextPrimary(owner));
         amount.setText("加工强度 " + strength + "%");
         options.addView(amount);
         SeekBar slider = new SeekBar(owner);
         slider.setContentDescription("加工强度");
+        android.content.res.ColorStateList accent = android.content.res.ColorStateList.valueOf(ThemePalette.getPillSelectedBg(owner));
+        slider.setProgressTintList(accent);
+        slider.setThumbTintList(accent);
         slider.setMax(100);
         slider.setProgress(strength);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -164,6 +168,8 @@ final class OnlineSingleImageStudio {
         for (int n = 0; n < index.length; n++) {
             CheckBox box = new CheckBox(owner);
             box.setText(ImageProcessing.LABELS[index[n]]);
+            box.setTextColor(ThemePalette.getTextPrimary(owner));
+            box.setButtonTintList(accent);
             box.setChecked((operators & (1 << index[n])) != 0);
             box.setMinimumHeight(dp(48));
             boxes[n] = box;
@@ -385,4 +391,3 @@ final class OnlineSingleImageStudio {
         return Math.round(value * owner.getResources().getDisplayMetrics().density);
     }
 }
-
