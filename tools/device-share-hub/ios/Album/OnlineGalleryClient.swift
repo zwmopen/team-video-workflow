@@ -1585,6 +1585,7 @@ public final class OnlineGalleryClient {
             do {
                 try data.write(to: diskURL)
                 maybeTrimAfterWrite()   // DSH-188
+                TransferUsageHistory.shared.record(bytes: Int64(data.count), channel: TransferUsageHistory.albumChannel(for: url))
                 reportTransferStats(channel: "lan", bytes: data.count, objects: 1)
                 completion(.success(()))
             } catch {
@@ -1605,7 +1606,7 @@ public final class OnlineGalleryClient {
             return
         }
 
-        var request = URLRequest(url: url)
+        var request = galleryRead(url)
         request.timeoutInterval = 120
         fullImageSession.downloadTask(with: request) { [self] location, response, error in
             let result = Result {
@@ -1626,6 +1627,7 @@ public final class OnlineGalleryClient {
                     try? fileManager.removeItem(at: folder)
                     throw error
                 }
+                TransferUsageHistory.shared.record(bytes: Int64(size), channel: TransferUsageHistory.albumChannel(for: url))
                 return destination
             }
             DispatchQueue.main.async { completion(result) }
@@ -1769,7 +1771,7 @@ public final class OnlineGalleryClient {
     private func downloadFileSync(url: URL, destination: URL) throws {
         let sem = DispatchSemaphore(value: 0)
         var capturedError: Error?
-        var request = URLRequest(url: url)
+        var request = galleryRead(url)
         request.timeoutInterval = 120
         fullImageSession.downloadTask(with: request) { [self] location, response, error in
             defer { sem.signal() }
@@ -1791,6 +1793,7 @@ public final class OnlineGalleryClient {
                     try fileManager.removeItem(at: destination)
                 }
                 try fileManager.moveItem(at: location, to: destination)
+                TransferUsageHistory.shared.record(bytes: Int64(size), channel: TransferUsageHistory.albumChannel(for: url))
             } catch {
                 capturedError = error
             }

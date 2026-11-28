@@ -393,6 +393,9 @@ final class RemoteRelayClient {
         guard succeeded else {
             throw lastErr ?? RemoteRelayError.remote("等待电脑上传高清原图超时")
         }
+        if let size = try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            TransferUsageHistory.shared.record(bytes: Int64(size), channel: .cloud)
+        }
         _ = try? requestJSON(url: "\(session.endpoint)/v1/catalog/pulls/\(pullId)/ack",
                              method: "POST", token: session.token, body: [:],
                              workspaceId: session.workspaceId)

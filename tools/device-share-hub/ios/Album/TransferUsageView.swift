@@ -118,8 +118,14 @@ final class TransferUsageView: UITableViewController {
             return (name.isEmpty ? "设备 \(idx + 1)" : name,
                     "今日 \(bytes(item["todayBytes"])) · 本月 \(bytes(item["monthBytes"]))")
         }
+        let today = TransferUsageHistory.shared.today()
+        let monthHistory = TransferUsageHistory.shared.month()
+        let local: (Int64?) -> String = { value in
+            value.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .binary) } ?? "未知"
+        }
         return [
-            [("本机接收量", "未知"), ("本机同一网络用量", "未知"), ("本机云端接收量", "未知")],
+            [("今日已接收", local(today.total)), ("今日同一网络", local(today.localNetwork)),
+             ("今日经云端接收", local(today.cloud)), ("本月已接收", local(monthHistory.total))],
             [("云端授权配置", accessStatus),
              ("电脑统计服务", pcStatus), ("手机访问云端", cloudStatus), ("云端数据更新时间", updated)],
             [("团队本月总传输", bytes(month?["bytes"])), ("当前存储", bytes(storage?["activeBytes"])),
@@ -139,6 +145,7 @@ final class TransferUsageView: UITableViewController {
         cell.selectionStyle = .none
         cell.textLabel?.text = name
         cell.textLabel?.textColor = AppColors.text
+        cell.backgroundColor = AppThemePreferences.isFlClashGlass ? AppColors.secondaryBackground : AppColors.background
         cell.detailTextLabel?.text = value
         cell.detailTextLabel?.textColor = AppColors.secondaryText
         cell.detailTextLabel?.numberOfLines = 0
