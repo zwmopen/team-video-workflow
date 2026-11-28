@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 
 def checksum(path):
@@ -57,6 +57,14 @@ def main():
         run("reject-alpha", "jpeg", {}, expected=1)
 
         rgb = fixture.convert("RGB")
+        source = root / "profile.png"
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        rgb.save(source, icc_profile=srgb)
+        original = checksum(source)
+        stripped = run("stripped-profile", "png", {})
+        with Image.open(stripped) as output:
+            assert "icc_profile" not in output.info
+            assert output.convert("RGB").tobytes() == rgb.tobytes()
         source = root / "camera.png"
         rgb.save(source)
         original = checksum(source)
