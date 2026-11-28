@@ -7273,7 +7273,8 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        final boolean autoLive = OnlineService.isAutoLiveOnShareEnabled(this);
+        final boolean processImages = ImageProcessing.enabled(this) && !work.hasLivePhotos();
+        final boolean autoLive = OnlineService.isAutoLiveOnShareEnabled(this) && !processImages;
         final String liveMode = OnlineService.getAutoLiveMotionMode(this);
 
         // ==================== DSH-136: 本地命中 0 弹窗秒呼系统分享 ====================
@@ -7395,8 +7396,37 @@ public final class MainActivity extends Activity {
 
     private void launchOnlineShare(OnlineWorkEntry work, List<java.io.File> files, String copyText, String platformCode) {
         if (files == null || files.isEmpty()) return;
+        if (ImageProcessing.enabled(this) && !work.hasLivePhotos()) {
+            toast("正在手机上加工图片…");
+            worker.execute(() -> {
+                try {
+                    ArrayList<java.io.File> prepared = new ArrayList<>();
+                    boolean live = OnlineService.isAutoLiveOnShareEnabled(this);
+                    String mode = OnlineService.getAutoLiveMotionMode(this);
+                    for (java.io.File input : files) {
+                        java.io.File image = ImageProcessing.prepare(this, input);
+                        if (live) {
+                            java.io.File cache = new java.io.File(getCacheDir(), "online_work_processed_live");
+                            java.io.File destination = new java.io.File(cache, mode + "_" + image.getName() + ".live.jpg");
+                            image = LiveLocalConverter.convertFileToFile(this, image, destination, mode,
+                                    OnlineService.getAutoLiveRatio(this), OnlineService.getAutoLiveDuration(this),
+                                    OnlineService.isAutoLiveSkipExisting(this));
+                        }
+                        prepared.add(image);
+                    }
+                    runOnUiThread(() -> presentOnlineShare(work, prepared, copyText, true));
+                } catch (Exception error) {
+                    runOnUiThread(() -> toast("图片准备失败：" + error.getMessage()));
+                }
+            });
+            return;
+        }
+        presentOnlineShare(work, files, copyText, false);
+    }
+
+    private void presentOnlineShare(OnlineWorkEntry work, List<java.io.File> files, String copyText, boolean processed) {
+        ArrayList<Uri> uris = new ArrayList<>();
         try {
-            ArrayList<Uri> uris = new ArrayList<>();
             // 将从电脑同步的原图，通过 GalleryShareBridge 发布到系统媒体库
             // 既彻底解决微信分身/小红书无法读取私有文件的问题，又自动享有 1 小时 TTL 自动清理生命周期治理！
             for (java.io.File f : files) {
@@ -7406,6 +7436,7 @@ public final class MainActivity extends Activity {
                         uris.add(pubUri);
                     }
                 } catch (Exception e) {
+                    if (processed) throw e;
                     Uri privUri = Uri.parse("content://" + getPackageName() + ".files/online/" + work.id + "/" + f.getName());
                     uris.add(privUri);
                 }
@@ -7448,6 +7479,7 @@ public final class MainActivity extends Activity {
             chooser.setClipData(clipData);
             startActivity(chooser);
         } catch (Exception e) {
+            if (processed) GalleryShareBridge.deletePublished(this, uris);
             toast("打开分享失败: " + e.getMessage());
         }
     }

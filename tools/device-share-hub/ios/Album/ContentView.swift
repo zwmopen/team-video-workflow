@@ -2051,6 +2051,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             return
         }
         let autoLive = AutoLivePreferences.isEnabled
+        let processing = ImageProcessing.settings
         if entry.hasLivePhotos || autoLive {
             shareOnlineLivePhotos(entry: entry, item: item, source: source, autoLive: autoLive)
             return
@@ -2065,6 +2066,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         if OnlineGalleryClient.shared.areAllWorkImagesCachedLocally(entry) {
             let cachedURLs = OnlineGalleryClient.shared.getCachedLocalWorkImages(entry)
             if !cachedURLs.isEmpty {
+                if processing.active {
+                    shareProcessedOnlineImages(cachedURLs, options: processing, source: source)
+                    return
+                }
                 showToast("✅ 已准备 \(cachedURLs.count) 张原图，正在唤起分享…")
                 let activity = UIActivityViewController(activityItems: cachedURLs.map { $0 as NSURL },
                                                         applicationActivities: nil)
@@ -2099,6 +2104,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             let launchShare: ([URL]) -> Void = { urls in
                 guard !urls.isEmpty else {
                     self.showToast("图片加载失败，无法拉起分享；文案已在剪贴板")
+                    return
+                }
+                if processing.active {
+                    self.shareProcessedOnlineImages(urls, options: processing, source: source)
                     return
                 }
                 // DSH-201：允许「少几张也先发」——过去少一张就整单报失败，明明可以发。
@@ -2228,6 +2237,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let mode = AutoLivePreferences.motionMode
         let ratio = AutoLivePreferences.motionRatio
         let duration = AutoLivePreferences.motionDuration
+        let processing = ImageProcessing.settings
 
         let convertLocally: ([URL]) -> Void = { [weak self] imageURLs in
             guard let self = self, !imageURLs.isEmpty else {
@@ -2243,8 +2253,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 var firstErr: Error?
                 for url in imageURLs {
                     do {
+                        let input = try ImageProcessing.prepare(url, using: processing)
                         let pair = try OnDeviceLivePhotoEngine.shared.convertFileToLivePair(
-                            imageURL: url, preset: mode, ratio: ratio, duration: duration
+                            imageURL: input, preset: mode, ratio: ratio, duration: duration
                         )
                         assets.append(OnlineGalleryClient.DownloadedLiveAsset(imageURL: pair.imageURL, videoURL: pair.videoURL))
                     } catch {
@@ -2254,7 +2265,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 }
                 DispatchQueue.main.async {
                     loading.dismiss(animated: true) {
-                        if let err = firstErr, assets.isEmpty {
+                        if let err = firstErr, assets.isEmpty || processing.active {
                             self.showToast("本地生成实况失败：\(err.localizedDescription)；文案已在剪贴板")
                             return
                         }
@@ -2530,6 +2541,27 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         // 2. 手机端移入本地回收站记录
         OnlineWorkLifecycle.moveToTrash(work: entry)
         renderOnlineUI()
+    }
+
+    private func shareProcessedOnlineImages(_ images: [URL], options: ImageProcessing.Settings, source: UIView?) {
+        let loading = UIAlertController(title: "正在加工图片", message: "请稍候…", preferredStyle: .alert)
+        present(loading, animated: true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try images.map { try ImageProcessing.prepare($0, using: options) } }
+            DispatchQueue.main.async { [weak self] in
+                loading.dismiss(animated: true) {
+                    guard let self = self else { return }
+                    switch result {
+                    case .success(let urls):
+                        let activity = UIActivityViewController(activityItems: urls as [NSURL], applicationActivities: nil)
+                        activity.popoverPresentationController?.sourceView = source
+                        self.present(activity, animated: true)
+                    case .failure(let error):
+                        self.showToast("图片准备失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        }
     }
 
     private func share(_ work: WorkItem, item: AvailableCopyPlatform, source: UIView?) {

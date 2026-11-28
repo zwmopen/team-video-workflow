@@ -8,6 +8,7 @@ arch="$3"
 build="$destination/$sdk-$arch"
 cmake -S "$core" -B "$build" -G Ninja \
     -DIPC_BUILD_CLI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
+    -DCMAKE_SYSTEM_PROCESSOR="$arch" \
     -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
 cmake --build "$build" --target image_processing_core
