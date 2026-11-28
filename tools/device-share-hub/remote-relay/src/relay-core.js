@@ -25,6 +25,8 @@ const MAX_OBJECTS = 1_000;
 const MAX_TRANSFER_BYTES = 20 * 1024 * 1024 * 1024;
 
 /** @typedef {{ WORKSPACES: DurableObjectNamespace, REMOTE_OBJECTS: R2Bucket }} Env */
+/** @typedef {{ certificate?: { role: string, serial: number }, channels?: { remote?: boolean },
+  * revokedAt?: number | null, revocationVersion?: number, unenrolled?: boolean }} StoredMember */
 
 export default {
   /** @param {Request} request @param {Env} env */
@@ -353,7 +355,7 @@ export class WorkspaceRelayCore {
     };
     const denied = await this.ctx.storage.transaction(async (tx) => {
       const memberKey = `member:${certificate.deviceId}`;
-      const member = await tx.get(memberKey);
+      const member = /** @type {StoredMember | undefined} */ (await tx.get(memberKey));
       if (member?.revokedAt) {
         return problem(403, "device_revoked", "这台设备的传送权限已被电脑撤销");
       }
@@ -363,7 +365,7 @@ export class WorkspaceRelayCore {
       if (member?.certificate?.serial > certificate.serial) {
         return problem(403, "certificate_superseded", "设备凭证已被更新，请重新连接电脑");
       }
-      const currentChallenge = await tx.get(challengeKey);
+      const currentChallenge = /** @type {{ expiresAt: number } | undefined} */ (await tx.get(challengeKey));
       if (!currentChallenge || currentChallenge.expiresAt < Date.now()) {
         return problem(403, "challenge_expired", "身份验证请求已过期，请重试");
       }
@@ -672,7 +674,7 @@ export class WorkspaceRelayCore {
     if (!validId(deviceId)) return problem(400, "invalid_device", "设备身份无效");
     const changed = await this.ctx.storage.transaction(async (tx) => {
       const key = `member:${deviceId}`;
-      const member = await tx.get(key);
+      const member = /** @type {StoredMember | undefined} */ (await tx.get(key));
       if (member?.revokedAt || (member?.certificate && member.certificate.role !== "member")) return false;
       if ((!member || !member.certificate) && body.retain !== true) return false;
       await tx.put(key, {
@@ -707,7 +709,7 @@ export class WorkspaceRelayCore {
     if (!validId(deviceId)) return problem(400, "invalid_device", "设备身份无效");
     const revokedAt = await this.ctx.storage.transaction(async (tx) => {
       const key = `member:${deviceId}`;
-      const member = await tx.get(key);
+      const member = /** @type {StoredMember | undefined} */ (await tx.get(key));
       if ((!member && !retain) || member?.certificate?.role === "admin") return null;
       if (member?.revokedAt) return member.revokedAt;
       const revokedAt = Date.now();
