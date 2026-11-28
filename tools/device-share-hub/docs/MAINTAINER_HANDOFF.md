@@ -1,3 +1,5 @@
+> 0.9.2 候选为 iPhone 新增本机接收记录。从第一个可记录的成功接收开始累计，历史缺项显示未知。
+
 > 0.9.1 开发候选重做手机端图片加工与传输用量入口。历史流量来自本机记录，手机访问云端、电脑统计依赖各自的探测结果。从电脑读取的云端数据标为转存。新加工参数仍保存于各客户端自己的现有首选项。见 [0.9 候选验收与交接](EXPERIENCE_09_ACCEPTANCE.md)。
 
 > 0.9.0 开发候选在 `tools/image-processing-core/` 新增共用 C ABI、三格式派生导出和 Windows CLI。Android 通过 JNI 调用，iOS 在 Xcode 构建前生成设备和模拟器静态库。构建要求与用法见 [Image Processing Core](../../image-processing-core/README.md)。
