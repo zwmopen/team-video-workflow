@@ -48,6 +48,14 @@ jobs:
         run: |
           cmake -S tools/image-processing-core -B image-processing-build -A x64
           cmake --build image-processing-build --config Release --target image-process --parallel 4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Verify image exports and record performance
+        run: |
+          python -m pip install Pillow numpy psutil scikit-image
+          python tools/image-processing-core/tests/smoke.py image-processing-build/Release/image-process.exe
+          python tools/image-processing-core/benchmarks/benchmark.py image-processing-build/Release/image-process.exe tools/image-processing-core/presets/natural-detail.json --report image-processing-build/benchmark.json
       - name: Archive offline processing tools
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -55,6 +63,8 @@ jobs:
           if-no-files-found: error
           path: |
             image-processing-build/Release/image-process.exe
+            image-processing-build/benchmark.json
+            tools/image-processing-core/adapters/windows/ImageProcessing.ps1
             tools/image-processing-core/presets
             tools/image-processing-core/README.md
   remote-relay-check:

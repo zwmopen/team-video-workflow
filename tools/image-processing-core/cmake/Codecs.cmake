@@ -36,6 +36,9 @@ function(ipc_add_reference_png)
     set(PNG_TESTS OFF CACHE BOOL "" FORCE)
     set(PNG_TOOLS OFF CACHE BOOL "" FORCE)
     set(PNG_HARDWARE_OPTIMIZATIONS OFF CACHE BOOL "" FORCE)
+    # Prefer the pinned source's prebuilt configuration on every platform.
+    # This also avoids preprocessing target headers with a host-side generator.
+    set(AWK FALSE)
     set(SKIP_INSTALL_ALL ON)
     FetchContent_Declare(ipc_png
         URL https://codeload.github.com/pnggroup/libpng/tar.gz/cd952f49f95bb27154ae77dbb103032d95f6e580
@@ -55,7 +58,8 @@ function(ipc_add_reference_webp)
     endforeach()
     FetchContent_Declare(ipc_webp
         URL https://codeload.github.com/webmproject/libwebp/tar.gz/b7e29b9d75bd31422b00c2a446d49d7af06c328d
-        URL_HASH SHA256=76fb89b4454ff2161bb0cca2cf832e19b8b4001b0ef42fbcc2b4a437c945b2b6)
+        URL_HASH SHA256=76fb89b4454ff2161bb0cca2cf832e19b8b4001b0ef42fbcc2b4a437c945b2b6
+        PATCH_COMMAND "${CMAKE_COMMAND}" "-DWEBP_SOURCE=<SOURCE_DIR>" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/WebpScalar.cmake")
     FetchContent_MakeAvailable(ipc_webp)
 endfunction()
 

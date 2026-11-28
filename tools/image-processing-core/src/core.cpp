@@ -104,6 +104,10 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
         const auto rounds = unsigned_value(preset, "jpegRounds", 1, 1, 8);
         if (rounds > 1 && format != "jpeg") throw std::invalid_argument("jpegRounds requires JPEG output");
         const auto jpeg = jpeg_options(preset.value("jpeg", Json::object()));
+        const bool rebuild_thumbnail = preset.value("regenerateThumbnail", false);
+        if (rebuild_thumbnail && (format != "jpeg" || policy == "strip")) {
+            throw std::invalid_argument("thumbnail regeneration requires JPEG with preserved metadata");
+        }
         const auto limits = requested ? *requested : ipc_limits{8'000'000, 30'000, nullptr, nullptr};
         if (!limits.max_pixels || limits.max_pixels > 100'000'000 || !limits.timeout_ms) {
             throw std::invalid_argument("invalid processing limits");
@@ -129,7 +133,26 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
             if (round + 1 < rounds) image = decode(encoded, limits.max_pixels, checkpoint);
         }
         deadline.check();
-        encoded = write_metadata(encoded, metadata, policy == "strip" ? MetadataPolicy::strip : MetadataPolicy::preserve);
+        std::vector<std::uint8_t> thumbnail;
+        if (rebuild_thumbnail) {
+            const auto longest = std::max(image.width, image.height);
+            const auto width = static_cast<unsigned>(std::max<std::uint64_t>(
+                1, std::uint64_t(image.width) * std::min(longest, 160u) / longest));
+            const auto height = static_cast<unsigned>(std::max<std::uint64_t>(
+                1, std::uint64_t(image.height) * std::min(longest, 160u) / longest));
+            Image preview{width, height, std::vector<std::uint8_t>(std::size_t(width) * height * 4)};
+            for (std::uint32_t y = 0; y < height; ++y) {
+                deadline.check();
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    const auto src = (static_cast<std::uint64_t>(y) * image.height / height * image.width
+                        + static_cast<std::uint64_t>(x) * image.width / width) * 4;
+                    std::copy_n(image.rgba.data() + src, 4, preview.rgba.data() + (std::size_t(y) * width + x) * 4);
+                }
+            }
+            thumbnail = encode(preview, format, 80, JpegOptions{}, checkpoint);
+        }
+        encoded = write_metadata(encoded, metadata, policy == "strip" ? MetadataPolicy::strip : MetadataPolicy::preserve,
+                                 thumbnail);
         deadline.check();
         const auto recipe = preset.dump();
         const Json manifest = {

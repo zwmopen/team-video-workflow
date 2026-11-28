@@ -1,0 +1,81 @@
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+
+def checksum(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    executable = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        source = root / "测试.png"
+        fixture = Image.new("RGBA", (32, 24))
+        fixture.putdata([(x * 7, y * 9, (x + y) * 3, (y * 17 + x) % 256 or 1)
+                         for y in range(24) for x in range(32)])
+        exif = Image.Exif()
+        exif[274] = 6
+        fixture.save(source, exif=exif)
+        original = checksum(source)
+        recipe = root / "preset.json"
+
+        def run(name, format_name, options, expected=0):
+            recipe.write_text(json.dumps({
+                "pipelineVersion": "1.0.0", "presetSchemaVersion": 1, "seed": 188,
+                "format": format_name, "metadata": "strip", "operators": [],
+                **options,
+            }), encoding="utf-8")
+            output = root / name
+            result = subprocess.run([str(executable), "--preset", str(recipe), "--output", str(output), str(source)],
+                                    capture_output=True)
+            assert result.returncode == expected, result.stderr.decode(errors="replace")
+            record = json.loads((output / "image-processing-manifest.json").read_text(encoding="utf-8"))["files"][0]
+            assert checksum(source) == original
+            if expected:
+                assert record["status"] == "failed"
+                assert len(list(output.iterdir())) == 1
+                return None
+            image = output / record["output"]
+            assert record["sourceSha256"] == original and record["outputSha256"] == checksum(image)
+            return image
+
+        png = run("png", "png", {})
+        with Image.open(png) as output, Image.open(source) as reference:
+            assert output.size == (24, 32)
+            assert list(output.getchannel("A").getdata()) == list(ImageOps.exif_transpose(reference).getchannel("A").getdata())
+            assert output.getexif().get(274) in (None, 1)
+        webp = run("webp", "webp", {"quality": 100})
+        with Image.open(webp) as output, Image.open(png) as reference:
+            assert output.getchannel("A").tobytes() == reference.getchannel("A").tobytes()
+        run("reject-alpha", "jpeg", {}, expected=1)
+
+        rgb = fixture.convert("RGB")
+        source = root / "camera.png"
+        rgb.save(source)
+        original = checksum(source)
+        settings = {"metadata": "preserve", "regenerateThumbnail": True, "jpegRounds": 2,
+                    "jpeg": {"sampling": "444", "lumaQuantization": [23] * 64},
+                    "operators": [{"id": "sensor", "amount": 10}, {"id": "luma_frequency", "gain": 12}]}
+        jpeg = run("jpeg", "jpeg", settings)
+        repeated = run("repeated", "jpeg", settings)
+        assert checksum(jpeg) == checksum(repeated)
+        with Image.open(jpeg) as output:
+            assert output.quantization[0] == [23] * 64
+            assert output.layer[0][1:3] == (1, 1)
+            assert output.size == rgb.size
+
+        collision = subprocess.run([str(executable), "--preset", str(recipe), "--output", str(root / "jpeg"), str(source)],
+                                   capture_output=True)
+        assert collision.returncode == 2 and checksum(jpeg) == checksum(repeated)
+    print("PASS: three formats, alpha and orientation, JPEG quantization, determinism, SHA-256 and no replacement")
+
+
+if __name__ == "__main__":
+    main()
