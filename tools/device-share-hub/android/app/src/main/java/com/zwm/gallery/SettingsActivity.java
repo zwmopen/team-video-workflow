@@ -133,7 +133,7 @@ public final class SettingsActivity extends Activity {
         autoLiveSwitch.setOnRowBodyClickListener(v -> showAutoLiveModeDialog(autoLiveSwitch));
         root.addView(autoLiveSwitch, settingMargins(dp(10)));
         LinearLayout imageProcessing = choiceRow("图片加工", "设置分享加工、强度和效果预览");
-        imageProcessing.setOnClickListener(v -> startActivity(new Intent(this, ProcessingSettingsActivity.class)));
+        imageProcessing.setOnClickListener(v -> new ProcessingSettingsDialog(this).show());
         root.addView(imageProcessing, settingMargins(dp(10)));
         LinearLayout engineRow = choiceRow("实况生成方式", formatEngineSummaryText());
         engineValueText = (TextView) engineRow.getChildAt(1);
@@ -151,7 +151,7 @@ public final class SettingsActivity extends Activity {
                 "传输用量",
                 "查看本机记录、团队云端和当前连接");
         statsValueText = (TextView) statsRow.getChildAt(1);
-        statsRow.setOnClickListener(v -> startActivity(new Intent(this, TransferUsageActivity.class)));
+        statsRow.setOnClickListener(v -> new TransferUsageDialog(this).show());
         root.addView(statsRow, settingMargins(dp(20)));
 
         root.addView(label("自动整理"));
