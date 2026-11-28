@@ -205,13 +205,13 @@ final class SettingsViewController: UITableViewController {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
             showTransportStrategyChoices(anchor: anchor)
         } else if indexPath.section == 0 && indexPath.row == 6 {
-            present(UINavigationController(rootViewController: TransferUsageView()), animated: true)
+            presentSettingsPanel(TransferUsageView())
         } else if indexPath.section == 0 && indexPath.row == 7 {
             if let cell = tableView.cellForRow(at: indexPath) {
                 showLiveEngineChoices(anchor: cell)
             }
         } else if indexPath.section == 0 && indexPath.row == 8 {
-            present(UINavigationController(rootViewController: ProcessingSettingsView()), animated: true)
+            presentSettingsPanel(ProcessingSettingsView())
         } else if indexPath.section == 1 && indexPath.row == 1 {
             if library.supportsExternalFolderSelection {
                 guard #available(iOS 13.0, *) else { return }
@@ -314,6 +314,15 @@ final class SettingsViewController: UITableViewController {
             }
         })
         present(alert, animated: true)
+    }
+
+    private func presentSettingsPanel(_ screen: UIViewController) {
+        let panel = UINavigationController(rootViewController: screen)
+        panel.modalPresentationStyle = .formSheet
+        if #available(iOS 15.0, *) {
+            panel.sheetPresentationController?.prefersGrabberVisible = true
+        }
+        present(panel, animated: true)
     }
 
     private func showThemeStyleChoices(anchor: UIView) {

@@ -45,7 +45,7 @@ final class ImageProcessing {
                 prefs(context).getInt("strength", 45) > 0;
     }
 
-    private static String preset(int select, int strength, boolean strip, int noise, int gain) throws Exception {
+    private static String preset(int select, int strength, boolean keepLocation, int noise, int gain) throws Exception {
         JSONArray operators = new JSONArray();
         for (int i = 0; i < OPERATORS.length; i++) {
             if ((select & (1 << i)) == 0) continue;
@@ -58,14 +58,14 @@ final class ImageProcessing {
         }
         return new JSONObject().put("pipelineVersion", "1.0.0").put("presetSchemaVersion", 1)
                 .put("seed", 18031).put("format", "png").put("strength", strength)
-                .put("metadata", strip ? "strip" : "preserve")
+                .put("metadata", "preserve").put("preserveSourceLocation", keepLocation)
                 .put("operators", operators).toString();
     }
 
-    static synchronized byte[] preview(byte[] source, int mask, int strength, boolean strip, int noise, int gain)
+    static synchronized byte[] preview(byte[] source, int mask, int strength, boolean keepLocation, int noise, int gain)
             throws Exception {
         if (!NATIVE_AVAILABLE) throw new IOException("图片加工暂不可用");
-        return processNative(source, preset(mask, strength, strip, noise, gain));
+        return processNative(source, preset(mask, strength, keepLocation, noise, gain));
     }
 
     static synchronized File prepare(Context context, File source) throws Exception {
@@ -73,7 +73,7 @@ final class ImageProcessing {
         if (source.length() <= 0 || source.length() > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
         SharedPreferences options = prefs(context);
         String preset = preset(options.getInt("operators", DEFAULT_OPERATORS), options.getInt("strength", 45),
-                options.getBoolean("strip", false), options.getInt("readNoise", 8),
+                options.getBoolean("keepLocation", true), options.getInt("readNoise", 8),
                 options.getInt("frequencyGain", 8));
         byte[] input = Files.readAllBytes(source.toPath());
         if (input.length > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");

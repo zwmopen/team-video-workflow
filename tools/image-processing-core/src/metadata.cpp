@@ -324,7 +324,7 @@ Directory keep_tags(const Directory& entries, const std::array<uint16_t, N>& all
     return safe;
 }
 
-Bytes rebuilt_exif(const Metadata& source, const Bytes& thumbnail) {
+Bytes rebuilt_exif(const Metadata& source, const Bytes& thumbnail, bool preserve_source_location) {
     if (source.exif.empty() && thumbnail.empty()) return {};
     if (thumbnail.size() > 60 * 1024) throw std::runtime_error("EXIF thumbnail is too large");
     constexpr std::array<uint16_t, 16> primary_tags{{0x010e, 0x010f, 0x0110, 0x011a, 0x011b, 0x0128,
@@ -334,15 +334,34 @@ Bytes rebuilt_exif(const Metadata& source, const Bytes& thumbnail) {
         0x9101, 0x9201, 0x9202, 0x9203, 0x9204, 0x9205, 0x9206, 0x9207, 0x9208, 0x9209,
         0x920a, 0x9290, 0x9291, 0x9292, 0xa000, 0xa001, 0xa402, 0xa403, 0xa405, 0xa433, 0xa434}};
     bool little = true;
-    Directory primary, exif;
+    Directory primary, exif, gps;
     if (!source.exif.empty()) {
         const Tiff tiff(view(source.exif));
         little = tiff.little();
         const auto ifd = tiff.read(tiff.first_ifd());
         primary = keep_tags(ifd, primary_tags);
         exif = keep_tags(tiff.read(tiff.scalar(ifd, 0x8769)), exif_tags);
+        if (preserve_source_location) {
+            constexpr std::array<uint16_t, 8> location_tags{{0, 1, 2, 3, 4, 5, 6, 18}};
+            gps = keep_tags(tiff.read(tiff.scalar(ifd, 0x8825)), location_tags);
+            const auto valid_field = [&](uint16_t tag, uint16_t type, uint32_t count) {
+                return std::any_of(gps.begin(), gps.end(), [&](const auto& field) {
+                    return field.tag == tag && field.type == type && field.count == count;
+                });
+            };
+            if (!valid_field(1, 2, 2) || !valid_field(2, 5, 3) ||
+                !valid_field(3, 2, 2) || !valid_field(4, 5, 3)) gps.clear();
+            for (const auto& field : gps) {
+                if (field.tag != 2 && field.tag != 4) continue;
+                const auto values = view(field.value);
+                if (!u32(values, 4, little) || !u32(values, 12, little) || !u32(values, 20, little)) {
+                    gps.clear();
+                    break;
+                }
+            }
+        }
     }
-    // Raw IFDs may contain MakerNote offsets, source dimensions, thumbnails and GPS.
+    // Rebuild source metadata with fresh offsets for the derived container.
     // Emit only fields that remain meaningful for the normalized derivative.
     primary.push_back(scalar_tag(0x0112, 1, little, true));
     Bytes output;
@@ -350,16 +369,20 @@ Bytes rebuilt_exif(const Metadata& source, const Bytes& thumbnail) {
     put16(output, 42, little);
     put32(output, 8, little);
     if (!exif.empty()) primary.push_back(scalar_tag(0x8769, 0, little));
+    if (!gps.empty()) primary.push_back(scalar_tag(0x8825, 0, little));
     const size_t primary_count = primary.size();
     add_ifd(output, primary, little);
-    if (!exif.empty()) {
-        const uint32_t at = static_cast<uint32_t>(add_ifd(output, exif, little));
+    const auto append_subdir = [&](const Directory& directory, uint16_t tag) {
+        if (directory.empty()) return;
+        const uint32_t at = static_cast<uint32_t>(add_ifd(output, directory, little));
         const auto bytes = view(output);
         for (size_t i = 0; i < primary_count; ++i) {
             const size_t entry = 10 + 12 * i;
-            if (u16(bytes, entry, little) == 0x8769) set32(output, entry + 8, at, little);
+            if (u16(bytes, entry, little) == tag) set32(output, entry + 8, at, little);
         }
-    }
+    };
+    append_subdir(exif, 0x8769);
+    append_subdir(gps, 0x8825);
     if (!thumbnail.empty()) {
         const size_t first = output.size();
         constexpr uint32_t thumb_directory_size = 2 + 3 * 12 + 4;
@@ -726,7 +749,7 @@ Metadata read_metadata(const Bytes& bytes) {
 }
 
 Bytes write_metadata(const Bytes& encoded, const Metadata& source, MetadataPolicy policy,
-    const Bytes& new_thumbnail) {
+                     const Bytes& new_thumbnail, bool preserve_source_location) {
     const bool preserve = policy == MetadataPolicy::preserve;
     const auto data = view(encoded);
     const auto format = detect(data);
@@ -738,7 +761,7 @@ Bytes write_metadata(const Bytes& encoded, const Metadata& source, MetadataPolic
         if (detect(thumb) != Format::jpeg) throw std::runtime_error("EXIF thumbnail must be JPEG");
         clean_thumbnail = write_jpeg(thumb, stripped, {}, false);
     }
-    const auto exif = preserve ? rebuilt_exif(metadata, clean_thumbnail) : Bytes{};
+    const auto exif = preserve ? rebuilt_exif(metadata, clean_thumbnail, preserve_source_location) : Bytes{};
     const bool xmp = preserve && !metadata.has_extended_xmp && safe_xmp(metadata.xmp);
     switch (format) {
     case Format::jpeg: return write_jpeg(data, metadata, exif, xmp);

@@ -100,6 +100,7 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
             throw std::invalid_argument("output format provider is unavailable");
         }
         const auto policy = preset.value("metadata", std::string("preserve"));
+        const auto preserve_source_location = preset.value("preserveSourceLocation", false);
         if (policy != "strip" && policy != "preserve") throw std::invalid_argument("unsupported metadata policy");
         const auto quality = static_cast<int>(unsigned_value(preset, "quality", 95, 1, 100));
         const auto rounds = unsigned_value(preset, "jpegRounds", 1, 1, 8);
@@ -153,7 +154,7 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
             thumbnail = encode(preview, format, 80, JpegOptions{}, checkpoint);
         }
         encoded = write_metadata(encoded, metadata, policy == "strip" ? MetadataPolicy::strip : MetadataPolicy::preserve,
-                                 thumbnail);
+                                 thumbnail, preserve_source_location);
         deadline.check();
         const auto recipe = preset.dump();
         const Json manifest = {
