@@ -4934,7 +4934,7 @@ final class OnlineFilterSheetViewController: UIViewController {
         view.addSubview(backdrop)
 
         cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = AppColors.background
+        cardView.backgroundColor = AppColors.secondaryBackground
         cardView.layer.cornerRadius = 18
         if #available(iOS 11.0, *) {
             cardView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
@@ -4952,7 +4952,8 @@ final class OnlineFilterSheetViewController: UIViewController {
         let titleLabel = UILabel()
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = "筛选作品"
-        titleLabel.font = UIFont.boldSystemFont(ofSize: 16)
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textAlignment = .center
 
         let closeBtn = UIButton(type: .system)
@@ -4968,12 +4969,17 @@ final class OnlineFilterSheetViewController: UIViewController {
         headerRow.alignment = .center
         headerRow.distribution = .equalCentering
         cardView.addSubview(headerRow)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(scroll)
 
         // 季节分栏标题
         let seasonTitle = UILabel()
         seasonTitle.translatesAutoresizingMaskIntoConstraints = false
         seasonTitle.text = "季节 · 可多选"
-        seasonTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        seasonTitle.font = .preferredFont(forTextStyle: .subheadline)
+        seasonTitle.adjustsFontForContentSizeCategory = true
+        seasonTitle.numberOfLines = 0
         seasonTitle.textColor = AppColors.secondaryText
 
         // 季节按钮两行网格
@@ -5002,7 +5008,9 @@ final class OnlineFilterSheetViewController: UIViewController {
         let flowTitle = UILabel()
         flowTitle.translatesAutoresizingMaskIntoConstraints = false
         flowTitle.text = "流量类型 · 可多选"
-        flowTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        flowTitle.font = .preferredFont(forTextStyle: .subheadline)
+        flowTitle.adjustsFontForContentSizeCategory = true
+        flowTitle.numberOfLines = 0
         flowTitle.textColor = AppColors.secondaryText
 
         let flowRow = UIStackView()
@@ -5028,15 +5036,18 @@ final class OnlineFilterSheetViewController: UIViewController {
             seasonRow1,
             seasonRow2,
             flowTitle,
-            flowRow,
-            confirmButton
+            flowRow
         ])
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
         bodyStack.axis = .vertical
         bodyStack.spacing = 12
-        cardView.addSubview(bodyStack)
-
+        scroll.addSubview(bodyStack)
+        cardView.addSubview(confirmButton)
+        let contentFits = scroll.heightAnchor.constraint(equalTo: bodyStack.heightAnchor)
+        contentFits.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            contentFits,
+            cardView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             backdrop.topAnchor.constraint(equalTo: view.topAnchor),
@@ -5049,17 +5060,25 @@ final class OnlineFilterSheetViewController: UIViewController {
             headerRow.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
             headerRow.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
             headerRow.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 14),
-            headerRow.heightAnchor.constraint(equalToConstant: 32),
+            headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
-            bodyStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
-            bodyStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
-            bodyStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 12),
-            bodyStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            scroll.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
+            scroll.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
+            scroll.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
+            scroll.bottomAnchor.constraint(equalTo: confirmButton.topAnchor, constant: -12),
+            bodyStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            bodyStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            bodyStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            bodyStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            bodyStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
 
-            seasonRow1.heightAnchor.constraint(equalToConstant: 38),
-            seasonRow2.heightAnchor.constraint(equalToConstant: 38),
-            flowRow.heightAnchor.constraint(equalToConstant: 40),
-            confirmButton.heightAnchor.constraint(equalToConstant: 46)
+            seasonRow1.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            seasonRow2.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            flowRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            confirmButton.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            confirmButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            confirmButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            confirmButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
 
         refreshAllPillStyles()
@@ -5071,7 +5090,8 @@ final class OnlineFilterSheetViewController: UIViewController {
         btn.accessibilityIdentifier = key
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.numberOfLines = 2
+        btn.titleLabel?.textAlignment = .center
         btn.layer.cornerRadius = 10
         btn.layer.borderWidth = 1
         btn.addTarget(self, action: action, for: .touchUpInside)
@@ -5928,6 +5948,7 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
     private var original: URL?
     private var originalPreview: UIImage?
     private var processed: URL?
+    private var processedPreview: UIImage?
     private var options = ImageProcessing.Settings(enabled: true)
     private var busy = false
     private let canvas = UIScrollView()
@@ -5941,6 +5962,7 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
         self.path = path
         self.imageTitle = label
         self.originalPreview = preview
+        self.options.keepLocation = ImageProcessing.settings.keepLocation
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -6081,28 +6103,24 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
 
     @objc private func edit() {
         guard requireOriginal() != nil, !busy else { return }
-        let form = UIAlertController(title: "调整当前图片", message: "输入 0–100 的强度，生成独立的全分辨率 PNG。",
-                                     preferredStyle: .alert)
-        form.addTextField {
-            $0.keyboardType = .numberPad
-            $0.text = String(self.options.strength)
-            $0.accessibilityLabel = "加工强度"
-        }
-        form.addAction(UIAlertAction(title: "取消", style: .cancel))
-        form.addAction(UIAlertAction(title: "恢复原图", style: .default) { [weak self] _ in self?.restoreOriginal() })
-        form.addAction(UIAlertAction(title: "生成副本", style: .default) { [weak self, weak form] _ in
+        let panel = StudioAdjustmentController(draft: options)
+        panel.onApply = { [weak self] draft in
             guard let self = self else { return }
-            guard let raw = form?.textFields?.first?.text, let value = Int(raw), (0...100).contains(value) else {
-                self.status.text = "请输入 0–100 的整数"
-                return
-            }
-            self.render(strength: value)
-        })
-        present(form, animated: true)
+            self.options = draft
+            self.render(strength: draft.strength)
+        }
+        panel.onReset = { [weak self] in self?.restoreOriginal() }
+        panel.modalPresentationStyle = .formSheet
+        if #available(iOS 15.0, *) {
+            panel.sheetPresentationController?.detents = [.medium(), .large()]
+            panel.sheetPresentationController?.prefersGrabberVisible = true
+        }
+        present(panel, animated: true)
     }
 
     private func restoreOriginal() {
         processed = nil
+        processedPreview = nil
         imageView.image = originalPreview
         if let original = original { status.text = "原图 · \(Self.dimensions(original))" }
     }
@@ -6110,14 +6128,16 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
     private func render(strength: Int) {
         guard let original = original, !busy else { return }
         options.strength = strength
-        if strength == 0 { restoreOriginal(); return }
+        if strength == 0 || options.selected.isEmpty { restoreOriginal(); return }
         let snapshot = options
         busy = true
         status.text = "正在生成加工副本…"
         queue.async { [weak self] in
             let result = Result { () throws -> (URL, UIImage) in
                 let output = try ImageProcessing.prepare(original, using: snapshot)
-                guard Self.dimensions(output) == Self.dimensions(original), let preview = Self.preview(output) else {
+                let sourceSize = Self.dimensions(original)
+                guard sourceSize != "尺寸未知", Self.dimensions(output) == sourceSize,
+                      let preview = Self.preview(output) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 return (output, preview)
@@ -6128,6 +6148,7 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
                 switch result {
                 case .success(let (url, preview)):
                     self.processed = url
+                    self.processedPreview = preview
                     self.imageView.image = preview
                     self.status.text = "加工副本 · \(Self.dimensions(url))"
                 case .failure:
@@ -6139,12 +6160,12 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
     }
 
     @objc private func compare() {
-        guard let output = processed, !busy else { status.text = "先生成加工副本"; return }
+        guard let after = processedPreview, !busy else { status.text = "先生成加工副本"; return }
         if imageView.image !== originalPreview {
             imageView.image = originalPreview
             status.text = "加工前"
         } else {
-            imageView.image = Self.preview(output)
+            imageView.image = after
             status.text = "加工后"
         }
     }
@@ -6154,8 +6175,21 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
         let bytes = (try? original.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let source = CGImageSourceCreateWithURL(original as CFURL, nil)
         let type = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String } ?? "未记录"
-        let message = "\(path.replacingOccurrences(of: "__src__:", with: ""))\n\(Self.dimensions(original)) · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))\n\(type)"
-        let alert = UIAlertController(title: "图片详情", message: message, preferredStyle: .alert)
+        let props = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
+        let tiff = props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        var message = [
+            path.replacingOccurrences(of: "__src__:", with: ""),
+            Self.dimensions(original) + " · " + ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file),
+            type,
+            "拍摄设备 · " + (tiff?[kCGImagePropertyTIFFModel] as? String ?? "未记录"),
+            "拍摄时间 · " + (exif?[kCGImagePropertyExifDateTimeOriginal] as? String ?? "未记录")
+        ]
+        if let processed = processed {
+            let outputSize = (try? processed.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            message.append("加工副本 · PNG · " + ByteCountFormatter.string(fromByteCount: Int64(outputSize), countStyle: .file))
+        }
+        let alert = UIAlertController(title: "图片详情", message: message.joined(separator: "\n"), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "完成", style: .cancel))
         present(alert, animated: true)
     }
@@ -6174,9 +6208,143 @@ final class OnlineSingleImageStudio: UIViewController, UIScrollViewDelegate {
         }
         add("分享原始文件", url: original)
         if let processed = processed { add("分享加工副本", url: processed) }
+        let liveInput = processed ?? original
+        menu.addAction(UIAlertAction(title: "存为实况照片", style: .default) { [weak self] _ in
+            self?.saveLive(liveInput)
+        })
         menu.addAction(UIAlertAction(title: "取消", style: .cancel))
         menu.popoverPresentationController?.sourceView = sender
         menu.popoverPresentationController?.sourceRect = sender.bounds
         present(menu, animated: true)
+    }
+    private func saveLive(_ input: URL) {
+        guard !busy else { return }
+        busy = true
+        status.text = "正在制作实况照片…"
+        queue.async { [weak self] in
+            let success = Result {
+                let engine = OnDeviceLivePhotoEngine.shared
+                let pair = try engine.convertFileToLivePair(imageURL: input)
+                try engine.savePairsToPhotos([pair])
+            }
+            DispatchQueue.main.async {
+                self?.busy = false
+                switch success {
+                case .success: self?.status.text = "已存入系统相册"
+                case .failure: self?.status.text = "制作或保存失败，原图可继续分享"
+                }
+            }
+        }
+    }
+}
+
+private final class StudioAdjustmentController: UIViewController {
+    var onApply: ((ImageProcessing.Settings) -> Void)?
+    var onReset: (() -> Void)?
+    private var draft: ImageProcessing.Settings
+    private let level = UILabel()
+    private let adjustable = ImageProcessing.operators.prefix(7).filter { $0.0 != "edges" }
+
+    init(draft: ImageProcessing.Settings) {
+        self.draft = draft
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = AppColors.secondaryBackground
+        let heading = UILabel()
+        heading.text = "图片加工"
+        heading.font = .preferredFont(forTextStyle: .headline)
+        heading.textColor = AppColors.text
+        heading.textAlignment = .center
+
+        let scroll = UIScrollView()
+        let controls = UIStackView()
+        controls.axis = .vertical
+        controls.spacing = 8
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(controls)
+        level.font = .preferredFont(forTextStyle: .body)
+        level.textColor = AppColors.text
+        level.text = "加工强度 \(draft.strength)%"
+        controls.addArrangedSubview(level)
+        let amount = UISlider()
+        amount.maximumValue = 100
+        amount.value = Float(draft.strength)
+        amount.accessibilityLabel = "加工强度"
+        amount.addTarget(self, action: #selector(changeStrength(_:)), for: .valueChanged)
+        controls.addArrangedSubview(amount)
+        for (index, item) in adjustable.enumerated() {
+            let label = UILabel()
+            label.text = item.1
+            label.textColor = AppColors.text
+            label.font = .preferredFont(forTextStyle: .body)
+            label.adjustsFontForContentSizeCategory = true
+            let control = UISwitch()
+            control.tag = index
+            control.accessibilityLabel = item.1
+            control.onTintColor = AppColors.primary
+            control.isOn = draft.selected.contains(item.0)
+            control.addTarget(self, action: #selector(changeOperator(_:)), for: .valueChanged)
+            let row = UIStackView(arrangedSubviews: [label, control])
+            row.alignment = .center
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            controls.addArrangedSubview(row)
+        }
+
+        func button(_ title: String, _ selector: Selector, primary: Bool = false) -> UIButton {
+            let button = UIButton(type: .system)
+            button.setTitle(title, for: .normal)
+            button.setTitleColor(primary ? AppColors.onPrimary : AppColors.text, for: .normal)
+            button.backgroundColor = primary ? AppColors.primary : AppColors.sharedBackground
+            button.layer.cornerRadius = 17
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.addTarget(self, action: selector, for: .touchUpInside)
+            return button
+        }
+        let footer = UIStackView(arrangedSubviews: [
+            button("取消", #selector(cancel)), button("恢复原图", #selector(reset)),
+            button("生成副本", #selector(apply), primary: true)
+        ])
+        footer.distribution = .fillEqually
+        footer.spacing = 6
+        let content = UIStackView(arrangedSubviews: [heading, scroll, footer])
+        content.axis = .vertical
+        content.spacing = 12
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: safe.topAnchor, constant: 14),
+            content.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
+            controls.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            controls.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            controls.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            controls.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            controls.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+        ])
+    }
+
+    @objc private func changeStrength(_ sender: UISlider) {
+        draft.strength = Int(sender.value.rounded())
+        level.text = "加工强度 \(draft.strength)%"
+    }
+    @objc private func changeOperator(_ sender: UISwitch) {
+        let id = adjustable[sender.tag].0
+        draft.selected.removeAll { $0 == id }
+        if sender.isOn { draft.selected.append(id) }
+    }
+    @objc private func cancel() { dismiss(animated: true) }
+    @objc private func reset() {
+        let action = onReset
+        dismiss(animated: true) { action?() }
+    }
+    @objc private func apply() {
+        let action = onApply, selected = draft
+        dismiss(animated: true) { action?(selected) }
     }
 }
