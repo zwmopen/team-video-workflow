@@ -1,5 +1,6 @@
 package com.zwm.gallery;
 
+import android.app.Activity;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -19,11 +20,12 @@ import android.widget.TextView;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class ProcessingSettingsActivity extends SettingsScreen {
+public final class ProcessingSettingsDialog extends SettingsScreen {
+    ProcessingSettingsDialog(Activity owner) { super(owner); }
     private final ExecutorService previewWorker = Executors.newSingleThreadExecutor();
     private final Switch[] operators = new Switch[ImageProcessing.LABELS.length];
     private Switch enabled;
-    private Switch strip;
+    private Switch keepLocation;
     private SeekBar strength;
     private SeekBar noise;
     private SeekBar frequency;
@@ -35,7 +37,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        SharedPreferences prefs = ImageProcessing.prefs(this);
+        SharedPreferences prefs = ImageProcessing.prefs(getContext());
         enabled = toggle(section("分享设置"), "分享时加工图片", prefs.getBoolean("enabled", false));
         strength = adjustment(section("整体效果"), "加工强度", prefs.getInt("strength", 45), 100, "%");
         int selected = prefs.getInt("operators", ImageProcessing.DEFAULT_OPERATORS);
@@ -44,7 +46,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         addOperators("镜头和成像效果", 7, operators.length, selected);
 
         LinearLayout advanced = section("高级设置");
-        strip = toggle(advanced, "移除图片附带信息", prefs.getBoolean("strip", false));
+        keepLocation = toggle(advanced, "保留原有拍摄地点", prefs.getBoolean("keepLocation", true));
         noise = adjustment(advanced, "传感器噪点", prefs.getInt("readNoise", 8), 100, "");
         frequency = adjustment(advanced, "亮度细节调整", prefs.getInt("frequencyGain", 8) + 40, 80, "");
 
@@ -60,14 +62,14 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         refresh.setOnClickListener(v -> preview(refresh));
         preview.addView(refresh);
 
-        actions.addView(button("保存", () -> {
+        action("取消", this::dismiss);
+        action("保存", () -> {
             prefs.edit().putBoolean("enabled", enabled.isChecked()).putInt("strength", strength.getProgress())
-                    .putInt("operators", selectedOperators()).putBoolean("strip", strip.isChecked())
+                    .putInt("operators", selectedOperators()).putBoolean("keepLocation", keepLocation.isChecked())
                     .putInt("readNoise", noise.getProgress()).putInt("frequencyGain", frequency.getProgress() - 40)
                     .apply();
-            finish();
-        }));
-        actions.addView(button("取消", this::finish));
+            dismiss();
+        });
     }
 
     private void addOperators(String heading, int first, int end, int selected) {
@@ -86,10 +88,10 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
     private SeekBar adjustment(LinearLayout panel, String title, int progress, int max, String unit) {
         TextView caption = label("", 15, false);
         panel.addView(caption);
-        SeekBar bar = new SeekBar(this);
+        SeekBar bar = new SeekBar(getContext());
         bar.setMax(max);
         bar.setProgress(progress);
-        ColorStateList tint = ColorStateList.valueOf(ThemePalette.getBrandLightText(this));
+        ColorStateList tint = ColorStateList.valueOf(ThemePalette.getBrandLightText(getContext()));
         bar.setThumbTintList(tint);
         bar.setProgressTintList(tint);
         bar.setContentDescription(title);
@@ -110,7 +112,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
     private ImageView previewImage(LinearLayout panel, String caption) {
         TextView label = label(caption, 14, false);
         panel.addView(label);
-        ImageView image = new ImageView(this);
+        ImageView image = new ImageView(getContext());
         image.setContentDescription(caption);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         panel.addView(image, new LinearLayout.LayoutParams(-1, dp(132)));
@@ -124,18 +126,18 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         int level = strength.getProgress();
         int readNoise = noise.getProgress();
         int gain = frequency.getProgress() - 40;
-        boolean stripMetadata = strip.isChecked();
+        boolean preserveLocation = keepLocation.isChecked();
         previewWorker.execute(() -> {
             Bitmap output = null;
             try {
                 java.io.ByteArrayOutputStream input = new java.io.ByteArrayOutputStream();
                 sample.compress(Bitmap.CompressFormat.PNG, 100, input);
-                byte[] bytes = ImageProcessing.preview(input.toByteArray(), mask, level, stripMetadata, readNoise, gain);
+                byte[] bytes = ImageProcessing.preview(input.toByteArray(), mask, level, preserveLocation, readNoise, gain);
                 output = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
             } catch (Exception ignored) {}
             Bitmap ready = output;
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (!isShowing()) return;
                 resultImage.setImageBitmap(ready);
                 previewStatus.setText(ready == null ? "预览失败，请重试" : "预览已更新，保存后应用于分享");
                 action.setEnabled(true);
@@ -157,8 +159,8 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         return image;
     }
 
-    @Override protected void onDestroy() {
+    @Override protected void onStop() {
         previewWorker.shutdownNow();
-        super.onDestroy();
+        super.onStop();
     }
 }

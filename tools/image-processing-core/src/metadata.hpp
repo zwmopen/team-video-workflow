@@ -30,6 +30,7 @@ std::vector<uint8_t> write_metadata(
     const std::vector<uint8_t>& encoded,
     const Metadata& source,
     MetadataPolicy policy,
-    const std::vector<uint8_t>& new_thumbnail = {});
+    const std::vector<uint8_t>& new_thumbnail = {},
+    bool preserve_source_location = false);
 
 } // namespace ipc

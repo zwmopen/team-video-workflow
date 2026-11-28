@@ -1,5 +1,6 @@
 package com.zwm.gallery;
 
+import android.app.Activity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,7 +18,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-public final class TransferUsageActivity extends SettingsScreen {
+public final class TransferUsageDialog extends SettingsScreen {
+    TransferUsageDialog(Activity owner) { super(owner); }
     private static final long TIMEOUT_MS = 9_000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
@@ -36,7 +38,7 @@ public final class TransferUsageActivity extends SettingsScreen {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        JSONObject local = TransferStatsStore.localSnapshot(this);
+        JSONObject local = TransferStatsStore.localSnapshot(getContext());
         JSONObject today = local.optJSONObject("today");
         JSONObject month = local.optJSONObject("month");
         LinearLayout history = section("本机接收记录");
@@ -60,36 +62,39 @@ public final class TransferUsageActivity extends SettingsScreen {
         estimated = metric(team, "预计费用", "未知");
         devices = section("各设备用量");
         setDeviceUsage(null);
-        refresh = button("刷新", this::refresh);
-        actions.addView(refresh);
+        refresh = action("刷新", this::refresh);
         refresh();
     }
 
     private TextView metric(LinearLayout panel, String caption, String value) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
         TextView key = label(caption, 13, false);
         secondary(key);
-        key.setPadding(0, dp(8), 0, dp(2));
-        panel.addView(key);
+        row.addView(key, new LinearLayout.LayoutParams(0, -2, 1));
         TextView display = label(value, 16, true);
-        display.setPadding(0, 0, 0, dp(7));
-        panel.addView(display);
+        display.setGravity(android.view.Gravity.END);
+        display.setPadding(dp(8), 0, 0, 0);
+        row.addView(display, new LinearLayout.LayoutParams(0, -2, 1.25f));
+        panel.addView(row);
         return display;
     }
 
     private void refresh() {
         int run = ++sequence;
         handler.removeCallbacksAndMessages(null);
-        boolean configured = RemoteRelayProfile.isEnrolled(this);
-        access.setText(configured ? "已配置，实际访问以检测结果为准" : "本机尚未配置");
+        boolean configured = RemoteRelayProfile.isEnrolled(getContext());
+        access.setText(configured ? "已配置，待验证" : "本机尚未配置");
         pcStatus.setText("正在刷新…");
         cloudStatus.setText(configured ? "正在刷新…" : "未检查");
         waitPc = true;
         waitCloud = configured;
         refresh.setEnabled(false);
         pcTask = worker.submit(() -> {
-            JSONObject result = OnlineGalleryClient.getInstance(this).fetchPcTransferStatsSync();
+            JSONObject result = OnlineGalleryClient.getInstance(getContext()).fetchPcTransferStatsSync();
             handler.post(() -> {
-                if (run != sequence || !waitPc || isDestroyed()) return;
+                if (run != sequence || !waitPc || !isShowing()) return;
                 waitPc = false;
                 pcStatus.setText(result != null ? "已取得电脑统计" : "未取得数据，请重试");
                 if (result != null && result.optJSONArray("devices") != null) {
@@ -109,14 +114,14 @@ public final class TransferUsageActivity extends SettingsScreen {
                 JSONObject response = null;
                 int failureCode = 0;
                 try {
-                    response = RemoteRelayClient.fetchStats(RemoteRelayClient.ensureSession(this));
+                    response = RemoteRelayClient.fetchStats(RemoteRelayClient.ensureSession(getContext()));
                 } catch (RemoteRelayClient.HttpStatusException error) {
                     failureCode = error.statusCode;
                 } catch (Exception ignored) {}
                 JSONObject result = response;
                 boolean denied = failureCode == 401 || failureCode == 403;
                 handler.post(() -> {
-                    if (run != sequence || !waitCloud || isDestroyed()) return;
+                    if (run != sequence || !waitCloud || !isShowing()) return;
                     waitCloud = false;
                     if (denied) access.setText("云端未接受当前授权");
                     cloudStatus.setText(denied ? "已收到云端回应，访问被拒绝"
@@ -133,7 +138,7 @@ public final class TransferUsageActivity extends SettingsScreen {
             });
         }
         handler.postDelayed(() -> {
-            if (run != sequence || isDestroyed()) return;
+            if (run != sequence || !isShowing()) return;
             if (waitPc) {
                 pcTask.cancel(true);
                 pcStatus.setText("刷新超时，请重试");
@@ -198,10 +203,10 @@ public final class TransferUsageActivity extends SettingsScreen {
         return value == null ? "未知" : TransferStatsStore.fmtBytes(value.longValue());
     }
 
-    @Override protected void onDestroy() {
+    @Override protected void onStop() {
         ++sequence;
         handler.removeCallbacksAndMessages(null);
         worker.shutdownNow();
-        super.onDestroy();
+        super.onStop();
     }
 }
