@@ -1853,8 +1853,8 @@ final class PhoneGalleryPane {
         b.setAllCaps(false);
         b.setTextSize(13);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(primary ? Color.WHITE : ThemePalette.getTextPrimary(activity));
-        int bg = primary ? ThemePalette.getBrandLightText(activity) : ThemePalette.getPillBg(activity);
+        b.setTextColor(primary ? ThemePalette.getPillSelectedText(activity) : ThemePalette.getTextPrimary(activity));
+        int bg = primary ? ThemePalette.getPillSelectedBg(activity) : ThemePalette.getPillBg(activity);
         b.setBackground(roundRect(bg, 10));
         return b;
     }
