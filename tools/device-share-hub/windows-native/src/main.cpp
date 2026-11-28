@@ -86,7 +86,7 @@ constexpr int IDC_SETTINGS_AUTO_RESTOCK = 406;
 constexpr int IDC_SETTINGS_THRESHOLD = 407;
 constexpr int IDC_SETTINGS_SAVE_THRESHOLD = 408;
 constexpr int IDC_SETTINGS_AUTOSTART = 409;
-constexpr int IDC_SETTINGS_DARK_MODE = 410;
+constexpr int IDC_SETTINGS_APPEARANCE_MODE = 410;
 constexpr int IDC_SETTINGS_DIAGNOSTICS = 411;
 constexpr int IDC_SETTINGS_CLOSE = 412;
 constexpr int IDC_SETTINGS_AUTO_MOBILE_UPDATE = 413;
@@ -107,6 +107,7 @@ constexpr int IDC_SETTINGS_SHORTCUTS = 425;
 constexpr int IDC_SETTINGS_ONLINE_LOG = 426;
 constexpr int IDC_SETTINGS_IOS_SIGNING_SKILL = 427;
 constexpr int IDC_SETTINGS_TRANSPORT_STRATEGY = 428;
+constexpr int IDC_SETTINGS_APPEARANCE_MATERIAL = 429;
 // 探测结果回传消息：探测走后台线程，探完 PostMessage 回 UI 线程
 constexpr UINT WM_ONLINE_PROBE_DONE = WM_APP + 11;
 // 在线手机面板的结果回传（扫描 / 同步都在后台线程，回来再 PostMessage）
@@ -271,7 +272,8 @@ HWND gSettingsMobileAutoUpdateCheck = nullptr;
 HWND gSettingsAutoRestockCheck = nullptr;
 HWND gSettingsThresholdEdit = nullptr;
 HWND gSettingsAutoStartCheck = nullptr;
-HWND gSettingsDarkModeCheck = nullptr;
+HWND gSettingsAppearanceMode = nullptr;
+HWND gSettingsAppearanceMaterial = nullptr;
 // 在线相册服务：状态每 5 秒在后台线程探一次，探测回来再 PostMessage 回 UI 线程
 HWND gSettingsOnlineHeadline = nullptr;
 HWND gSettingsOnlineDetail = nullptr;
@@ -345,24 +347,33 @@ struct ThemeColors {
     COLORREF statusText;
 };
 const ThemeColors gLightTheme = {
-    RGB(245, 247, 249), RGB(255, 255, 255), RGB(232, 243, 236),
-    RGB(25, 28, 32), RGB(105, 112, 120), RGB(229, 226, 220),
-    RGB(255, 255, 255), RGB(235, 232, 226), RGB(235, 233, 229), RGB(222, 218, 211),
-    RGB(38, 145, 94), RGB(31, 122, 78), RGB(52, 52, 49), RGB(255, 255, 255),
-    RGB(232, 245, 239), RGB(187, 222, 204), RGB(43, 105, 82), RGB(60, 64, 70)
+    RGB(240, 240, 242), RGB(250, 250, 250), RGB(225, 225, 228),
+    RGB(25, 25, 27), RGB(98, 98, 103), RGB(222, 222, 226),
+    RGB(248, 248, 249), RGB(225, 225, 228), RGB(232, 232, 235), RGB(223, 223, 227),
+    RGB(36, 36, 38), RGB(60, 60, 63), RGB(36, 36, 38), RGB(255, 255, 255),
+    RGB(236, 236, 238), RGB(221, 221, 225), RGB(63, 63, 67), RGB(77, 77, 82)
 };
 const ThemeColors gDarkTheme = {
-    RGB(30, 33, 40), RGB(38, 42, 51), RGB(45, 65, 55),
-    RGB(230, 233, 237), RGB(150, 158, 168), RGB(55, 60, 70),
-    RGB(45, 50, 58), RGB(55, 60, 70), RGB(50, 53, 58), RGB(60, 65, 75),
-    RGB(38, 145, 94), RGB(31, 122, 78), RGB(220, 223, 227), RGB(255, 255, 255),
-    RGB(40, 55, 48), RGB(60, 100, 80), RGB(130, 200, 160), RGB(200, 205, 212)
+    RGB(16, 16, 18), RGB(37, 37, 39), RGB(68, 68, 71),
+    RGB(245, 245, 247), RGB(180, 180, 187), RGB(61, 61, 65),
+    RGB(50, 50, 53), RGB(68, 68, 71), RGB(44, 44, 46), RGB(68, 68, 72),
+    RGB(245, 245, 247), RGB(214, 214, 219), RGB(245, 245, 247), RGB(22, 22, 24),
+    RGB(53, 53, 55), RGB(68, 68, 72), RGB(220, 220, 224), RGB(180, 180, 187)
 };
+ThemeColors gHighContrastTheme{};
+enum class AppearanceMode { System, Light, Dark };
+enum class AppearanceMaterial { Glass, Soft };
+AppearanceMode gAppearanceMode = AppearanceMode::System;
+AppearanceMaterial gAppearanceMaterial = AppearanceMaterial::Glass;
+bool gHighContrast = false;
 bool gDarkMode = false;
 HBRUSH gBgBrush = nullptr;
 HBRUSH gListBrush = nullptr;
 HBRUSH gEditBrush = nullptr;
-const ThemeColors& CurrentTheme() { return gDarkMode ? gDarkTheme : gLightTheme; }
+const ThemeColors& CurrentTheme() {
+    if (gHighContrast) return gHighContrastTheme;
+    return gDarkMode ? gDarkTheme : gLightTheme;
+}
 void UpdateBgBrush() {
     const auto& theme = CurrentTheme();
     if (gBgBrush) DeleteObject(gBgBrush);
@@ -371,6 +382,54 @@ void UpdateBgBrush() {
     gListBrush = CreateSolidBrush(theme.listBg);
     if (gEditBrush) DeleteObject(gEditBrush);
     gEditBrush = CreateSolidBrush(theme.listBg);
+}
+
+void ApplyAppearance() {
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    gHighContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
+        && (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    if (gHighContrast) {
+        const COLORREF surface = GetSysColor(COLOR_WINDOW);
+        const COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
+        const COLORREF control = GetSysColor(COLOR_BTNFACE);
+        const COLORREF controlText = GetSysColor(COLOR_BTNTEXT);
+        const COLORREF highlight = GetSysColor(COLOR_HIGHLIGHT);
+        const COLORREF highlightText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        gHighContrastTheme = {
+            surface, surface, surface, text, text, text, control, highlight,
+            control, controlText, highlight, highlight, controlText, highlightText,
+            surface, text, text, text
+        };
+    }
+    DWORD appsLight = 1;
+    DWORD size = sizeof(appsLight);
+    RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &appsLight, &size);
+    gDarkMode = gAppearanceMode == AppearanceMode::Dark ||
+        (gAppearanceMode == AppearanceMode::System && appsLight == 0);
+    UpdateBgBrush();
+    for (HWND window : {gWindow, gSettingsWindow}) {
+        if (window) RedrawWindow(window, nullptr, nullptr,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+}
+
+void LoadAppearance() {
+    if (gContentStore) {
+        const auto mode = gContentStore->GetSetting(L"appearance_mode");
+        const auto oldMode = gContentStore->GetSetting(L"dark_mode");
+        if (mode == L"dark" || (mode.empty() && oldMode == L"1")) {
+            gAppearanceMode = AppearanceMode::Dark;
+        } else if (mode == L"light" || (mode.empty() && oldMode == L"0")) {
+            gAppearanceMode = AppearanceMode::Light;
+        }
+        if (gContentStore->GetSetting(L"appearance_material") == L"soft") {
+            gAppearanceMaterial = AppearanceMaterial::Soft;
+        }
+    }
+    ApplyAppearance();
 }
 
 void MaybeAutoRestock();
@@ -3732,22 +3791,52 @@ void DrawActionButton(const DRAWITEMSTRUCT* item) {
     bool pressed = (item->itemState & ODS_SELECTED) != 0;
     bool primary = item->CtlID == IDC_LIBRARY_SEND;
     const auto& theme = CurrentTheme();
+    FillRect(item->hDC, &rect, gBgBrush ? gBgBrush : GetSysColorBrush(COLOR_WINDOW));
     COLORREF fill = primary ? theme.buttonPrimary : theme.buttonBg;
     if (pressed) fill = primary ? theme.buttonPrimaryPressed : theme.buttonPressed;
     if (!enabled) fill = theme.buttonDisabled;
+    const bool soft = gAppearanceMaterial == AppearanceMaterial::Soft;
+    const int radius = gHighContrast ? 7 : soft ? 22 : 30;
+    if (!gHighContrast && soft && enabled && !pressed && !primary) {
+        RECT shadow = rect;
+        OffsetRect(&shadow, 0, 2);
+        HRGN shape = CreateRoundRectRgn(shadow.left, shadow.top, shadow.right, shadow.bottom, radius, radius);
+        HBRUSH shadowBrush = CreateSolidBrush(theme.border);
+        if (shape && shadowBrush) FillRgn(item->hDC, shape, shadowBrush);
+        if (shadowBrush) DeleteObject(shadowBrush);
+        if (shape) DeleteObject(shape);
+        rect.bottom -= 2;
+    }
     HBRUSH brush = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, primary ? fill : theme.buttonBorder);
     HGDIOBJ oldBrush = SelectObject(item->hDC, brush);
     HGDIOBJ oldPen = SelectObject(item->hDC, pen);
-    RoundRect(item->hDC, rect.left, rect.top, rect.right, rect.bottom, 18, 18);
+    RoundRect(item->hDC, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    if (!gHighContrast && !soft && enabled && !pressed && !primary) {
+        HPEN sheen = CreatePen(PS_SOLID, 1, gDarkMode ? RGB(81, 81, 85) : RGB(255, 255, 255));
+        if (sheen) {
+            SelectObject(item->hDC, sheen);
+            const LONG inset = std::min<LONG>(radius / 2, (rect.right - rect.left) / 3);
+            MoveToEx(item->hDC, rect.left + inset, rect.top + 2, nullptr);
+            LineTo(item->hDC, rect.right - inset, rect.top + 2);
+            SelectObject(item->hDC, pen);
+            DeleteObject(sheen);
+        }
+    }
     SelectObject(item->hDC, oldPen); SelectObject(item->hDC, oldBrush);
     DeleteObject(pen); DeleteObject(brush);
     wchar_t label[96]{}; GetWindowTextW(item->hwndItem, label, 95);
     SetBkMode(item->hDC, TRANSPARENT);
-    SetTextColor(item->hDC, !enabled ? RGB(150, 150, 145)
-                                     : (primary ? theme.buttonPrimaryText : theme.buttonText));
-    SelectObject(item->hDC, gFont);
+    const COLORREF text = !enabled ? (gHighContrast ? GetSysColor(COLOR_GRAYTEXT) : theme.subText)
+        : (primary || (gHighContrast && pressed) ? theme.buttonPrimaryText : theme.buttonText);
+    SetTextColor(item->hDC, text);
+    HGDIOBJ oldFont = SelectObject(item->hDC, gFont);
+    InflateRect(&rect, -5, -3);
     DrawTextW(item->hDC, label, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if ((item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
+        DrawFocusRect(item->hDC, &rect);
+    }
+    SelectObject(item->hDC, oldFont);
 }
 
 std::vector<std::filesystem::path> PickPaths(bool folder) {
@@ -4216,6 +4305,50 @@ void ChooseArchiveRoot(HWND owner) {
 void RefreshOnlineServiceSection();
 void StartOnlineProbe();
 
+const wchar_t* AppearanceModeLabel() {
+    switch (gAppearanceMode) {
+        case AppearanceMode::Light: return L"浅色";
+        case AppearanceMode::Dark: return L"深色";
+        default: return L"跟随系统";
+    }
+}
+
+void RefreshAppearanceControls() {
+    SetWindowTextW(gSettingsAppearanceMode, (std::wstring(L"显示：") + AppearanceModeLabel()).c_str());
+    SetWindowTextW(gSettingsAppearanceMaterial, gAppearanceMaterial == AppearanceMaterial::Glass
+        ? L"主题：通透玻璃" : L"主题：柔和拟态");
+}
+
+void ChooseAppearance(HWND owner, bool material) {
+    const HWND anchor = material ? gSettingsAppearanceMaterial : gSettingsAppearanceMode;
+    RECT bounds{};
+    if (!GetWindowRect(anchor, &bounds)) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    const int selected = material ? static_cast<int>(gAppearanceMaterial) : static_cast<int>(gAppearanceMode);
+    const wchar_t* labels[] = {material ? L"通透玻璃" : L"跟随系统",
+                              material ? L"柔和拟态" : L"浅色", L"深色"};
+    const int count = material ? 2 : 3;
+    for (int index = 0; index < count; ++index) {
+        AppendMenuW(menu, MF_STRING | (index == selected ? MF_CHECKED : 0), index + 1, labels[index]);
+    }
+    const int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, bounds.left, bounds.bottom, 0, owner, nullptr);
+    DestroyMenu(menu);
+    if (choice < 1 || choice > count || choice - 1 == selected) return;
+    if (material) {
+        gAppearanceMaterial = static_cast<AppearanceMaterial>(choice - 1);
+        if (gContentStore) gContentStore->SetSetting(L"appearance_material", choice == 1 ? L"glass" : L"soft");
+    } else {
+        gAppearanceMode = static_cast<AppearanceMode>(choice - 1);
+        if (gContentStore) {
+            const wchar_t* values[] = {L"system", L"light", L"dark"};
+            gContentStore->SetSetting(L"appearance_mode", values[choice - 1]);
+        }
+    }
+    RefreshAppearanceControls();
+    ApplyAppearance();
+}
+
 void RefreshSettingsWindow() {
     if (!gSettingsWindow || !IsWindow(gSettingsWindow)) return;
     std::filesystem::path original = LibraryRoot();
@@ -4234,8 +4367,7 @@ void RefreshSettingsWindow() {
     SetWindowTextW(gSettingsThresholdEdit, std::to_wstring(AutoRestockThreshold()).c_str());
     SendMessageW(gSettingsAutoStartCheck, BM_SETCHECK,
                  IsAutoStartEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(gSettingsDarkModeCheck, BM_SETCHECK,
-                 gDarkMode ? BST_CHECKED : BST_UNCHECKED, 0);
+    RefreshAppearanceControls();
     if (gSettingsStrategyButton) {
         SetWindowTextW(gSettingsStrategyButton, (L"传输策略：" + remote_relay::TransportStrategyLabel(CurrentTransportStrategy())).c_str());
     }
@@ -4251,8 +4383,9 @@ HWND AddSettingsText(HWND parent, const wchar_t* text, int x, int y, int width, 
     return control;
 }
 
-HWND AddSettingsButton(HWND parent, const wchar_t* text, int id, int x, int y, int width, int height) {
-    HWND control = CreateWindowW(L"BUTTON", text, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+HWND AddSettingsButton(HWND parent, const wchar_t* text, int id, int x, int y, int width, int height,
+                       DWORD extraStyle = 0) {
+    HWND control = CreateWindowW(L"BUTTON", text, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | extraStyle,
                                  x, y, width, height, parent,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
     SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(gFont), TRUE);
@@ -4638,8 +4771,12 @@ LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wParam, LP
     switch (message) {
         case WM_CREATE: {
             gSettingsWindow = window;
-            HWND title = AddSettingsText(window, L"设置", 24, 18, 420, 36);
+            HWND title = AddSettingsText(window, L"设置", 24, 18, 300, 36);
             SendMessageW(title, WM_SETFONT, reinterpret_cast<WPARAM>(gTitleFont), TRUE);
+            gSettingsAppearanceMaterial = AddSettingsButton(window, L"主题：通透玻璃",
+                IDC_SETTINGS_APPEARANCE_MATERIAL, 350, 14, 172, 38, WS_TABSTOP);
+            gSettingsAppearanceMode = AddSettingsButton(window, L"显示：跟随系统",
+                IDC_SETTINGS_APPEARANCE_MODE, 532, 14, 172, 38, WS_TABSTOP);
             AddSettingsText(window, L"集中管理目录、更新、自动补货、在线相册服务和软件偏好。日常收发操作仍在主界面完成。",
                             24, 54, 690, 24);
 
@@ -4738,11 +4875,7 @@ LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wParam, LP
             gSettingsAutoStartCheck = CreateWindowW(L"BUTTON", L"开机自动启动",
                 WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 40, 936, 160, 24, window,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SETTINGS_AUTOSTART)), nullptr, nullptr);
-            gSettingsDarkModeCheck = CreateWindowW(L"BUTTON", L"暗色模式",
-                WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 214, 936, 130, 24, window,
-                reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SETTINGS_DARK_MODE)), nullptr, nullptr);
             SendMessageW(gSettingsAutoStartCheck, WM_SETFONT, reinterpret_cast<WPARAM>(gFont), TRUE);
-            SendMessageW(gSettingsDarkModeCheck, WM_SETFONT, reinterpret_cast<WPARAM>(gFont), TRUE);
             AddSettingsButton(window, L"桌面快捷方式", IDC_SETTINGS_SHORTCUTS, 350, 928, 180, 36);
             AddSettingsButton(window, L"打开诊断日志", IDC_SETTINGS_DIAGNOSTICS, 540, 930, 164, 36);
             AddSettingsButton(window, L"iPhone 签名技能说明", IDC_SETTINGS_IOS_SIGNING_SKILL,
@@ -4836,13 +4969,8 @@ LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wParam, LP
                 PostStatus(enabled ? L"已开启开机自启。" : L"已关闭开机自启。");
                 return 0;
             }
-            if (id == IDC_SETTINGS_DARK_MODE) {
-                gDarkMode = SendMessageW(gSettingsDarkModeCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                if (gContentStore) gContentStore->SetSetting(L"dark_mode", gDarkMode ? L"1" : L"0");
-                UpdateBgBrush();
-                InvalidateRect(gWindow, nullptr, TRUE);
-                InvalidateRect(window, nullptr, TRUE);
-                PostStatus(gDarkMode ? L"已切换到暗色模式。" : L"已切换到亮色模式。");
+            if (id == IDC_SETTINGS_APPEARANCE_MODE || id == IDC_SETTINGS_APPEARANCE_MATERIAL) {
+                ChooseAppearance(window, id == IDC_SETTINGS_APPEARANCE_MATERIAL);
                 return 0;
             }
             if (id == IDC_SETTINGS_DIAGNOSTICS) {
@@ -4997,7 +5125,8 @@ LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wParam, LP
             gSettingsAutoRestockCheck = nullptr;
             gSettingsThresholdEdit = nullptr;
             gSettingsAutoStartCheck = nullptr;
-            gSettingsDarkModeCheck = nullptr;
+            gSettingsAppearanceMode = nullptr;
+            gSettingsAppearanceMaterial = nullptr;
             KillTimer(window, IDC_ONLINE_PROBE_TIMER);
             gSettingsOnlineHeadline = nullptr;
             gSettingsOnlineDetail = nullptr;
@@ -5413,8 +5542,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 18, 10, 384, 34, gShellProgressPopup, nullptr, nullptr, nullptr);
             SendMessageW(gShellProgressText, WM_SETFONT, reinterpret_cast<WPARAM>(gFont), TRUE);
             ShowWindow(gShellProgressPopup, SW_HIDE);
-            if (gContentStore) gDarkMode = gContentStore->GetSetting(L"dark_mode") == L"1";
-            UpdateBgBrush();
+            LoadAppearance();
             HWND selectAllBtn = CreateWindowW(L"BUTTON", L"全选设备",
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                 0, 0, 100, 34, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SELECT_ALL)), nullptr, nullptr);
@@ -5515,6 +5643,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             if (measure->CtlID == 101) measure->itemHeight = 76;
             return TRUE;
         }
+        case WM_SETTINGCHANGE:
+        case WM_SYSCOLORCHANGE:
+            ApplyAppearance();
+            break;
         case WM_DRAWITEM: {
             auto* draw = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
             if (draw->CtlID == 101) {
@@ -5808,6 +5940,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (gSettingsWindow && message.message == WM_KEYDOWN && message.wParam == VK_TAB &&
+            IsDialogMessageW(gSettingsWindow, &message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
