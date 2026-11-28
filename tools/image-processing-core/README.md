@@ -21,3 +21,5 @@ python tools/image-processing-core/benchmarks/benchmark.py image-build/Release/i
 ```
 
 For a local iOS build, execute `adapters/ios/build.sh` for the device or simulator SDK before building the XcodeGen project. The CI workflow builds both libraries. The Android project uses NDK 27.2.12479018 and CMake 3.22.1.
+
+For mobile performance, first record an idle baseline and then a separate 100-image run with the same device, local files, preset, fixed display brightness and ambient conditions. Disable wireless radios where the measurement connection allows, and record charging state. Android can collect PSS, battery temperature, level and thermal state with `benchmarks/android_probe.py --serial DEVICE --report report.json`. On iPhone use Instruments Allocations/VM Tracker and Energy Log, capture the same processing interval and export the trace. Report the entire process peak separately from the idle baseline and identify any sample or package that cannot be measured. A temperature/power observation needs repeated loads and an idle control.
