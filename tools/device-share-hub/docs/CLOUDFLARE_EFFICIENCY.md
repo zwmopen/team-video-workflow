@@ -20,3 +20,5 @@ JVM 2 项调度测试实际执行，稳定连接一小时的受控时钟计数�
 - [Cloudflare Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) 与请求分析分别看存储事件数与真实请求。按同一时区、同一小时及在线设备数归一化，分别记录日志线、Worker 请求、DO 读写、R2 请求/存储、通知至收件延迟和失败率。
 - scripts/check_cloudflare_log_budget.py 使用只读授权环境变量查询 UTC 日用量。传入当期核实的额度及阈值，返回 2 表示越线。生产已有 75% 平台告警。本脚本随候选交付，定期执行及通知接线待配套配置。禁止将令牌写入任务定义或仓库。
 - 灰度先验证 Worker 显式日志仍可查阅，再用测试手机长时锁屏/蜂窝、主动制造通知断线和恢复，并验收 WebRTC 成功与 R2 回落。若漏收或延迟异常，分别回退 Android、电脑桥接或 Worker 提交。新版/旧版通过原有 HTTP/API 与通知协议兼容。
+
+同一探针及等量请求在两个独立本机 Worker 上复跑。在 Wrangler 本地观测数据库查询 /v1/p2p/sessions 的显式 relay_request 记录，基线 15 条，候选 1 条（创建会话保留）。候选其他路径仍实测记录了 1 条失败告警。这是相同请求量下的显式日志实录，不含云平台自动 invocation 日志和 Trace。Android 签名构建及 Worker 本地 HTTP/DO/R2 工作流已通过，[构建 46170570043](https://github.com/zwmopen/team-video-workflow/actions/runs/46170570043)。
