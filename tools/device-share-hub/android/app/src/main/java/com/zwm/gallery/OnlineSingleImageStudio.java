@@ -192,7 +192,8 @@ final class OnlineSingleImageStudio {
             try {
                 File output = ImageProcessing.prepare(owner, input, selected, amount, keepLocation, 8, 8);
                 Bitmap preview = preview(output);
-                if (preview == null || !dimensions(input).equals(dimensions(output))) {
+                String sourceSize = dimensions(input);
+                if (preview == null || "尺寸未知".equals(sourceSize) || !sourceSize.equals(dimensions(output))) {
                     throw new IOException("图片尺寸校验失败");
                 }
                 owner.runOnUiThread(() -> {
@@ -235,6 +236,15 @@ final class OnlineSingleImageStudio {
         if (!ready()) return;
         String description = path.replace("__src__:", "") + "\n" + dimensions(original) + " · "
                 + android.text.format.Formatter.formatFileSize(owner, original.length());
+        try {
+            android.media.ExifInterface exif = new android.media.ExifInterface(original.getPath());
+            String model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL);
+            String date = exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL);
+            description += "\n拍摄设备 · " + (model == null ? "未记录" : model)
+                    + "\n拍摄时间 · " + (date == null ? "未记录" : date);
+        } catch (IOException ignored) {
+            description += "\n拍摄信息 · 未记录";
+        }
         if (processed != null) {
             description += "\n加工副本 · PNG · "
                     + android.text.format.Formatter.formatFileSize(owner, processed.length());
@@ -245,20 +255,33 @@ final class OnlineSingleImageStudio {
 
     private void share() {
         if (!ready()) return;
-        String[] options = processed == null ? new String[]{"分享原始文件"}
-                : new String[]{"分享原始文件", "分享加工副本"};
+        String[] options = processed == null ? new String[]{"分享原始文件", "分享实况照片"}
+                : new String[]{"分享原始文件", "分享加工副本", "分享实况照片"};
         new AlertDialog.Builder(owner, ThemePalette.dialogThemeRes(owner))
                 .setTitle("分享当前图片").setItems(options, (d, choice) -> {
+                    if (choice == options.length - 1) {
+                        publish(processed == null ? original : processed, "实况照片.jpg", true);
+                        return;
+                    }
                     File file = choice == 0 ? original : processed;
-                    if (file != null) publish(file, choice == 0 ? path.replace("__src__:", "") : "加工副本.png");
+                    if (file != null) publish(file, choice == 0 ? path.replace("__src__:", "") : "加工副本.png", false);
                 }).setNegativeButton("取消", null).show();
     }
 
-    private void publish(File file, String shareName) {
+    private void publish(File file, String shareName, boolean live) {
         working = true;
+        if (live) status.setText("正在制作实况照片…");
         worker.execute(() -> {
+            File temporary = null;
             try {
-                Uri uri = GalleryShareBridge.publish(owner, file, new File(shareName.replace('\\', '/')).getName());
+                File item = file;
+                if (live && !LiveLocalConverter.isAlreadyMotionPhoto(file)) {
+                    temporary = File.createTempFile("studio-live-", ".jpg", owner.getCacheDir());
+                    item = LiveLocalConverter.convertFileToFile(owner, file, temporary,
+                            OnlineService.getAutoLiveMotionMode(owner), OnlineService.getAutoLiveRatio(owner),
+                            OnlineService.getAutoLiveDuration(owner), true);
+                }
+                Uri uri = GalleryShareBridge.publish(owner, item, new File(shareName.replace('\\', '/')).getName());
                 if (uri == null) throw new IOException("图片不可分享");
                 GalleryShareBridge.remember(owner, Collections.singletonList(uri), System.currentTimeMillis());
                 owner.runOnUiThread(() -> {
@@ -277,8 +300,10 @@ final class OnlineSingleImageStudio {
                 owner.runOnUiThread(() -> {
                     if (!dialog.isShowing()) return;
                     working = false;
-                    status.setText("分享准备失败");
+                    status.setText("分享准备失败，原图可继续分享");
                 });
+            } finally {
+                if (temporary != null) temporary.delete();
             }
         });
     }
