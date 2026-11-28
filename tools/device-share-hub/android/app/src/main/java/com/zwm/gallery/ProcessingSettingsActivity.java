@@ -1,0 +1,162 @@
+package com.zwm.gallery;
+
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class ProcessingSettingsActivity extends SettingsScreen {
+    private final ExecutorService previewWorker = Executors.newSingleThreadExecutor();
+    private final Switch[] operators = new Switch[ImageProcessing.LABELS.length];
+    private Switch enabled;
+    private Switch strip;
+    private SeekBar strength;
+    private SeekBar noise;
+    private SeekBar frequency;
+    private ImageView resultImage;
+    private TextView previewStatus;
+    private Bitmap sample;
+
+    @Override protected String title() { return "图片加工"; }
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        SharedPreferences prefs = ImageProcessing.prefs(this);
+        enabled = toggle(section("分享设置"), "分享时加工图片", prefs.getBoolean("enabled", false));
+        strength = adjustment(section("整体效果"), "加工强度", prefs.getInt("strength", 45), 100, "%");
+        int selected = prefs.getInt("operators", ImageProcessing.DEFAULT_OPERATORS);
+        addOperators("色彩和亮度", 0, 3, selected);
+        addOperators("画面细节", 3, 7, selected);
+        addOperators("镜头和成像效果", 7, operators.length, selected);
+
+        LinearLayout advanced = section("高级设置");
+        strip = toggle(advanced, "移除图片附带信息", prefs.getBoolean("strip", false));
+        noise = adjustment(advanced, "传感器噪点", prefs.getInt("readNoise", 8), 100, "");
+        frequency = adjustment(advanced, "亮度细节调整", prefs.getInt("frequencyGain", 8) + 40, 80, "");
+
+        LinearLayout preview = section("效果预览");
+        sample = sampleImage();
+        ImageView original = previewImage(preview, "示例原图");
+        original.setImageBitmap(sample);
+        resultImage = previewImage(preview, "加工结果");
+        previewStatus = label("点「预览当前设置」查看效果", 14, false);
+        secondary(previewStatus);
+        preview.addView(previewStatus);
+        Button refresh = button("预览当前设置", () -> {});
+        refresh.setOnClickListener(v -> preview(refresh));
+        preview.addView(refresh);
+
+        actions.addView(button("保存", () -> {
+            prefs.edit().putBoolean("enabled", enabled.isChecked()).putInt("strength", strength.getProgress())
+                    .putInt("operators", selectedOperators()).putBoolean("strip", strip.isChecked())
+                    .putInt("readNoise", noise.getProgress()).putInt("frequencyGain", frequency.getProgress() - 40)
+                    .apply();
+            finish();
+        }));
+        actions.addView(button("取消", this::finish));
+    }
+
+    private void addOperators(String heading, int first, int end, int selected) {
+        LinearLayout panel = section(heading);
+        for (int i = first; i < end; i++) {
+            operators[i] = toggle(panel, ImageProcessing.LABELS[i], (selected & (1 << i)) != 0);
+        }
+    }
+
+    private int selectedOperators() {
+        int result = 0;
+        for (int i = 0; i < operators.length; i++) if (operators[i].isChecked()) result |= 1 << i;
+        return result;
+    }
+
+    private SeekBar adjustment(LinearLayout panel, String title, int progress, int max, String unit) {
+        TextView caption = label("", 15, false);
+        panel.addView(caption);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max);
+        bar.setProgress(progress);
+        bar.setContentDescription(title);
+        bar.setMinHeight(dp(48));
+        panel.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        int offset = max == 80 ? 40 : 0;
+        caption.setText(title + "  " + (bar.getProgress() - offset) + unit);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar control, int value, boolean user) {
+                caption.setText(title + "  " + (value - offset) + unit);
+            }
+            @Override public void onStartTrackingTouch(SeekBar control) {}
+            @Override public void onStopTrackingTouch(SeekBar control) {}
+        });
+        return bar;
+    }
+
+    private ImageView previewImage(LinearLayout panel, String caption) {
+        TextView label = label(caption, 14, false);
+        panel.addView(label);
+        ImageView image = new ImageView(this);
+        image.setContentDescription(caption);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        panel.addView(image, new LinearLayout.LayoutParams(-1, dp(132)));
+        return image;
+    }
+
+    private void preview(Button action) {
+        action.setEnabled(false);
+        previewStatus.setText("正在生成预览…");
+        int mask = selectedOperators();
+        int level = strength.getProgress();
+        int readNoise = noise.getProgress();
+        int gain = frequency.getProgress() - 40;
+        boolean stripMetadata = strip.isChecked();
+        previewWorker.execute(() -> {
+            Bitmap output = null;
+            try {
+                java.io.ByteArrayOutputStream input = new java.io.ByteArrayOutputStream();
+                sample.compress(Bitmap.CompressFormat.PNG, 100, input);
+                byte[] bytes = ImageProcessing.preview(input.toByteArray(), mask, level, stripMetadata, readNoise, gain);
+                output = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            } catch (Exception ignored) {}
+            Bitmap ready = output;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                resultImage.setImageBitmap(ready);
+                previewStatus.setText(ready == null ? "预览失败，请重试" : "预览已更新，保存后应用于分享");
+                action.setEnabled(true);
+            });
+        });
+    }
+
+    private static Bitmap sampleImage() {
+        Bitmap image = Bitmap.createBitmap(480, 260, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(image);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setShader(new LinearGradient(0, 0, 480, 260, 0xff315b83, 0xff94b5a0, Shader.TileMode.CLAMP));
+        canvas.drawRect(0, 0, 480, 260, paint);
+        paint.setShader(null);
+        paint.setColor(0xffe8ba74);
+        canvas.drawCircle(252, 117, 68, paint);
+        paint.setColor(0xff26384b);
+        for (int i = 28; i < 440; i += 7) canvas.drawLine(i, 184, i + 7, 221, paint);
+        return image;
+    }
+
+    @Override protected void onDestroy() {
+        previewWorker.shutdownNow();
+        super.onDestroy();
+    }
+}

@@ -825,7 +825,7 @@ public final class MainActivity extends Activity {
         statusText.setOnClickListener(view -> {
             if (!isOnlineMode || !onlineNeedsApproval) return;
             boolean paired = RemoteRelayProfile.isEnrolled(this);
-            new AlertDialog.Builder(this)
+            new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
                     .setTitle("电脑相册未授权")
                     .setMessage(paired
                             ? "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"

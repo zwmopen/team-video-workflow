@@ -1,12 +1,8 @@
 package com.zwm.gallery;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
-import android.widget.LinearLayout;
-import android.widget.SeekBar;
-import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -22,11 +18,11 @@ import java.util.Comparator;
 final class ImageProcessing {
     private static final int INPUT_LIMIT = 12 * 1024 * 1024;
     private static final long CACHE_LIMIT = 500_000_000L;
-    private static final String[] LABELS = {"曝光", "白平衡", "色调曲线", "纹理", "边缘", "降噪", "锐化",
+    static final String[] LABELS = {"曝光", "白平衡", "色调曲线", "纹理", "边缘", "降噪", "锐化",
             "传感器拟真", "镜头暗角", "镜头畸变与色散", "亮度频域"};
     private static final String[] OPERATORS = {"exposure", "white_balance", "crf", "texture", "edges",
             "denoise", "sharpen", "sensor", "vignette", "lens", "luma_frequency"};
-    private static final int DEFAULT_OPERATORS = (1 << 0) | (1 << 2);
+    static final int DEFAULT_OPERATORS = (1 << 0) | (1 << 2);
     private static final boolean NATIVE_AVAILABLE = loadNative();
 
     private ImageProcessing() {}
@@ -49,63 +45,36 @@ final class ImageProcessing {
                 prefs(context).getInt("strength", 45) > 0;
     }
 
-    static void settings(Context context) {
-        SharedPreferences prefs = prefs(context);
-        int current = prefs.getInt("operators", DEFAULT_OPERATORS);
-        boolean[] enabled = new boolean[LABELS.length + 1];
-        for (int i = 0; i < LABELS.length; i++) enabled[i] = (current & (1 << i)) != 0;
-        enabled[LABELS.length] = prefs.getBoolean("strip", false);
-        String[] labels = Arrays.copyOf(LABELS, LABELS.length + 1);
-        labels[LABELS.length] = "剥离元数据";
+    private static String preset(int select, int strength, boolean strip, int noise, int gain) throws Exception {
+        JSONArray operators = new JSONArray();
+        for (int i = 0; i < OPERATORS.length; i++) {
+            if ((select & (1 << i)) == 0) continue;
+            JSONObject op = new JSONObject().put("id", OPERATORS[i]).put("amount", i == 0 ? 8 : 12);
+            if (i == 1) op.put("red", 104).put("blue", 96);
+            if (i == 7) op.put("readNoise", noise);
+            if (i == 9) op.put("radial", 5).put("dispersion", 3);
+            if (i == 10) op.put("gain", gain);
+            operators.put(op);
+        }
+        return new JSONObject().put("pipelineVersion", "1.0.0").put("presetSchemaVersion", 1)
+                .put("seed", 18031).put("format", "png").put("strength", strength)
+                .put("metadata", strip ? "strip" : "preserve")
+                .put("operators", operators).toString();
+    }
 
-        LinearLayout box = new LinearLayout(context);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(20 * context.getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 2, pad, 0);
-        TextView value = new TextView(context);
-        SeekBar strength = new SeekBar(context);
-        strength.setMax(100);
-        strength.setProgress(prefs.getInt("strength", 45));
-        value.setText("加工强度 " + strength.getProgress() + "%");
-        strength.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
-                value.setText("加工强度 " + progress + "%");
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        box.addView(value);
-        box.addView(strength);
-        new AlertDialog.Builder(context, ThemePalette.dialogThemeRes(context))
-                .setTitle("图片加工")
-                .setView(box)
-                .setMultiChoiceItems(labels, enabled, (dialog, which, on) -> enabled[which] = on)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("保存", (dialog, which) -> {
-                    int mask = 0;
-                    for (int i = 0; i < OPERATORS.length; i++) if (enabled[i]) mask |= 1 << i;
-                    prefs.edit().putInt("operators", mask).putInt("strength", strength.getProgress())
-                            .putBoolean("strip", enabled[LABELS.length]).apply();
-                }).show();
+    static synchronized byte[] preview(byte[] source, int mask, int strength, boolean strip, int noise, int gain)
+            throws Exception {
+        if (!NATIVE_AVAILABLE) throw new IOException("图片加工暂不可用");
+        return processNative(source, preset(mask, strength, strip, noise, gain));
     }
 
     static synchronized File prepare(Context context, File source) throws Exception {
         if (!enabled(context)) return source;
         if (source.length() <= 0 || source.length() > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
         SharedPreferences options = prefs(context);
-        JSONArray operators = new JSONArray();
-        int select = options.getInt("operators", DEFAULT_OPERATORS);
-        for (int i = 0; i < OPERATORS.length; i++) {
-            if ((select & (1 << i)) == 0) continue;
-            JSONObject op = new JSONObject().put("id", OPERATORS[i]).put("amount", i == 0 ? 8 : 12);
-            if (i == 1) op.put("red", 104).put("blue", 96);
-            if (i == 9) op.put("radial", 5).put("dispersion", 3);
-            operators.put(op);
-        }
-        String preset = new JSONObject().put("pipelineVersion", "1.0.0").put("presetSchemaVersion", 1)
-                .put("seed", 18031).put("format", "png").put("strength", options.getInt("strength", 45))
-                .put("metadata", options.getBoolean("strip", false) ? "strip" : "preserve")
-                .put("operators", operators).toString();
+        String preset = preset(options.getInt("operators", DEFAULT_OPERATORS), options.getInt("strength", 45),
+                options.getBoolean("strip", false), options.getInt("readNoise", 8),
+                options.getInt("frequencyGain", 8));
         byte[] input = Files.readAllBytes(source.toPath());
         if (input.length > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
         MessageDigest hash = MessageDigest.getInstance("SHA-256");

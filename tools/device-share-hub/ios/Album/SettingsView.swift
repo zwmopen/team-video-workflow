@@ -107,11 +107,11 @@ final class SettingsViewController: UITableViewController {
             toggle.addTarget(self, action: #selector(autoLiveSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
         case (0, 5):
-            cell.textLabel?.text = "跨网传输策略"
+            cell.textLabel?.text = "连接方式"
             cell.detailTextLabel?.text = RemoteRelayProfile.transportStrategy.title
             cell.selectionStyle = .default
         case (0, 6):
-            cell.textLabel?.text = "流量与 R2 统计"
+            cell.textLabel?.text = "传输用量"
             let alert80 = (pcTransferStats?["quotaAlert80"] as? Bool) == true
             let devCount = (pcTransferStats?["devices"] as? [[String: Any]])?.count ?? 0
             if alert80 {
@@ -120,21 +120,18 @@ final class SettingsViewController: UITableViewController {
             } else if devCount > 0 {
                 cell.detailTextLabel?.text = "已记录 \(devCount) 台设备 · 点击查看各设备与 R2 额度"
             } else {
-                cell.detailTextLabel?.text = RemoteRelayProfile.load() != nil ? "已授权云端中转 · 查看配额与各设备流量" : "查看各设备与 R2 免费额度估算"
+                cell.detailTextLabel?.text = "查看本机记录、团队云端和当前连接"
             }
             cell.selectionStyle = .default
         case (0, 7):
-            cell.textLabel?.text = "处理引擎偏好"
+            cell.textLabel?.text = "实况生成方式"
             cell.detailTextLabel?.text = formattedEngineSummary()
             cell.selectionStyle = .default
         case (0, 8):
-            cell.textLabel?.text = "分享时加工图片"
-            cell.detailTextLabel?.text = "关闭后使用原图 · 点此设置算子和强度"
+            cell.textLabel?.text = "图片加工"
+            cell.detailTextLabel?.text = "设置分享加工、强度和效果预览"
             cell.selectionStyle = .default
-            let toggle = UISwitch()
-            toggle.isOn = ImageProcessing.settings.enabled
-            toggle.addTarget(self, action: #selector(imageProcessingChanged(_:)), for: .valueChanged)
-            cell.accessoryView = toggle
+            cell.accessoryType = .disclosureIndicator
         case (1, 0):
             cell.textLabel?.text = "当前文件夹"
             cell.detailTextLabel?.text = library.rootDescription
@@ -167,12 +164,12 @@ final class SettingsViewController: UITableViewController {
             toggle.addTarget(self, action: #selector(vibrationSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
         case (4, 0):
-            cell.textLabel?.text = "主题风格"
+            cell.textLabel?.text = "界面风格"
             cell.detailTextLabel?.text = AppThemePreferences.currentStyle.title
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
         case (4, 1):
-            cell.textLabel?.text = "外观风格"
+            cell.textLabel?.text = "显示模式"
             cell.detailTextLabel?.text = AppThemePreferences.currentMode.title
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
@@ -208,13 +205,13 @@ final class SettingsViewController: UITableViewController {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
             showTransportStrategyChoices(anchor: anchor)
         } else if indexPath.section == 0 && indexPath.row == 6 {
-            showTransferStatsAlert()
+            present(UINavigationController(rootViewController: TransferUsageView()), animated: true)
         } else if indexPath.section == 0 && indexPath.row == 7 {
             if let cell = tableView.cellForRow(at: indexPath) {
                 showLiveEngineChoices(anchor: cell)
             }
         } else if indexPath.section == 0 && indexPath.row == 8 {
-            ImageProcessing.configure(from: self) { [weak self] in self?.tableView.reloadData() }
+            present(UINavigationController(rootViewController: ProcessingSettingsView()), animated: true)
         } else if indexPath.section == 1 && indexPath.row == 1 {
             if library.supportsExternalFolderSelection {
                 guard #available(iOS 13.0, *) else { return }
@@ -319,94 +316,6 @@ final class SettingsViewController: UITableViewController {
         present(alert, animated: true)
     }
 
-    private func showTransferStatsAlert() {
-        let enrolled = RemoteRelayProfile.load() != nil
-        let initialMsg = enrolled
-            ? "正在向电脑与 Cloudflare 工作区拉取各设备用量与 R2 额度估算…"
-            : "正在向电脑拉取各手机设备流量统计…\n\n提示：Cloudflare R2 超出免费上限（10GB/100万A/1000万B）不会自动停服，系统已开启 80% 预警并在接收确认后自动删 R2 临时文件。"
-        let alert = UIAlertController(title: "各设备流量与 R2 统计", message: initialMsg, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "确定", style: .default))
-        present(alert, animated: true)
-
-        DispatchQueue.global(qos: .utility).async {
-            let group = DispatchGroup()
-            var pcStats: [String: Any]?
-            var cloudStats: [String: Any]?
-            group.enter()
-            OnlineGalleryClient.shared.fetchPcTransferStats { s in
-                pcStats = s
-                group.leave()
-            }
-            if enrolled {
-                group.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    if let session = try? RemoteRelayClient.ensureSession(),
-                       let s = try? RemoteRelayClient.fetchStats(session) {
-                        cloudStats = s
-                    }
-                    group.leave()
-                }
-            }
-            _ = group.wait(timeout: .now() + 12)
-
-            let fmt: (Any?) -> String = { raw in
-                let b = (raw as? NSNumber)?.doubleValue ?? 0
-                if b < 1024 { return "\(Int(b)) B" }
-                if b < 1048576 { return String(format: "%.1f KB", b / 1024.0) }
-                if b < 1073741824 { return String(format: "%.1f MB", b / 1048576.0) }
-                return String(format: "%.2f GB", b / 1073741824.0)
-            }
-            var lines: [String] = []
-            let pcCloud = pcStats?["cloud"] as? [String: Any]
-            let activeStats = cloudStats ?? pcCloud
-            let r2 = activeStats?["r2"] as? [String: Any] ?? [:]
-            let warnings = (r2["warnings"] as? [String]) ?? (pcStats?["warnings"] as? [String]) ?? []
-            if !warnings.isEmpty {
-                lines.append("⚠️ 【R2 免费额度预警（≥ 80%）】")
-                for w in warnings { lines.append("• \(w)") }
-                lines.append("")
-            }
-            let devs = (pcStats?["devices"] as? [[String: Any]]).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (activeStats?["devices"] as? [[String: Any]]) ?? []
-            if !devs.isEmpty {
-                lines.append("【各手机设备流量统计（共 \(devs.count) 台）】")
-                for d in devs {
-                    let name = (d["deviceName"] as? String) ?? (d["deviceId"] as? String) ?? "未知设备"
-                    let tb = fmt(d["todayBytes"])
-                    let to = (d["todayObjects"] as? Int) ?? 0
-                    let mb = fmt(d["monthBytes"])
-                    let mlan = fmt(d["monthLanBytes"])
-                    let mr2 = fmt(d["monthR2Bytes"])
-                    lines.append("• \(name)：今日 \(tb)（\(to)个） | 本月 \(mb)（LAN \(mlan) / R2 \(mr2)）")
-                }
-                lines.append("")
-            }
-            if let stats = activeStats {
-                let today = stats["today"] as? [String: Any] ?? [:]
-                let month = stats["month"] as? [String: Any] ?? [:]
-                let quotas = r2["quotas"] as? [String: Any] ?? [:]
-                let sPct = ((quotas["storageUsageRatio"] as? NSNumber)?.doubleValue ?? 0) * 100.0
-                let aPct = ((quotas["classAUsageRatio"] as? NSNumber)?.doubleValue ?? 0) * 100.0
-                let bPct = ((quotas["classBUsageRatio"] as? NSNumber)?.doubleValue ?? 0) * 100.0
-                let usd = (r2["estimatedCostUsd"] as? NSNumber)?.doubleValue ?? 0
-                let note = (r2["billingNote"] as? String) ?? "预估费用仅供参考，实际账单以 Cloudflare 控制台为准"
-                lines.append(String(
-                    format: "【团队云端 R2 统计】\n今日总流量：%@（R2 %@ / LAN %@）\n本月总流量：%@\nR2 当前驻留：%@（%d 个对象）\n免费额度占用：存储 %.2f%% · A类 %.2f%% · B类 %.2f%%\n预估超额费用：$%.4f USD（R2 出站下载流量免费）\n%@",
-                    fmt(today["bytes"]), fmt(today["r2Bytes"]), fmt(today["lanBytes"]),
-                    fmt(month["bytes"]),
-                    fmt(r2["activeBytes"]), (r2["activeObjects"] as? Int) ?? 0,
-                    sPct, aPct, bPct, usd, note
-                ))
-            } else if lines.isEmpty {
-                lines.append("暂未获取到统计数据（请确认手机与电脑或云端已连通）。")
-            }
-            let summary = lines.joined(separator: "\n")
-            DispatchQueue.main.async {
-                alert.message = summary
-            }
-        }
-    }
-
     private func showThemeStyleChoices(anchor: UIView) {
         let options: [(AppThemeStyle, String)] = [
             (.classic, "经典纯色"),
@@ -490,10 +399,6 @@ final class SettingsViewController: UITableViewController {
 
     @objc private func clipboardSyncSwitchChanged(_ sender: UISwitch) {
         ClipboardSyncPreferences.isEnabled = sender.isOn
-    }
-
-    @objc private func imageProcessingChanged(_ sender: UISwitch) {
-        ImageProcessing.settings.enabled = sender.isOn
     }
 
     @objc private func autoLiveSwitchChanged(_ sender: UISwitch) {

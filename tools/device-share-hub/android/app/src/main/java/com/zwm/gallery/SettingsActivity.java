@@ -132,29 +132,26 @@ public final class SettingsActivity extends Activity {
         });
         autoLiveSwitch.setOnRowBodyClickListener(v -> showAutoLiveModeDialog(autoLiveSwitch));
         root.addView(autoLiveSwitch, settingMargins(dp(10)));
-        SettingSwitchRow imageProcessing = settingSwitch("分享时加工图片", "关闭后直接使用原图 · 点此配置算子和强度",
-                ImageProcessing.prefs(this).getBoolean("enabled", false));
-        imageProcessing.setOnCheckedChangeListener((button, enabled) ->
-                ImageProcessing.prefs(this).edit().putBoolean("enabled", enabled).apply());
-        imageProcessing.setOnRowBodyClickListener(v -> ImageProcessing.settings(this));
+        LinearLayout imageProcessing = choiceRow("图片加工", "设置分享加工、强度和效果预览");
+        imageProcessing.setOnClickListener(v -> startActivity(new Intent(this, ProcessingSettingsActivity.class)));
         root.addView(imageProcessing, settingMargins(dp(10)));
-        LinearLayout engineRow = choiceRow("处理引擎偏好", formatEngineSummaryText());
+        LinearLayout engineRow = choiceRow("实况生成方式", formatEngineSummaryText());
         engineValueText = (TextView) engineRow.getChildAt(1);
         liveQuickMenu.attachTapAndHold(engineRow, () -> showLiveEngineMenu(engineRow));
         root.addView(engineRow, settingMargins(dp(20)));
 
-        root.addView(label("跨网传输与统计"));
+        root.addView(label("传送与用量"));
         strategyRowView = choiceRow(
-                "传输策略",
+                "连接方式",
                 RemoteRelayProfile.getStrategy(this).title);
         strategyValueText = (TextView) strategyRowView.getChildAt(1);
         liveQuickMenu.attachTapAndHold(strategyRowView, this::showTransportStrategyDialog);
         root.addView(strategyRowView, settingMargins(dp(10)));
         LinearLayout statsRow = choiceRow(
-                "云端额度与流量",
-                RemoteRelayProfile.isEnrolled(this) ? "已授权 · 查看 R2 额度" : "查看本机与 R2 估算");
+                "传输用量",
+                "查看本机记录、团队云端和当前连接");
         statsValueText = (TextView) statsRow.getChildAt(1);
-        statsRow.setOnClickListener(v -> showTransferStatsDialog());
+        statsRow.setOnClickListener(v -> startActivity(new Intent(this, TransferUsageActivity.class)));
         root.addView(statsRow, settingMargins(dp(20)));
 
         root.addView(label("自动整理"));
@@ -184,14 +181,14 @@ public final class SettingsActivity extends Activity {
         // ---- 外观风格（深色模式 + 全局玻璃视觉风格） ----
         root.addView(label("外观"));
         String currentStyleText = ThemePalette.isFlClashGlassStyle(this) ? "通透玻璃（推荐）" : "经典纯色";
-        styleRowView = choiceRow("主题风格", currentStyleText);
+        styleRowView = choiceRow("界面风格", currentStyleText);
         liveQuickMenu.attachTapAndHold(styleRowView, this::showThemeStyleDialog);
         root.addView(styleRowView, settingMargins(dp(10)));
 
         int currentThemeMode = ThemePalette.getThemeMode(this);
         String currentModeText = currentThemeMode == ThemePalette.THEME_MODE_LIGHT ? "浅色模式"
                 : (currentThemeMode == ThemePalette.THEME_MODE_DARK ? "深色模式" : "跟随系统");
-        themeRowView = choiceRow("外观风格", currentModeText);
+        themeRowView = choiceRow("显示模式", currentModeText);
         liveQuickMenu.attachTapAndHold(themeRowView, this::showThemeModeDialog);
         root.addView(themeRowView, settingMargins(dp(20)));
 
@@ -205,8 +202,7 @@ public final class SettingsActivity extends Activity {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putBoolean(UpdateChecker.PREF_AUTO_UPDATE_ENABLED, enabled).apply());
         root.addView(autoUpdateSwitch, settingMargins(dp(10)));
-        String lan = UpdateChecker.getLanServerUrl(this);
-        String sourceLabel = lan.isEmpty() ? "更新源  优先电脑局域网 / 备用云端" : "更新源  电脑局域网 (" + lan.replace("http://", "") + ")";
+        String sourceLabel = "更新可从电脑或云端获取";
         TextView updateEntry = text(sourceLabel, 15, true);
         updateEntry.setPadding(dp(14), dp(16), dp(14), dp(16));
         updateEntry.setBackground(round(ThemePalette.getCardBg(this), 14));
@@ -362,30 +358,6 @@ public final class SettingsActivity extends Activity {
             }
             @Override public void onError(Exception error) {}
         });
-    }
-
-    private void showTransferStatsDialog() {
-        String initial = TransferStatsStore.formatHumanSummary(this, null, null);
-        AlertDialog dialog = new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                .setTitle("各设备流量与 R2 额度统计")
-                .setMessage(initial + "\n正在向电脑与云端刷新各设备统计…")
-                .setPositiveButton("确定", null)
-                .show();
-        new Thread(() -> {
-            org.json.JSONObject pcStats = OnlineGalleryClient.getInstance(this).fetchPcTransferStatsSync();
-            org.json.JSONObject remoteStats = null;
-            try {
-                if (RemoteRelayProfile.isEnrolled(this)) {
-                    RemoteRelayClient.Session session = RemoteRelayClient.ensureSession(this);
-                    remoteStats = RemoteRelayClient.fetchStats(session);
-                }
-            } catch (Exception ignored) {
-            }
-            final String updated = TransferStatsStore.formatHumanSummary(this, remoteStats, pcStats);
-            runOnUiThread(() -> {
-                if (dialog.isShowing()) dialog.setMessage(updated);
-            });
-        }, "fetch-transfer-stats").start();
     }
 
     private void updateLiveEngineSummary() {
