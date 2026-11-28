@@ -499,6 +499,12 @@ public final class RemoteRelayClient {
         }
     }
 
+    static okhttp3.WebSocket openPresenceSocket(Session session, okhttp3.WebSocketListener listener) {
+        Request request = relayRequest(session.endpoint + "/v1/socket", session.token, session.workspaceId).build();
+        return relayHttp(request, false).newBuilder().pingInterval(25, java.util.concurrent.TimeUnit.SECONDS)
+                .build().newWebSocket(request, listener);
+    }
+
     static JSONObject p2pRequest(Session session, String suffix, JSONObject body) throws Exception {
         return requestJson(session.endpoint + "/v1/p2p/sessions" + suffix,
                 body == null ? "GET" : "POST", session.token, session.workspaceId,

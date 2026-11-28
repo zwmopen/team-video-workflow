@@ -1,3 +1,4 @@
+import { logRelayRequest } from "./request-log.js";
 import { DurableObject } from "cloudflare:workers";
 import { WorkspaceRelayCore } from "./relay-core.js";
 import { materializeR2WithRange } from "./extensions.js";
@@ -9,7 +10,6 @@ export * from "./relay-core.js";
 export default {
   /** @param {Request} request @param {Env} env */
   async fetch(request, env) {
-    const requestId = crypto.randomUUID();
     const startedAt = Date.now();
     const url = new URL(request.url);
     if (url.pathname === "/v1/health") {
@@ -21,14 +21,13 @@ export default {
       request.headers.get("X-Workspace-Id") ||
       (await workspaceIdFromJson(request));
     if (!validId(workspaceId)) {
+      logRelayRequest(request.method, url.pathname, 400, startedAt);
       return problem(400, "invalid_workspace", "工作区身份无效");
     }
 
     let response = await forwardToWorkspace(env.WORKSPACES.getByName(workspaceId), request);
     response = await materializeR2WithRange(response, env, request);
-    console.log(JSON.stringify({ level: "info", event: "relay_request", requestId,
-      method: request.method, path: url.pathname, status: response.status,
-      durationMs: Date.now() - startedAt }));
+    logRelayRequest(request.method, url.pathname, response.status, startedAt);
     return response;
   },
 };
