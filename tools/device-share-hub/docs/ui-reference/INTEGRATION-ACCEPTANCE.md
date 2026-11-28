@@ -70,3 +70,12 @@
 本机运行中的「相册」是独立 Electron 项目。Windows 原生候选的设备权限入口位于本仓库的「文件收发中控」。两个界面的接入状态分开记录。
 
 K60 已校验并覆盖安装 56bbf1c 的签名 APK，实装 SHA-256 为 86b002c6b24487c00d6a6dfc874c469e8f3cf62706c3c9c261612c8c1bbfe962。系统相册图片预览底部 [分享实况按钮](evidence/k60-live-share-footer.png) 在深色模式下可读。此项验收只覆盖按钮外观。
+
+
+### 最终构建批次
+
+源码提交 56bbf1c 的 GitHub Actions 46167576055 全部候选构建通过。iOS 模拟器 55/55，Windows CTest 7/7，Android release 构建及 Relay 检查通过。正式发布与生产云端写入任务跳过。
+
+- [Android 签名 APK](https://github.com/zwmopen/team-video-workflow/actions/runs/46167576055/artifacts/15271484644) 已按校验和在 K60 USB 覆盖安装，回读 0.9.3 (270)。
+- [iOS AltStore IPA](https://github.com/zwmopen/team-video-workflow/actions/runs/46167576055/artifacts/15273015329) 已按校验和在 iPhone USB 签装，回读 0.9.3 (270)，并启动。现场仍无 iOS 交互测试代理。
+- [Windows 4.3.36 便携包](https://github.com/zwmopen/team-video-workflow/actions/runs/46167576055/artifacts/15271804443) 已下载。当前生产 Electron 窗口和电脑相册服务保持原部署。
