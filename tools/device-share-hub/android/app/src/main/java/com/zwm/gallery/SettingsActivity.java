@@ -180,7 +180,7 @@ public final class SettingsActivity extends Activity {
 
         // ---- 外观风格（深色模式 + 全局玻璃视觉风格） ----
         root.addView(label("外观"));
-        String currentStyleText = ThemePalette.isFlClashGlassStyle(this) ? "通透玻璃（推荐）" : "经典纯色";
+        String currentStyleText = ThemePalette.isFlClashGlassStyle(this) ? "通透玻璃" : "柔和拟态";
         styleRowView = choiceRow("界面风格", currentStyleText);
         liveQuickMenu.attachTapAndHold(styleRowView, this::showThemeStyleDialog);
         root.addView(styleRowView, settingMargins(dp(10)));
@@ -241,12 +241,12 @@ public final class SettingsActivity extends Activity {
     }
 
     private void showThemeStyleDialog() {
-        String[] options = {"经典纯色", "通透玻璃（推荐）"};
+        String[] options = {"柔和拟态", "通透玻璃"};
         int current = ThemePalette.getThemeStyle(this) == ThemePalette.THEME_STYLE_FLCLASH_GLASS ? 1 : 0;
         liveQuickMenu.show(styleRowView, options, current, which -> {
             ThemePalette.setThemeStyle(this, which == 1
                     ? ThemePalette.THEME_STYLE_FLCLASH_GLASS
-                    : ThemePalette.THEME_STYLE_CLASSIC);
+                    : ThemePalette.THEME_STYLE_NEO);
             toast("已切换为：" + options[which]);
             recreate();
         });
@@ -942,7 +942,7 @@ public final class SettingsActivity extends Activity {
         b.setAllCaps(false);
         b.setTextSize(15);
         b.setTextColor(primary ? Color.WHITE : ThemePalette.getTextPrimary(this));
-        b.setBackground(round(primary ? ThemePalette.getBrandPrimary() : ThemePalette.getCardBg(this), 14));
+        b.setBackground(round(primary ? ThemePalette.getBrandPrimary(this) : ThemePalette.getCardBg(this), 14));
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(48));
         return b;

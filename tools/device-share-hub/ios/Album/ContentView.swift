@@ -60,6 +60,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     private let liveQuickMenu = LiveQuickMenu()
     private let searchRowContainer = UIView()
     private var filterTopConstraint: NSLayoutConstraint!
+    private var statusHeightConstraint: NSLayoutConstraint!
     private var filterHeightConstraint: NSLayoutConstraint!
     private var searchTopConstraint: NSLayoutConstraint!
     private var searchHeightConstraint: NSLayoutConstraint!
@@ -765,6 +766,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
         filterTopConstraint = filterContainerView.topAnchor.constraint(equalTo: onlineStatusLabel.bottomAnchor, constant: 6)
         filterHeightConstraint = filterContainerView.heightAnchor.constraint(equalToConstant: 36)
+        statusHeightConstraint = onlineStatusLabel.heightAnchor.constraint(equalToConstant: 28)
 
         NSLayoutConstraint.activate([
             onlineStatusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
@@ -774,7 +776,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             localFilesButton.widthAnchor.constraint(equalToConstant: 58),
             localFilesButton.heightAnchor.constraint(equalToConstant: 36),
             onlineStatusLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
-            onlineStatusLabel.heightAnchor.constraint(equalToConstant: 28),
+            statusHeightConstraint,
 
             liveStatusButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             liveStatusButton.centerYAnchor.constraint(equalTo: onlineStatusLabel.centerYAnchor),
@@ -1019,7 +1021,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         updateSortButtonStyle()
 
         searchTopConstraint = searchRowContainer.topAnchor.constraint(equalTo: filterContainerView.bottomAnchor, constant: 2)
-        searchHeightConstraint = searchRowContainer.heightAnchor.constraint(equalToConstant: 40)
+        searchHeightConstraint = searchRowContainer.heightAnchor.constraint(equalToConstant: 44)
         collectionTopConstraint = collectionView.topAnchor.constraint(equalTo: searchRowContainer.bottomAnchor, constant: 4)
 
         NSLayoutConstraint.activate([
@@ -1032,22 +1034,22 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             // 搜索栏右侧并排：视图切换(48) | 筛选(48) | 排序(48)
             workSearchBar.trailingAnchor.constraint(equalTo: onlineViewModeButton.leadingAnchor, constant: -2),
             workSearchBar.topAnchor.constraint(equalTo: searchRowContainer.topAnchor),
-            workSearchBar.heightAnchor.constraint(equalToConstant: 40),
+            workSearchBar.heightAnchor.constraint(equalToConstant: 44),
 
             onlineViewModeButton.trailingAnchor.constraint(equalTo: onlineFilterButton.leadingAnchor, constant: -4),
             onlineViewModeButton.centerYAnchor.constraint(equalTo: workSearchBar.centerYAnchor),
             onlineViewModeButton.widthAnchor.constraint(equalToConstant: 48),
-            onlineViewModeButton.heightAnchor.constraint(equalToConstant: 30),
+            onlineViewModeButton.heightAnchor.constraint(equalToConstant: 44),
 
             onlineFilterButton.trailingAnchor.constraint(equalTo: onlineSortButton.leadingAnchor, constant: -4),
             onlineFilterButton.centerYAnchor.constraint(equalTo: workSearchBar.centerYAnchor),
             onlineFilterButton.widthAnchor.constraint(equalToConstant: 48),
-            onlineFilterButton.heightAnchor.constraint(equalToConstant: 30),
+            onlineFilterButton.heightAnchor.constraint(equalToConstant: 44),
 
             onlineSortButton.trailingAnchor.constraint(equalTo: searchRowContainer.trailingAnchor, constant: -6),
             onlineSortButton.centerYAnchor.constraint(equalTo: workSearchBar.centerYAnchor),
             onlineSortButton.widthAnchor.constraint(equalToConstant: 48),
-            onlineSortButton.heightAnchor.constraint(equalToConstant: 30),
+            onlineSortButton.heightAnchor.constraint(equalToConstant: 44),
 
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -1058,25 +1060,23 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     private func setWorkHeaderCollapsed(_ collapsed: Bool, animated: Bool) {
         var want = collapsed
-        if want && (activeSourceTab == .phoneGallery || workSearchBar.isFirstResponder) {
+        if want && (activeSourceTab == .phoneGallery || workSearchBar.isFirstResponder || UIAccessibility.isVoiceOverRunning) {
             want = false
         }
         guard isWorkHeaderCollapsed != want else { return }
         isWorkHeaderCollapsed = want
-        filterTopConstraint.constant = want ? 0 : 6
-        filterHeightConstraint.constant = want ? 0 : 36
-        searchTopConstraint.constant = want ? 0 : 2
-        searchHeightConstraint.constant = want ? 0 : 40
-        collectionTopConstraint.constant = want ? 2 : 4
+        statusHeightConstraint.constant = want ? 0 : 28
+        filterTopConstraint.constant = want ? 2 : 6
 
         let applyAlpha = {
-            let a: CGFloat = want ? 0 : 1
-            self.filterContainerView.alpha = a
-            self.searchRowContainer.alpha = a
-            self.filterContainerView.isUserInteractionEnabled = !want
-            self.searchRowContainer.isUserInteractionEnabled = !want
+            let alpha: CGFloat = want ? 0 : 1
+            self.onlineStatusLabel.alpha = alpha
+            self.localFilesButton.alpha = alpha
+            self.liveStatusButton.alpha = alpha
+            self.liveStatusButton.isUserInteractionEnabled = !want
+            self.localFilesButton.isUserInteractionEnabled = !want
         }
-        if animated {
+        if animated && !UIAccessibility.isReduceMotionEnabled {
             isAnimatingWorkHeader = true
             UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 applyAlpha()
@@ -1126,58 +1126,47 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     // MARK: - 视图模式切换与电脑端实时联动（图标 grid / 列表 list / 对比 compare）
 
-    private func updateViewModeButtonStyle() {
-        onlineViewModeButton.setTitle("视图▾", for: .normal)
-        switch currentViewMode {
-        case .grid:
-            let fg = AppColors.onlineBlueText
-            let bg = AppColors.onlineBlueBg
-            onlineViewModeButton.backgroundColor = bg
-            onlineViewModeButton.setTitleColor(fg, for: .normal)
-        case .list:
-            let fg = AppColors.listPurpleText
-            let bg = AppColors.listPurpleBg
-            onlineViewModeButton.backgroundColor = bg
-            onlineViewModeButton.setTitleColor(fg, for: .normal)
-        case .compare:
-            let fg = UIColor.white
-            let bg = UIColor(red: 217/255, green: 119/255, blue: 6/255, alpha: 1)
-            onlineViewModeButton.backgroundColor = bg
-            onlineViewModeButton.setTitleColor(fg, for: .normal)
+    private func styleSearchAction(_ button: UIButton, symbol: String, fallback: String,
+                                   active: Bool, count: Int = 0) {
+        let foreground = active ? AppColors.onPrimary : AppColors.text
+        button.backgroundColor = active ? AppColors.primary : AppColors.sharedBackground
+        button.tintColor = foreground
+        button.setTitleColor(foreground, for: .normal)
+        if #available(iOS 13.0, *), let image = UIImage(systemName: symbol) {
+            button.setImage(image, for: .normal)
+            button.setTitle(count > 0 ? " \(count)" : nil, for: .normal)
+        } else {
+            button.setTitle(count > 0 ? "\(fallback) \(count)" : fallback, for: .normal)
         }
+    }
+
+    private var visibleViewModes: [GalleryViewMode] { [.grid, .list, .compare] }
+
+    private func updateViewModeButtonStyle() {
+        let symbol: String
+        switch currentViewMode {
+        case .grid: symbol = "square.grid.2x2"
+        case .list: symbol = "list.bullet"
+        case .compare: symbol = "rectangle.split.2x1"
+        }
+        styleSearchAction(onlineViewModeButton, symbol: symbol, fallback: "视图", active: currentViewMode != .grid)
+        onlineViewModeButton.accessibilityValue = currentViewMode.shortLabel
     }
 
     @objc private func viewModeButtonTapped(_ sender: UIButton) {
-        let sheet = UIAlertController(
-            title: "切换视图模式（与电脑端实时联动）",
-            message: "选择视图模式后，手机端与电脑端成品库将同步切换；对比视图可逐页同框查看「素材 vs 成品」",
-            preferredStyle: .actionSheet
-        )
-        let allModes: [GalleryViewMode] = [.grid, .list, .compare]
-        for mode in allModes {
-            let title = (mode == currentViewMode) ? "✓ " + mode.menuTitle : mode.menuTitle
-            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-                self?.applyViewMode(mode, syncToServer: true, remoteSource: nil)
-            })
+        let modes = visibleViewModes
+        liveQuickMenu.show(anchor: sender, labels: modes.map(\.menuTitle),
+                           selected: modes.firstIndex(of: currentViewMode) ?? 0) { [weak self] index in
+            self?.applyViewMode(modes[index], syncToServer: true, remoteSource: nil)
         }
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = onlineViewModeButton
-            pop.sourceRect = onlineViewModeButton.bounds
-        }
-        present(sheet, animated: true)
     }
 
     @objc private func viewModeButtonLongPressed(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let nextMode: GalleryViewMode
-        switch currentViewMode {
-        case .grid: nextMode = .list
-        case .list: nextMode = .compare
-        case .compare: nextMode = .grid
+        let modes = visibleViewModes
+        liveQuickMenu.handle(gesture, labels: modes.map(\.menuTitle),
+                             selected: modes.firstIndex(of: currentViewMode) ?? 0) { [weak self] index in
+            self?.applyViewMode(modes[index], syncToServer: true, remoteSource: nil)
         }
-        applyViewMode(nextMode, syncToServer: true, remoteSource: nil)
     }
 
     private func applyViewMode(_ mode: GalleryViewMode, syncToServer: Bool, remoteSource: String?) {
@@ -1200,32 +1189,15 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     // MARK: - 多选标签筛选（季节标签 + 流量标签）
 
     private func updateFilterButtonStyle() {
-        let activeCount = selectedSeasons.count + selectedFlowTypes.count
-        let primaryGreen = AppColors.brandLightText
-        let lightGreenBg = AppColors.brandLightBg
-        if activeCount > 0 {
-            onlineFilterButton.setTitle("筛选(\(activeCount))", for: .normal)
-            onlineFilterButton.backgroundColor = primaryGreen
-            onlineFilterButton.setTitleColor(.white, for: .normal)
-        } else {
-            onlineFilterButton.setTitle("筛选▾", for: .normal)
-            onlineFilterButton.backgroundColor = lightGreenBg
-            onlineFilterButton.setTitleColor(primaryGreen, for: .normal)
-        }
+        let count = selectedSeasons.count + selectedFlowTypes.count
+        styleSearchAction(onlineFilterButton, symbol: "slider.horizontal.3", fallback: "筛选",
+                          active: count > 0, count: count)
+        onlineFilterButton.accessibilityValue = count > 0 ? "\(count) 个条件" : nil
     }
 
     private func updateSortButtonStyle() {
-        onlineSortButton.setTitle("排序▾", for: .normal)
-        let isCustom = (currentSortKey != "time_desc")
-        if isCustom {
-            let fg = AppColors.brandLightText
-            let bg = AppColors.brandLightBg
-            onlineSortButton.backgroundColor = bg
-            onlineSortButton.setTitleColor(fg, for: .normal)
-        } else {
-            onlineSortButton.backgroundColor = AppColors.neutralChipBg
-            onlineSortButton.setTitleColor(AppColors.neutralChipText, for: .normal)
-        }
+        styleSearchAction(onlineSortButton, symbol: "arrow.up.arrow.down", fallback: "排序",
+                          active: currentSortKey != "time_desc")
     }
 
     @objc private func onlineTagFilterButtonTapped(_ sender: UIButton) {
@@ -1295,21 +1267,11 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func sortButtonTapped(_ sender: UIButton) {
-        let sheet = UIAlertController(title: "排序方式", message: nil, preferredStyle: .actionSheet)
-        for pair in sortMenu {
-            // 当前选中的那项打勾 —— 用户口径「选中后有个状态显示就行」
-            let title = (pair.key == currentSortKey) ? "✓ " + pair.label : pair.label
-            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-                self?.applySortKey(pair.key)
-            })
+        let choices = sortMenu
+        liveQuickMenu.show(anchor: sender, labels: choices.map { $0.label },
+                           selected: choices.firstIndex { $0.key == currentSortKey } ?? 0) { [weak self] index in
+            self?.applySortKey(choices[index].key)
         }
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        // ⚠️ iPad 上 actionSheet 不设 popover 会直接崩溃（UIDevice 通用防护）
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = onlineSortButton
-            pop.sourceRect = onlineSortButton.bounds
-        }
-        present(sheet, animated: true)
     }
 
     private func sortOnlineWorksLocally(_ list: inout [OnlineWorkEntry], sortKey: String) {
@@ -3293,7 +3255,7 @@ private final class ComparePairThumbView: UIControl {
         rightBadge.text = "成品"
         rightBadge.font = .systemFont(ofSize: 9.5, weight: .bold)
         rightBadge.textColor = .white
-        rightBadge.backgroundColor = UIColor(red: 0.06, green: 0.52, blue: 0.34, alpha: 0.85)
+        rightBadge.backgroundColor = UIColor(white: 0.12, alpha: 0.85)
         rightBadge.textAlignment = .center
         rightBadge.layer.cornerRadius = 4
         rightBadge.clipsToBounds = true
@@ -4936,8 +4898,7 @@ final class OnlineFilterSheetViewController: UIViewController {
     private var flowButtons: [String: UIButton] = [:]
     private let confirmButton = UIButton(type: .system)
 
-    private var primaryGreen: UIColor { AppColors.brandLightText }
-    private var lightGreenBg: UIColor { AppColors.brandLightBg }
+    private var principalAction: UIColor { AppColors.primary }
 
     init(
         seasonOptions: [String],
@@ -4979,14 +4940,14 @@ final class OnlineFilterSheetViewController: UIViewController {
         // 顶部栏：重置 | 标题 | 关闭
         let resetBtn = UIButton(type: .system)
         resetBtn.translatesAutoresizingMaskIntoConstraints = false
-        resetBtn.setTitle("重置清空", for: .normal)
+        resetBtn.setTitle("重置", for: .normal)
         resetBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .medium)
-        resetBtn.setTitleColor(.systemRed, for: .normal)
+        resetBtn.setTitleColor(AppColors.primary, for: .normal)
         resetBtn.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
 
         let titleLabel = UILabel()
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = "作品标签筛选（支持多选）"
+        titleLabel.text = "筛选作品"
         titleLabel.font = UIFont.boldSystemFont(ofSize: 16)
         titleLabel.textAlignment = .center
 
@@ -5007,7 +4968,7 @@ final class OnlineFilterSheetViewController: UIViewController {
         // 季节分栏标题
         let seasonTitle = UILabel()
         seasonTitle.translatesAutoresizingMaskIntoConstraints = false
-        seasonTitle.text = "1. 季节标签（可多选，不选默认显示全部季节）"
+        seasonTitle.text = "季节 · 可多选"
         seasonTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         seasonTitle.textColor = AppColors.secondaryText
 
@@ -5036,7 +4997,7 @@ final class OnlineFilterSheetViewController: UIViewController {
         // 流量分栏标题
         let flowTitle = UILabel()
         flowTitle.translatesAutoresizingMaskIntoConstraints = false
-        flowTitle.text = "2. 流量标签（可多选，不选默认显示全部类型）"
+        flowTitle.text = "流量类型 · 可多选"
         flowTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         flowTitle.textColor = AppColors.secondaryText
 
@@ -5052,8 +5013,8 @@ final class OnlineFilterSheetViewController: UIViewController {
         }
 
         confirmButton.translatesAutoresizingMaskIntoConstraints = false
-        confirmButton.backgroundColor = primaryGreen
-        confirmButton.setTitleColor(.white, for: .normal)
+        confirmButton.backgroundColor = principalAction
+        confirmButton.setTitleColor(AppColors.onPrimary, for: .normal)
         confirmButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 16)
         confirmButton.layer.cornerRadius = 12
         confirmButton.addTarget(self, action: #selector(confirmTapped), for: .touchUpInside)
@@ -5135,9 +5096,9 @@ final class OnlineFilterSheetViewController: UIViewController {
     private func applyPillStyle(_ btn: UIButton, title: String, isSelected: Bool) {
         btn.setTitle(title, for: .normal)
         if isSelected {
-            btn.backgroundColor = primaryGreen
-            btn.setTitleColor(.white, for: .normal)
-            btn.layer.borderColor = primaryGreen.cgColor
+            btn.backgroundColor = principalAction
+            btn.setTitleColor(AppColors.onPrimary, for: .normal)
+            btn.layer.borderColor = principalAction.cgColor
         } else {
             btn.backgroundColor = AppColors.secondaryBackground
             btn.setTitleColor(UIColor.labelCompatible, for: .normal)
@@ -5378,7 +5339,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
 
         setupImageViewContainer(
             container: rightContainer, imageView: rightImageView,
-            badge: rightBadge, badgeText: "成品", badgeBg: UIColor(red: 0.06, green: 0.52, blue: 0.34, alpha: 0.88),
+            badge: rightBadge, badgeText: "成品", badgeBg: UIColor(white: 0.12, alpha: 0.88),
             progressLabel: rightProgressLabel
         )
 

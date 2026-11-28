@@ -184,8 +184,8 @@ public final class ShareImportActivity extends Activity {
         badge.setTextSize(16);
         badge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         badge.setGravity(Gravity.CENTER);
-        badge.setTextColor(Color.WHITE);
-        badge.setBackground(ThemePalette.round(ThemePalette.getBrandPrimary(), 9,
+        badge.setTextColor(ThemePalette.getPillSelectedText(this));
+        badge.setBackground(ThemePalette.round(ThemePalette.getBrandPrimary(this), 9,
                 getResources().getDisplayMetrics().density));
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(dp(34), dp(34));
         header.addView(badge, badgeParams);
@@ -224,7 +224,7 @@ public final class ShareImportActivity extends Activity {
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(
-                ThemePalette.getBrandPrimary()));
+                ThemePalette.getBrandPrimary(this)));
         progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
                 ThemePalette.getDividerColor(this)));
         progress.setVisibility(View.GONE);
@@ -343,7 +343,7 @@ public final class ShareImportActivity extends Activity {
             renderStep();
         });
         buttons.addView(cancel, new LinearLayout.LayoutParams(0, dp(40), 1));
-        Button send = pillButton("发送", ThemePalette.getBrandPrimary(), Color.WHITE);
+        Button send = pillButton("发送", ThemePalette.getBrandPrimary(this), ThemePalette.getPillSelectedText(this));
         send.setOnClickListener(v -> startSend());
         LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(0, dp(40), 1);
         sendParams.leftMargin = dp(8);
@@ -365,7 +365,7 @@ public final class ShareImportActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int stroke = chosen ? ThemePalette.getBrandPrimary()
+        int stroke = chosen ? ThemePalette.getBrandPrimary(this)
                 : ThemePalette.getCardStroke(this);
         row.setBackground(ThemePalette.roundWithStroke(
                 ThemePalette.getCardBg(this), 14, stroke, chosen ? 2 : 1,

@@ -23,56 +23,28 @@ enum AppColors {
         if #available(iOS 13.0, *) { return .insetGrouped }
         return .grouped
     }
-    static var background: UIColor {
-        if #available(iOS 13.0, *) { return .systemBackground }
-        return .white
-    }
-    static var secondaryBackground: UIColor {
-        if #available(iOS 13.0, *) { return .secondarySystemBackground }
-        return UIColor(white: 0.96, alpha: 1)
-    }
-    static var sharedBackground: UIColor {
-        if #available(iOS 13.0, *) { return .secondarySystemFill }
-        return UIColor(white: 0.91, alpha: 1)
-    }
-    static var text: UIColor {
-        if #available(iOS 13.0, *) { return .label }
-        return .black
-    }
-    static var secondaryText: UIColor {
-        if #available(iOS 13.0, *) { return .secondaryLabel }
-        return UIColor(white: 0.42, alpha: 1)
-    }
-    static var separator: UIColor {
-        if #available(iOS 13.0, *) { return .separator }
-        return UIColor(white: 0.78, alpha: 1)
-    }
-
-    // MARK: - DSH-181 主题感知品牌色（深色调色板对齐 Android ThemePalette）
-
-    /// 浅色 #E2F4EC（沿用原值）；深色 #163826
-    static var brandLightBg: UIColor {
-        if #available(iOS 13.0, *) {
-            return UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 22/255, green: 56/255, blue: 38/255, alpha: 1)
-                    : UIColor(red: 226/255, green: 244/255, blue: 236/255, alpha: 1)
-            }
+    private static func neutral(_ light: UInt32, _ dark: UInt32) -> UIColor {
+        func rgb(_ value: UInt32) -> UIColor {
+            UIColor(red: CGFloat((value >> 16) & 255) / 255,
+                    green: CGFloat((value >> 8) & 255) / 255,
+                    blue: CGFloat(value & 255) / 255, alpha: 1)
         }
-        return UIColor(red: 226/255, green: 244/255, blue: 236/255, alpha: 1)
+        if #available(iOS 13.0, *) {
+            return UIColor { rgb($0.userInterfaceStyle == .dark ? dark : light) }
+        }
+        return rgb(light)
     }
 
-    /// 浅色 #0F8758（沿用原值）；深色 #4BD78C
-    static var brandLightText: UIColor {
-        if #available(iOS 13.0, *) {
-            return UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 75/255, green: 215/255, blue: 140/255, alpha: 1)
-                    : UIColor(red: 15/255, green: 135/255, blue: 88/255, alpha: 1)
-            }
-        }
-        return UIColor(red: 15/255, green: 135/255, blue: 88/255, alpha: 1)
-    }
+    static var background: UIColor { neutral(0xF0F0F2, 0x101012) }
+    static var secondaryBackground: UIColor { neutral(0xFAFAFA, 0x252527) }
+    static var sharedBackground: UIColor { neutral(0xECECEE, 0x353537) }
+    static var text: UIColor { neutral(0x19191B, 0xF5F5F7) }
+    static var secondaryText: UIColor { neutral(0x626267, 0xB4B4BB) }
+    static var separator: UIColor { neutral(0xE1E1E4, 0x353537) }
+    static var primary: UIColor { neutral(0x242426, 0xF5F5F7) }
+    static var onPrimary: UIColor { neutral(0xFFFFFF, 0x161618) }
+    static var brandLightBg: UIColor { sharedBackground }
+    static var brandLightText: UIColor { text }
 
     /// 在线蓝文字：浅色 rgb(2,132,199)；深色 rgb(86,190,240)
     static var onlineBlueText: UIColor {
@@ -186,37 +158,9 @@ enum AppColors {
         return UIColor(red: 60/255, green: 65/255, blue: 63/255, alpha: 1)
     }
 
-    /// 平台标签胶囊·已分发：浅色文字 0.06/0.48/0.32、底 0.85/0.96/0.90、边 0.55/0.85/0.68；深色文字 #4BD78C、底 #163826、边 rgb(46,110,80)
-    static var platformChipActiveText: UIColor {
-        if #available(iOS 13.0, *) {
-            return UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 75/255, green: 215/255, blue: 140/255, alpha: 1)
-                    : UIColor(red: 0.06, green: 0.48, blue: 0.32, alpha: 1)
-            }
-        }
-        return UIColor(red: 0.06, green: 0.48, blue: 0.32, alpha: 1)
-    }
-    static var platformChipActiveBg: UIColor {
-        if #available(iOS 13.0, *) {
-            return UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 22/255, green: 56/255, blue: 38/255, alpha: 1)
-                    : UIColor(red: 0.85, green: 0.96, blue: 0.90, alpha: 1)
-            }
-        }
-        return UIColor(red: 0.85, green: 0.96, blue: 0.90, alpha: 1)
-    }
-    static var platformChipActiveBorder: UIColor {
-        if #available(iOS 13.0, *) {
-            return UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 46/255, green: 110/255, blue: 80/255, alpha: 1)
-                    : UIColor(red: 0.55, green: 0.85, blue: 0.68, alpha: 1)
-            }
-        }
-        return UIColor(red: 0.55, green: 0.85, blue: 0.68, alpha: 1)
-    }
+    static var platformChipActiveText: UIColor { onPrimary }
+    static var platformChipActiveBg: UIColor { primary }
+    static var platformChipActiveBorder: UIColor { primary }
 
     /// 平台标签胶囊·未分发：浅色文字 0.12/0.52/0.32、底 0.92/0.97/0.94；深色文字 rgb(120,200,160)、底 rgb(28,38,32)
     static var platformChipIdleText: UIColor {
@@ -297,13 +241,13 @@ enum AppColors {
 
 // MARK: - 主题外观模式（跟随系统、浅色模式、深色模式）与 FlClash 玻璃视觉风格
 enum AppThemeStyle: Int {
-    case classic = 0
+    case neo = 0 // Keep the saved value of the former classic style.
     case flclashGlass = 1
 
     var title: String {
         switch self {
-        case .classic: return "经典纯色"
-        case .flclashGlass: return "通透玻璃（推荐）"
+        case .neo: return "柔和拟态"
+        case .flclashGlass: return "通透玻璃"
         }
     }
 }
