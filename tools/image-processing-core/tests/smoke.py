@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageCms, ImageOps, PngImagePlugin
 
 
 def checksum(path):
@@ -49,7 +49,7 @@ def main():
         png = run("png", "png", {})
         with Image.open(png) as output, Image.open(source) as reference:
             assert output.size == (24, 32)
-            assert list(output.getchannel("A").getdata()) == list(ImageOps.exif_transpose(reference).getchannel("A").getdata())
+            assert output.getchannel("A").tobytes() == ImageOps.exif_transpose(reference).getchannel("A").tobytes()
             assert output.getexif().get(274) in (None, 1)
         webp = run("webp", "webp", {"quality": 100})
         with Image.open(webp) as output, Image.open(png) as reference:
@@ -57,6 +57,17 @@ def main():
         run("reject-alpha", "jpeg", {}, expected=1)
 
         rgb = fixture.convert("RGB")
+        source = root / "content-credentials.png"
+        chunks = PngImagePlugin.PngInfo()
+        chunks.add(b"caBX", b"synthetic container marker for stripping test")
+        rgb.save(source, pnginfo=chunks)
+        original = checksum(source)
+        assert b"caBX" in source.read_bytes()
+        unsigned = run("stripped-credentials", "png", {"metadata": "preserve"})
+        assert b"caBX" not in unsigned.read_bytes()
+        manifest = json.loads((root / "stripped-credentials" / "image-processing-manifest.json").read_text())
+        assert manifest["files"][0]["sourceContainedC2pa"]
+
         source = root / "profile.png"
         srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
         rgb.save(source, icc_profile=srgb)
