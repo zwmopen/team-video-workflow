@@ -3,7 +3,7 @@
 ## 发布与源码
 
 - 稳定版 Android/iOS 0.8.155 build 266 与 Windows 原生便携版 V4.3.35 已公开。发布资产含两个移动包、Windows 便携程序、源码 ZIP、校验文件和 Windows 说明。客户端更新索引读回 0.8.155。 [稳定版发布](https://github.com/zwmopen/gallery-updates/releases/tag/v0.8.155)
-- 0.9 系列提交在 `codex/image-processing-core`。正式分支 `main` 的 push 会触发稳定更新索引发布。目前通过 PR 保留候选实现与验收记录。 [合并请求](https://github.com/zwmopen/team-video-workflow/pull/37)
+- 0.9 系列提交在 `codex/image-processing-core`。为允许源码合并后继续开发，`STABLE_RELEASE_HOLD` 暂缓 0.9.1 写入稳定更新索引，合并并不会触发该版本的正式上架。 [合并请求](https://github.com/zwmopen/team-video-workflow/pull/37)
 
 ## 已取得的实测结果
 
@@ -11,9 +11,12 @@
 | --- | --- | --- |
 | Windows 0.9.0 核心 | JPEG、PNG、WebP 实际导出，多轮 JPEG 量化表、方向、透明、种子复现、来源与派生文件校验以及输出冲突保护 | [Windows CI](https://github.com/zwmopen/team-video-workflow/actions/runs/46155289793)，本机回归也通过。 |
 | Windows 100 张 | 12 MP 合成样本，单张 2.46 秒，100 张 245.35 秒，批量峰值工作集 101,433,344 字节，SSIM 0.99844，PSNR 38.14 dB。该 CI CLI 为 1,558,016 字节。 | 同一 run 的 `image-processing-windows` 包内 `benchmark.json`。 |
+| Windows 本机复测 | 本机 i5-12500H、Clang 构建，12 MP 同配方单张 16.03 秒，100 张 1,450.57 秒，批量峰值工作集 101,515,264 字节。另在 1280×960 样本上测得单张 1.69 秒、100 张 168.23 秒。 | 本机两份 benchmark JSON。两套环境分别计时。 |
 | Android 0.9.0/267 | 小米 15 安装、版本回读、启动、打开旧设置弹窗与算子控件 | [Android 安装包构建](https://github.com/zwmopen/team-video-workflow/actions/runs/46154530740)，截图只保存在本机验收目录。 |
-| Android 0.9.1/268 | 小米 15 安装并启动，独立加工页可滚动，保存和取消在滚动前后可见，原生示例预览成功，传输用量在期限内结束刷新 | [初轮候选构建](https://github.com/zwmopen/team-video-workflow/actions/runs/46156302869)。截图只保存在本机验收目录。 |
+| Android 0.9.1/268 | 小米 15 安装并启动。检查了暗色、浅色和 1.35 倍字体。独立加工页可滚动，保存和取消在滚动前后可见，原生示例预览成功，传输用量在期限内结束刷新。修改加工总开关、保存、重启再打开，读取到已保存状态。测完恢复原显示模式、字体及开关。 | [初轮候选构建](https://github.com/zwmopen/team-video-workflow/actions/runs/46156302869)。截图只保存在本机验收目录。 |
 | iOS 0.9.0/267 | macOS CI 构建通过，通过 USB 签名安装并从 iPhone 回读实际版本 | [iOS 构建](https://github.com/zwmopen/team-video-workflow/actions/runs/46154530740)。 |
+| iOS 0.9.1/268 | 初轮候选在 macOS 构建及单测成功，通过 USB 签名安装，并从 iPhone 回读版本。USB 开发者服务实际启动应用且截图含可见画面。实体设备无已安装的自动化运行器，逐页交互待验证。 | [初轮候选构建](https://github.com/zwmopen/team-video-workflow/actions/runs/46156302869)。 |
+| 电脑统计路由 | 本地实况及统计回归 6 项通过，包含已配对读取成功和缺少有效签名拒绝。 | `python -m pytest tools/device-share-hub/scripts/tests/test_online_live_photo.py -q`。 |
 | Android 资源基线 | 小米 15 短时空闲采样峰值 PSS 242,501,632 字节。该数是整进程的空闲基线。 | 本机 `android-idle-baseline.json`，100 张真机负载待测。 |
 
 ## 0.9.1 所改路径
