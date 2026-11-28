@@ -104,7 +104,7 @@ $timer.add_Tick({
         $report = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
         $state.rows = @($report.files)
         $ok = @($state.rows | Where-Object status -eq 'ok').Count
-        $status.Text = "Exported $ok of $($state.rows.Count) · $($state.directory)"
+        $status.Text = "Exported $ok of $($state.rows.Count) - $($state.directory)"
         $selection = $list.SelectedIndex
         $list.SelectedIndex = -1
         $list.SelectedIndex = [Math]::Max(0, $selection)
@@ -127,7 +127,7 @@ Add-Button 'Process and export' {
         $state.process = Start-Process -FilePath $Cli -ArgumentList $commandLine -WindowStyle Hidden -PassThru -ErrorAction Stop
         $bar.Enabled = $false
         $list.Enabled = $false
-        $status.Text = "Processing $($state.files.Count) images…"
+        $status.Text = "Processing $($state.files.Count) images..."
         $timer.Start()
     } catch { $status.Text = 'Could not launch the offline processor.' }
 }
