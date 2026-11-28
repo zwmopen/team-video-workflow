@@ -814,6 +814,7 @@ final class PhoneGalleryViewController: UIViewController,
         let tier = AutoLivePreferences.qualityTier
         let ratio = AutoLivePreferences.motionRatio
         let dur = AutoLivePreferences.motionDuration
+        let processing = ImageProcessing.settings
         let loading = UIAlertController(
             title: "正在手机本地生成实况",
             message: "静态原画无损 · \(tier.shortLabel)…",
@@ -825,7 +826,7 @@ final class PhoneGalleryViewController: UIViewController,
             DispatchQueue.global(qos: .userInitiated).async {
                 let enginePref = LiveEnginePreference.preferred
                 var usePcAi = false
-                if enginePref != .localOnly {
+                if enginePref != .localOnly && !(shareAfter && processing.active) {
                     let st = OnlineGalleryClient.shared.probeLiveEngineStatusSync(forceRefresh: false)
                     if enginePref == .flowFirst && st.reachable && st.flowReady {
                         usePcAi = true
@@ -838,8 +839,9 @@ final class PhoneGalleryViewController: UIViewController,
                 var firstErr: Error?
                 for (idx, pair) in resolved.enumerated() {
                     let asset = pair.0
-                    let data = pair.1
                     do {
+                        let data = shareAfter && processing.active && !isLive(asset)
+                            ? try ImageProcessing.prepare(pair.1, using: processing) : pair.1
                         var res: LiveConvertResult?
                         if usePcAi,
                            let mp4 = OnlineGalleryClient.shared.requestPcAiLiveConvertSync(

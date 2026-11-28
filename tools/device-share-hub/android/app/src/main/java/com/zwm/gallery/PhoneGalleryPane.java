@@ -1461,7 +1461,9 @@ final class PhoneGalleryPane {
     private void startBatchConvert(List<Uri> inputs, boolean shareAfter) {
         if (inputs == null || inputs.isEmpty()) return;
         isConverting = true;
-        final com.zwm.livecore.LiveEnginePreference enginePref = com.zwm.livecore.LiveEngineSettings.get(activity);
+        final boolean processImages = shareAfter && ImageProcessing.enabled(activity);
+        final com.zwm.livecore.LiveEnginePreference enginePref = processImages
+                ? com.zwm.livecore.LiveEnginePreference.LOCAL_ONLY : com.zwm.livecore.LiveEngineSettings.get(activity);
         final String mode = OnlineService.getAutoLiveMotionMode(activity);
         final com.zwm.livecore.LiveQualityTier tier =
                 com.zwm.livecore.LiveQualityTier.fromId(OnlineService.getAutoLiveQualityTier(activity));
@@ -1528,6 +1530,18 @@ final class PhoneGalleryPane {
                 });
                 Uri src = inputs.get(i);
                 try {
+                    if (processImages && !LiveLocalConverter.isAlreadyMotionPhoto(activity.getContentResolver(), src)) {
+                        java.io.File cover = ImageProcessing.prepare(activity, src);
+                        java.io.File cache = new java.io.File(activity.getCacheDir(), "phone_gallery_processed_live");
+                        java.io.File target = new java.io.File(cache, mode + "_" + cover.getName() + ".live.jpg");
+                        java.io.File converted = LiveLocalConverter.convertFileToFile(activity, cover, target,
+                                mode, ratio, duration, true);
+                        Uri published = GalleryShareBridge.publish(activity, converted, converted.getName());
+                        GalleryShareBridge.remember(activity, java.util.Collections.singletonList(published),
+                                System.currentTimeMillis());
+                        outputs.add(published);
+                        continue;
+                    }
                     com.zwm.livecore.LiveConvertResult res = null;
                     if (finalUseAi && !(skipExisting && LiveLocalConverter.isAlreadyMotionPhoto(activity.getContentResolver(), src))) {
                         byte[] rawBytes = readUriBytesForAi(src);

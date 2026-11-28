@@ -3,6 +3,7 @@ package com.zwm.gallery;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -134,6 +135,29 @@ final class ImageProcessing {
             Files.deleteIfExists(pending.toPath());
         }
         return target;
+    }
+
+    static File prepare(Context context, Uri source) throws Exception {
+        File temporary = File.createTempFile("ipc-source-", ".image", context.getCacheDir());
+        try {
+            try (java.io.InputStream input = context.getContentResolver().openInputStream(source);
+                 java.io.OutputStream output = new java.io.FileOutputStream(temporary)) {
+                if (input == null) throw new IOException("无法读取原图");
+                byte[] chunk = new byte[65536];
+                int count;
+                int total = 0;
+                while ((count = input.read(chunk)) != -1) {
+                    total += count;
+                    if (total > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
+                    output.write(chunk, 0, count);
+                }
+            }
+            File result = prepare(context, temporary);
+            if (result.equals(temporary)) throw new IOException("图片加工配置已更改，请重新发起分享");
+            return result;
+        } finally {
+            Files.deleteIfExists(temporary.toPath());
+        }
     }
 
     private static byte[] sha256(File file) throws Exception {
