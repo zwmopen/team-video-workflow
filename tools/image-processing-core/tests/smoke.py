@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageCms, ImageOps, PngImagePlugin
+from PIL.TiffImagePlugin import IFDRational
 
 
 def checksum(path):
@@ -57,6 +58,20 @@ def main():
         run("reject-alpha", "jpeg", {}, expected=1)
 
         rgb = fixture.convert("RGB")
+        source = root / "camera-location.jpeg"
+        camera = Image.Exif()
+        camera[271] = "Fixture Camera"
+        camera[34853] = {1: "N", 2: (IFDRational(30), IFDRational(32), IFDRational(10)),
+                         3: "E", 4: (IFDRational(120), IFDRational(9), IFDRational(20))}
+        rgb.save(source, exif=camera)
+        original = checksum(source)
+        with_location = run("with-location", "png", {"metadata": "preserve", "preserveSourceLocation": True})
+        without_location = run("without-location", "png", {"metadata": "preserve"})
+        with Image.open(with_location) as output, Image.open(without_location) as no_location:
+            assert output.getexif()[271] == "Fixture Camera"
+            assert output.getexif().get_ifd(34853)[2] == (30, 32, 10)
+            assert output.getexif().get_ifd(34853)[4] == (120, 9, 20)
+            assert not no_location.getexif().get_ifd(34853)
         source = root / "content-credentials.png"
         chunks = PngImagePlugin.PngInfo()
         chunks.add(b"caBX", b"synthetic container marker for stripping test")

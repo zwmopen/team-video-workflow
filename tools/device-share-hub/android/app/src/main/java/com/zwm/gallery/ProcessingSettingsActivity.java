@@ -23,7 +23,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
     private final ExecutorService previewWorker = Executors.newSingleThreadExecutor();
     private final Switch[] operators = new Switch[ImageProcessing.LABELS.length];
     private Switch enabled;
-    private Switch strip;
+    private Switch keepLocation;
     private SeekBar strength;
     private SeekBar noise;
     private SeekBar frequency;
@@ -44,7 +44,7 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         addOperators("镜头和成像效果", 7, operators.length, selected);
 
         LinearLayout advanced = section("高级设置");
-        strip = toggle(advanced, "移除图片附带信息", prefs.getBoolean("strip", false));
+        keepLocation = toggle(advanced, "保留原有拍摄地点", prefs.getBoolean("keepLocation", true));
         noise = adjustment(advanced, "传感器噪点", prefs.getInt("readNoise", 8), 100, "");
         frequency = adjustment(advanced, "亮度细节调整", prefs.getInt("frequencyGain", 8) + 40, 80, "");
 
@@ -60,14 +60,14 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         refresh.setOnClickListener(v -> preview(refresh));
         preview.addView(refresh);
 
-        actions.addView(button("保存", () -> {
+        action("取消", this::finish);
+        action("保存", () -> {
             prefs.edit().putBoolean("enabled", enabled.isChecked()).putInt("strength", strength.getProgress())
-                    .putInt("operators", selectedOperators()).putBoolean("strip", strip.isChecked())
+                    .putInt("operators", selectedOperators()).putBoolean("keepLocation", keepLocation.isChecked())
                     .putInt("readNoise", noise.getProgress()).putInt("frequencyGain", frequency.getProgress() - 40)
                     .apply();
             finish();
-        }));
-        actions.addView(button("取消", this::finish));
+        });
     }
 
     private void addOperators(String heading, int first, int end, int selected) {
@@ -124,13 +124,13 @@ public final class ProcessingSettingsActivity extends SettingsScreen {
         int level = strength.getProgress();
         int readNoise = noise.getProgress();
         int gain = frequency.getProgress() - 40;
-        boolean stripMetadata = strip.isChecked();
+        boolean preserveLocation = keepLocation.isChecked();
         previewWorker.execute(() -> {
             Bitmap output = null;
             try {
                 java.io.ByteArrayOutputStream input = new java.io.ByteArrayOutputStream();
                 sample.compress(Bitmap.CompressFormat.PNG, 100, input);
-                byte[] bytes = ImageProcessing.preview(input.toByteArray(), mask, level, stripMetadata, readNoise, gain);
+                byte[] bytes = ImageProcessing.preview(input.toByteArray(), mask, level, preserveLocation, readNoise, gain);
                 output = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
             } catch (Exception ignored) {}
             Bitmap ready = output;

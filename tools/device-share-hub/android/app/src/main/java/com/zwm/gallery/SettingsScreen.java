@@ -3,8 +3,14 @@ package com.zwm.gallery;
 import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.view.Gravity;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -16,17 +22,20 @@ abstract class SettingsScreen extends Activity {
     protected LinearLayout actions;
 
     @Override protected void onCreate(Bundle saved) {
+        setTheme(ThemePalette.dialogThemeRes(this));
         super.onCreate(saved);
-        ThemePalette.applySystemBarAppearance(this);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ThemePalette.getBgPrimary(this));
+        root.setBackground(surface(ThemePalette.getBgPrimary(this), 24));
+        root.setClipToOutline(true);
         LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(16), dp(8), dp(16), dp(8));
-        Button back = button("返回", this::finish);
-        header.addView(back, new LinearLayout.LayoutParams(-2, -2));
-        header.addView(label(title(), 25, true));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(18), dp(10), dp(9), dp(4));
+        header.addView(label(title(), 22, true), new LinearLayout.LayoutParams(0, -2, 1));
+        Button back = button("×", this::finish);
+        back.setContentDescription("关闭");
+        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(header);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -36,10 +45,19 @@ abstract class SettingsScreen extends Activity {
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        actions.setPadding(dp(16), dp(6), dp(16), dp(8));
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        actions.setPadding(dp(16), dp(8), dp(16), dp(12));
         root.addView(actions, new LinearLayout.LayoutParams(-1, -2));
-        setContentView(ScreenInsets.protect(root));
+        setContentView(root);
+        Window window = getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.setDimAmount(0.32f);
+        window.setGravity(Gravity.CENTER);
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        window.setLayout(Math.min(metrics.widthPixels - dp(28), dp(520)),
+                Math.min(metrics.heightPixels - dp(38), Math.round(metrics.heightPixels * 0.86f)));
     }
 
     protected abstract String title();
@@ -83,9 +101,28 @@ abstract class SettingsScreen extends Activity {
         button.setText(text);
         button.setAllCaps(false);
         button.setTextColor(ThemePalette.getTextPrimary(this));
-        button.setBackgroundTintList(ColorStateList.valueOf(ThemePalette.getGlassPlatterBg(this)));
+        button.setMinHeight(dp(48));
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(12), dp(6), dp(12), dp(6));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ThemePalette.getGlassTrackStroke(this)),
+                surface(ThemePalette.getGlassPlatterBg(this), 24), null));
         button.setOnClickListener(view -> action.run());
         return button;
+    }
+
+    protected final Button action(String title, Runnable callback) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (actions.getChildCount() > 0) params.setMarginStart(dp(8));
+        Button control = button(title, callback);
+        actions.addView(control, params);
+        return control;
+    }
+
+    private GradientDrawable surface(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setCornerRadius(dp(radius));
+        drawable.setColor(color);
+        return drawable;
     }
 
     protected final Switch toggle(LinearLayout panel, String text, boolean checked) {

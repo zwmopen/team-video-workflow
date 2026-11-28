@@ -60,19 +60,22 @@ public final class TransferUsageActivity extends SettingsScreen {
         estimated = metric(team, "预计费用", "未知");
         devices = section("各设备用量");
         setDeviceUsage(null);
-        refresh = button("刷新", this::refresh);
-        actions.addView(refresh);
+        refresh = action("刷新", this::refresh);
         refresh();
     }
 
     private TextView metric(LinearLayout panel, String caption, String value) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
         TextView key = label(caption, 13, false);
         secondary(key);
-        key.setPadding(0, dp(8), 0, dp(2));
-        panel.addView(key);
+        row.addView(key, new LinearLayout.LayoutParams(0, -2, 1));
         TextView display = label(value, 16, true);
-        display.setPadding(0, 0, 0, dp(7));
-        panel.addView(display);
+        display.setGravity(android.view.Gravity.END);
+        display.setPadding(dp(8), 0, 0, 0);
+        row.addView(display, new LinearLayout.LayoutParams(0, -2, 1.25f));
+        panel.addView(row);
         return display;
     }
 
@@ -80,7 +83,7 @@ public final class TransferUsageActivity extends SettingsScreen {
         int run = ++sequence;
         handler.removeCallbacksAndMessages(null);
         boolean configured = RemoteRelayProfile.isEnrolled(this);
-        access.setText(configured ? "已配置，实际访问以检测结果为准" : "本机尚未配置");
+        access.setText(configured ? "已配置，待验证" : "本机尚未配置");
         pcStatus.setText("正在刷新…");
         cloudStatus.setText(configured ? "正在刷新…" : "未检查");
         waitPc = true;
