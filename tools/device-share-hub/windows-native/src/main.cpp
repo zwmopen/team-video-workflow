@@ -108,6 +108,7 @@ constexpr int IDC_SETTINGS_ONLINE_LOG = 426;
 constexpr int IDC_SETTINGS_IOS_SIGNING_SKILL = 427;
 constexpr int IDC_SETTINGS_TRANSPORT_STRATEGY = 428;
 constexpr int IDC_SETTINGS_APPEARANCE_MATERIAL = 429;
+constexpr int IDC_SETTINGS_DEVICE_PERMISSIONS = 430;
 // 探测结果回传消息：探测走后台线程，探完 PostMessage 回 UI 线程
 constexpr UINT WM_ONLINE_PROBE_DONE = WM_APP + 11;
 // 在线手机面板的结果回传（扫描 / 同步都在后台线程，回来再 PostMessage）
@@ -123,7 +124,7 @@ constexpr int IDC_PICK_FOLDER = 204;
 constexpr int IDI_MAIN_ICON = 101;
 constexpr int DISCOVERY_PORT = 45834;
 constexpr int DEVICE_RETENTION_SECONDS = 90;
-constexpr wchar_t APP_VERSION[] = L"4.3.35";
+constexpr wchar_t APP_VERSION[] = L"4.3.36";
 constexpr wchar_t MOBILE_UPDATE_CAPABILITY[] = L"apk-push-v1";
 constexpr wchar_t MOBILE_UPDATE_MANIFEST_HOST[] = L"raw.githubusercontent.com";
 constexpr wchar_t MOBILE_UPDATE_MANIFEST_PATH[] = L"/zwmopen/gallery-updates/main/latest.json";
@@ -4887,6 +4888,7 @@ LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wParam, LP
                 L"传输策略：自动选择（推荐）", IDC_SETTINGS_TRANSPORT_STRATEGY,
                 480, 968, 224, 34);
 
+            AddSettingsButton(window, L"设备与权限", IDC_SETTINGS_DEVICE_PERMISSIONS, 40, 1034, 164, 38);
             AddSettingsButton(window, L"关闭", IDC_SETTINGS_CLOSE, 604, 1034, 120, 38);
             // 配置（端口 / 解释器 / 脚本）存在 HKCU 里，第一次打开会自动探测并落盘
             gOnlineConfig = online_service::LoadConfig();
@@ -4981,6 +4983,16 @@ LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wParam, LP
             }
             if (id == IDC_SETTINGS_IOS_SIGNING_SKILL) {
                 OpenIosSigningSkill(window);
+                return 0;
+            }
+            if (id == IDC_SETTINGS_DEVICE_PERMISSIONS) {
+                const std::wstring url = L"http://127.0.0.1:" +
+                    std::to_wstring(gOnlineConfig.port) + L"/device-permissions";
+                if (reinterpret_cast<INT_PTR>(
+                        ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+                    MessageBoxW(window, L"无法打开设备权限页。请检查默认浏览器并重试。",
+                                L"设备与权限", MB_OK | MB_ICONWARNING);
+                }
                 return 0;
             }
             if (id == IDC_SETTINGS_TRANSPORT_STRATEGY) {
