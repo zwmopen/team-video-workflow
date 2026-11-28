@@ -15,7 +15,7 @@ enum ImageProcessing {
     struct Settings {
         var enabled = false
         var strength = 45
-        var strip = false
+        var keepLocation = true
         var selected: [String] = ["exposure", "crf"]
         var readNoise = 8
         var frequencyGain = 8
@@ -27,14 +27,14 @@ enum ImageProcessing {
             let saved = defaults.dictionary(forKey: settingsKey) ?? [:]
             return Settings(enabled: saved["enabled"] as? Bool ?? false,
                             strength: saved["strength"] as? Int ?? 45,
-                            strip: saved["strip"] as? Bool ?? false,
+                            keepLocation: saved["keepLocation"] as? Bool ?? true,
                             selected: saved["selected"] as? [String] ?? ["exposure", "crf"],
                             readNoise: saved["readNoise"] as? Int ?? 8,
                             frequencyGain: saved["frequencyGain"] as? Int ?? 8)
         }
         set {
             defaults.set(["enabled": newValue.enabled, "strength": newValue.strength,
-                          "strip": newValue.strip, "selected": newValue.selected,
+                          "keepLocation": newValue.keepLocation, "selected": newValue.selected,
                           "readNoise": newValue.readNoise, "frequencyGain": newValue.frequencyGain], forKey: settingsKey)
         }
     }
@@ -61,8 +61,9 @@ enum ImageProcessing {
             return op
         }
         let recipe = try JSONSerialization.data(withJSONObject: [
-            "pipelineVersion": "1.0.0", "presetSchemaVersion": 1, "seed": 18031, "format": "png",
-            "metadata": options.strip ? "strip" : "preserve", "strength": options.strength, "operators": stages
+            "pipelineVersion": "1.1.0", "presetSchemaVersion": 1, "seed": 18031, "format": "png",
+            "metadata": "preserve", "preserveSourceLocation": options.keepLocation,
+            "strength": options.strength, "operators": stages
         ], options: [.sortedKeys])
         let preset = String(decoding: recipe, as: UTF8.self)
         var result = ipc_result()

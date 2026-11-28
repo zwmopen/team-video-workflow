@@ -13,7 +13,7 @@
 namespace {
 
 using namespace ipc;
-constexpr char pipeline_version[] = "1.0.0";
+constexpr char current_pipeline_version[] = "1.1.0";
 constexpr std::uint64_t max_input_bytes = 64ULL * 1024 * 1024;
 constexpr std::uint64_t max_preset_bytes = 64ULL * 1024;
 
@@ -88,7 +88,8 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
         while (length <= max_preset_bytes && preset_json[length]) ++length;
         if (length > max_preset_bytes) throw std::invalid_argument("preset exceeds byte limit");
         auto preset = Json::parse(preset_json, preset_json + length);
-        if (!preset.is_object() || preset.value("pipelineVersion", std::string{}) != pipeline_version ||
+        const auto pipeline_version = preset.is_object() ? preset.value("pipelineVersion", std::string{}) : "";
+        if ((pipeline_version != current_pipeline_version && pipeline_version != "1.0.0") ||
             unsigned_value(preset, "presetSchemaVersion", 0, 1, 1) != 1 ||
             !preset.contains("seed") || !preset.at("seed").is_number_unsigned() ||
             !preset.contains("operators") || !preset.at("operators").is_array() ||
@@ -100,6 +101,7 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
             throw std::invalid_argument("output format provider is unavailable");
         }
         const auto policy = preset.value("metadata", std::string("preserve"));
+        const auto preserve_source_location = preset.value("preserveSourceLocation", false);
         if (policy != "strip" && policy != "preserve") throw std::invalid_argument("unsupported metadata policy");
         const auto quality = static_cast<int>(unsigned_value(preset, "quality", 95, 1, 100));
         const auto rounds = unsigned_value(preset, "jpegRounds", 1, 1, 8);
@@ -153,7 +155,7 @@ extern "C" ipc_status ipc_process(const uint8_t* input, size_t size, const char*
             thumbnail = encode(preview, format, 80, JpegOptions{}, checkpoint);
         }
         encoded = write_metadata(encoded, metadata, policy == "strip" ? MetadataPolicy::strip : MetadataPolicy::preserve,
-                                 thumbnail);
+                                 thumbnail, preserve_source_location);
         deadline.check();
         const auto recipe = preset.dump();
         const Json manifest = {

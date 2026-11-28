@@ -275,6 +275,9 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
                 }
                 guard receivedCount > 0 else { throw RemoteRelayError.invalidTask }
                 markRemoteImported(task.transferId)
+                for object in task.objects {
+                    TransferUsageHistory.shared.record(bytes: Int64(object.bytes), channel: .cloud)
+                }
                 DispatchQueue.main.async { [weak library] in
                     library?.finishIncomingTransfer(itemCount: receivedCount)
                 }

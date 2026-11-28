@@ -38,8 +38,6 @@
             android:name=".SettingsActivity"
             android:exported="false"
             android:theme="@style/AppTheme" />
-        <activity android:name=".ProcessingSettingsActivity" android:exported="false" />
-        <activity android:name=".TransferUsageActivity" android:exported="false" />
 
         <activity
             android:name=".UpdateInstallActivity"

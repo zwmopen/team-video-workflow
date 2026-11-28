@@ -44,7 +44,7 @@ final class ProcessingSettingsView: UIViewController {
             }
         }
         rows.addArrangedSubview(text("高级设置", .headline))
-        addSwitch("移除图片附带信息", draft.strip, tag: -1)
+        addSwitch("保留原有拍摄地点", draft.keepLocation, tag: -1)
         addSlider("传感器噪点", value: draft.readNoise, min: 0, max: 100, tag: 1)
         addSlider("亮度细节调整", value: draft.frequencyGain, min: -40, max: 40, tag: 2)
         rows.addArrangedSubview(text("效果预览", .headline))
@@ -103,7 +103,7 @@ final class ProcessingSettingsView: UIViewController {
     @objc private func switchChanged(_ source: UISwitch) {
         switch source.tag {
         case -2: draft.enabled = source.isOn
-        case -1: draft.strip = source.isOn
+        case -1: draft.keepLocation = source.isOn
         default:
             let id = ImageProcessing.operators[source.tag].0
             draft.selected.removeAll { $0 == id }
