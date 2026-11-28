@@ -1243,8 +1243,7 @@ public final class MainActivity extends Activity {
             enteredTrashFromOnline = true;
         }
         showingTrash = true;
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         categorySelector.setVisibility(View.GONE);
         leftModeButton.setImageResource(R.drawable.ic_album_back);
@@ -2565,8 +2564,7 @@ public final class MainActivity extends Activity {
         quickTrashButton.setVisibility(View.GONE);
         showingTrash = false;
         fileMode = true;
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         categorySelector.setVisibility(View.GONE);
         modeButton.setImageResource(R.drawable.ic_album_share);
@@ -3659,7 +3657,7 @@ public final class MainActivity extends Activity {
             setWorkHeaderCollapsed(false, false);
             if (onlineRecycleTabBar != null) onlineRecycleTabBar.setVisibility(View.GONE);
             if (localTrashTabBar != null) localTrashTabBar.setVisibility(View.GONE);
-            if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+            if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
             if (categorySelector != null) categorySelector.setVisibility(View.GONE);
             if (searchBar != null) searchBar.setVisibility(View.GONE);
             if (statusRow != null) statusRow.setVisibility(View.GONE);
@@ -4436,8 +4434,7 @@ public final class MainActivity extends Activity {
         onlineRecyclePageLimit = 30;
         onlineRecycleWorks.clear();
 
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         categorySelector.setVisibility(View.GONE);
         if (onlineRecycleTabBar != null) onlineRecycleTabBar.setVisibility(View.VISIBLE);
