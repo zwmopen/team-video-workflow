@@ -18,6 +18,8 @@ import os
 import sys
 import threading
 import time
+import html
+import secrets
 
 # ------------------------------ 日志轮转（DSH-126） ------------------------------
 #
@@ -640,6 +642,292 @@ def set_gallery_view_state(view_mode: str, updated_by: str = "unknown") -> Dict[
 _LIVE_STUDIO_LOCK = threading.Lock()
 _LIVE_STUDIO_JOBS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 _LIVE_STUDIO_JOB_LIMIT = 30
+_LIVE_ENGINE_CACHE_LOCK = threading.Lock()
+_LIVE_ENGINE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_LOCAL_STATS_LOCK = threading.Lock()
+_LOCAL_STATS_FALLBACK = None
+
+
+def _get_active_transfer_stats_store():
+    global _LOCAL_STATS_FALLBACK
+    bridge = getattr(OnlineGalleryHandler, "bridge", None)
+    if bridge is not None and getattr(bridge, "stats_store", None) is not None:
+        return bridge.stats_store
+    with _LOCAL_STATS_LOCK:
+        if _LOCAL_STATS_FALLBACK is None:
+            from remote_catalog_bridge import LocalTransferStatsStore  # type: ignore
+            local_app = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+            _LOCAL_STATS_FALLBACK = LocalTransferStatsStore(
+                Path(local_app) / "zwm-device-share-hub" / "transfer_stats.json"
+            )
+        return _LOCAL_STATS_FALLBACK
+
+
+def _zhipu_key_file_path() -> Path:
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(local_app) / "zwm-device-share-hub" / "zhipu_api_key.txt"
+
+
+def _get_zhipu_api_key() -> str:
+    env_key = os.environ.get("ZHIPUAI_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    p = _zhipu_key_file_path()
+    try:
+        if p.is_file():
+            return p.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _save_zhipu_api_key(raw_key: str) -> None:
+    cleaned = (raw_key or "").strip()
+    p = _zhipu_key_file_path()
+    if not cleaned:
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError:
+            pass
+    else:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(cleaned, encoding="utf-8")
+    with _LIVE_ENGINE_CACHE_LOCK:
+        _LIVE_ENGINE_CACHE["ts"] = 0.0
+        _LIVE_ENGINE_CACHE["data"] = None
+
+
+def _mask_key(key: str) -> str:
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "*" * len(key)
+    return key[:4] + "..." + key[-4:]
+
+
+def _load_live_lab():
+    lab_dir = Path(__file__).resolve().parents[2] / "live-studio-app" / "experiments" / "live_lab"
+    if lab_dir.is_dir() and str(lab_dir) not in sys.path:
+        sys.path.insert(0, str(lab_dir))
+    import live_lab  # type: ignore
+    return live_lab
+
+
+def _find_gflow_executable() -> Optional[str]:
+    for candidate in (
+        shutil.which("gflow"),
+        os.path.join(os.path.expanduser("~"), ".local", "bin", "gflow.EXE"),
+        os.path.join(os.path.expanduser("~"), ".local", "bin", "gflow.exe"),
+        os.path.join(os.path.expanduser("~"), ".local", "bin", "gflow"),
+    ):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _gflow_subprocess_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    if not (env.get("GFLOW_CLI_BROWSER_PROXY") or env.get("HTTPS_PROXY") or env.get("HTTP_PROXY")):
+        default_proxy = "http://127.0.0.1:17897"
+        env["GFLOW_CLI_BROWSER_PROXY"] = default_proxy
+        env["HTTP_PROXY"] = default_proxy
+        env["HTTPS_PROXY"] = default_proxy
+    return env
+
+
+def _probe_live_engines(force: bool = False) -> Dict[str, Any]:
+    now = time.monotonic()
+    with _LIVE_ENGINE_CACHE_LOCK:
+        cached = _LIVE_ENGINE_CACHE.get("data")
+        ttl = 300.0 if (cached and cached.get("google_flow", {}).get("ready")) else 60.0
+        if not force and cached is not None and (now - float(_LIVE_ENGINE_CACHE.get("ts") or 0.0)) < ttl:
+            return dict(cached)
+
+    zhipu_key = _get_zhipu_api_key()
+    zhipu_info: Dict[str, Any] = {
+        "ready": bool(zhipu_key),
+        "hasKey": bool(zhipu_key),
+        "model": "cogvideox-flash",
+        "keyMasked": _mask_key(zhipu_key),
+    }
+
+    gflow_cmd = _find_gflow_executable()
+    flow_info: Dict[str, Any] = {
+        "ready": False,
+        "installed": bool(gflow_cmd),
+        "command": gflow_cmd or "",
+        "credits": None,
+        "reason": "未安装 gflow CLI" if not gflow_cmd else "",
+    }
+    if gflow_cmd:
+        try:
+            proc = subprocess.run(
+                [gflow_cmd, "credits", "list"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_gflow_subprocess_env(),
+                timeout=30,
+                check=False,
+            )
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            m = re.search(r"Total credits:\s*(\d+)", combined)
+            if proc.returncode == 0 and m:
+                credits = int(m.group(1))
+                flow_info["credits"] = credits
+                flow_info["ready"] = credits > 0
+                flow_info["reason"] = "" if credits > 0 else "Google Flow 积分为 0"
+            else:
+                auth_proc = subprocess.run(
+                    [gflow_cmd, "auth", "status"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=_gflow_subprocess_env(),
+                    timeout=30,
+                    check=False,
+                )
+                auth_out = ((auth_proc.stdout or "") + " " + (auth_proc.stderr or "")).lower()
+                if auth_proc.returncode == 0 and "not" not in auth_out and "expired" not in auth_out:
+                    flow_info["ready"] = True
+                    flow_info["reason"] = ""
+                else:
+                    flow_info["reason"] = (combined or auth_out or "Google Flow 未登录或网络不可达")[:160]
+        except Exception as exc:
+            flow_info["reason"] = str(exc)[:160]
+
+    result = {
+        "local": {"ready": True},
+        "zhipu": zhipu_info,
+        "google_flow": flow_info,
+    }
+    with _LIVE_ENGINE_CACHE_LOCK:
+        _LIVE_ENGINE_CACHE["ts"] = now
+        _LIVE_ENGINE_CACHE["data"] = result
+    return dict(result)
+
+
+class _UrllibZhipuVideos:
+    """Zero-dependency fallback when zhipuai SDK package is absent."""
+
+    def __init__(self, api_key: str, timeout: int = 25):
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def _req(self, url: str, body: Optional[Dict[str, Any]] = None) -> Any:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST" if data is not None else "GET",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def generations(self, model: str, image_url: str, prompt: str):
+        obj = self._req(
+            "https://open.bigmodel.cn/api/paas/v4/videos/generations",
+            {"model": model, "image_url": image_url, "prompt": prompt},
+        )
+        return type("Task", (), {"id": obj.get("id")})()
+
+    def retrieve_videos_result(self, id: str):
+        obj = self._req(f"https://open.bigmodel.cn/api/paas/v4/async-result/{id}")
+        vids = [type("Vid", (), {"url": v.get("url", "")})() for v in (obj.get("video_result") or []) if isinstance(v, dict)]
+        return type("Res", (), {"task_status": obj.get("task_status", ""), "video_result": vids})()
+
+
+def _normalize_ai_clip_mp4(raw_mp4: Path, out_mp4: Path, target_duration: float = 2.2) -> Path:
+    ffmpeg_bin = motion_photo.find_ffmpeg() if motion_photo else shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        shutil.copyfile(raw_mp4, out_mp4)
+        return out_mp4
+    dur = max(1.2, min(3.0, float(target_duration or 2.2)))
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(raw_mp4),
+            "-t",
+            f"{dur:.2f}",
+            "-an",
+            "-vf",
+            "fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ],
+        check=True,
+        timeout=90,
+    )
+    return out_mp4
+
+
+def _run_gflow_i2v(in_path: Path, out_mp4: Path, aspect: str, prompt: str, timeout: int = 180) -> Path:
+    gflow_cmd = _find_gflow_executable()
+    if not gflow_cmd:
+        raise RuntimeError("电脑端未安装 gflow CLI")
+    proc = subprocess.run(
+        [
+            gflow_cmd,
+            "video",
+            "i2v",
+            prompt,
+            "--initial-frame",
+            str(in_path),
+            "--aspect",
+            aspect,
+            "--out-file",
+            str(out_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_gflow_subprocess_env(),
+        timeout=timeout,
+        check=False,
+    )
+    if proc.returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size < 1024:
+        err_msg = ((proc.stderr or "") or (proc.stdout or "")).strip() or f"gflow exit {proc.returncode}"
+        raise RuntimeError(err_msg[:200])
+    return out_mp4
+
+
+def _run_zhipu_i2v(raw_bytes: bytes, ext: str, out_mp4: Path, prompt: str, timeout: int = 180) -> Path:
+    api_key = _get_zhipu_api_key()
+    if not api_key:
+        raise RuntimeError("尚未配置智谱 API Key")
+    lab = _load_live_lab()
+    mime = "image/png" if ext.lower() == ".png" else "image/jpeg"
+    data_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+    try:
+        from zhipuai import ZhipuAI  # type: ignore
+        client = ZhipuAI(api_key=api_key, timeout=20, max_retries=0)
+    except ImportError:
+        client = type("FallbackClient", (), {"videos": _UrllibZhipuVideos(api_key)})()
+    video_url = lab.request_zhipu(data_url, prompt, allow_network=True, client=client, timeout=timeout, poll=4)
+    req = urllib.request.Request(video_url, headers={"User-Agent": "DeviceShareHub/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        out_mp4.write_bytes(resp.read())
+    return out_mp4
 
 
 def _get_live_config_payload() -> Dict[str, Any]:
@@ -659,6 +947,9 @@ def _resolve_live_query_config(query: Dict[str, List[str]]) -> Dict[str, Any]:
     override: Dict[str, Any] = dict(base)
     if query.get("live_mode", [""])[0].strip():
         override["mode"] = query["live_mode"][0].strip()
+        if override["mode"] != base.get("mode") and "handheld_push_drift_v1" in (override["mode"], base.get("mode")):
+            override["ratio"] = 1.116 if override["mode"] == "handheld_push_drift_v1" else 1.018
+            override["duration"] = 2.0 if override["mode"] == "handheld_push_drift_v1" else 1.6
     if query.get("live_ratio", [""])[0].strip():
         override["ratio"] = query["live_ratio"][0].strip()
     if query.get("live_duration", [""])[0].strip():
@@ -3785,6 +4076,7 @@ class WorkScanner:
         # 来源迁移后的旁车文件是非破坏性的溯源补充：不改写原 manifest，
         # 但让手机端读取到统一的原素材地址和逐页对照。metadata.json 作为旧包兜底。
         provenance_data: Dict[str, Any] = {}
+        work_metadata: Dict[str, Any] = {}
         finished_package_work_id = ""
         for aux_name in ("source-provenance.json", "metadata.json"):
             aux_file = os.path.join(dir_path, aux_name)
@@ -3797,6 +4089,8 @@ class WorkScanner:
                     continue
                 if aux_name == "source-provenance.json":
                     provenance_data = aux
+                elif aux_name == "metadata.json":
+                    work_metadata = aux
                 if aux_name == "metadata.json" and aux.get("metadataContract", {}).get("name") == "jianghu-finished-product":
                     canonical = aux.get("canonical", {})
                     finished_package_work_id = str(canonical.get("identity", {}).get("workId") or "")
@@ -4238,6 +4532,7 @@ class WorkScanner:
             "season": manifest_data.get("season") or ("秋季" if any(k in folder_name for k in ["秋", "中秋", "国庆"]) else ("夏季" if any(k in folder_name for k in ["夏", "避暑", "溯溪"]) else ("冬季" if any(k in folder_name for k in ["冬", "年会", "滑雪", "温泉"]) else "四季通用"))),
             "flowType": manifest_data.get("flowType") or ("泛流量游戏攻略" if any(k in folder_name for k in ["游戏", "桌游", "破冰", "冷场"]) else "精准流量团建"),
             "tags": manifest_data.get("tags") or [],
+            "workLabels": project_work_labels(work_metadata, manifest_data, tag_data, provenance_data),
             "pipeline": manifest_data.get("pipeline") or ("CDP双浏览器产线" if "CDP" in folder_name else ("Codex-API产线" if "Codex" in folder_name else "GPT扩展+本地脚本产线")),
             "pipelineBadge": _format_pipeline_badge(folder_name, manifest_data),
             "formattedDate": _format_work_date(created_at_ms),
@@ -4254,6 +4549,73 @@ class WorkScanner:
         }
         self._inspect_cache[cache_key] = (dir_stamp, work_result, slot_diag)
         return dict(work_result)
+
+
+# V1 compact album: a read-only projection of recorded production/classification metadata.
+def project_work_labels(*documents: Any) -> Dict[str, Any]:
+    def obj(value: Any) -> Dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
+    def values(value: Any) -> List[str]:
+        items = value if isinstance(value, list) else [value]
+        return list(dict.fromkeys(
+            item.strip() for item in items if isinstance(item, str)
+            and 0 < len(item.strip()) <= 80
+            and not re.search(r"[:][/][/]|[\r\n=]|(?:sk-|Bearer\s)", item, re.I)
+        ))
+
+    output: Dict[str, Any] = {}
+    for raw in documents:
+        doc = obj(raw)
+        canonical = obj(doc.get("canonical"))
+        production = obj(canonical.get("production"))
+        classification = obj(canonical.get("classification"))
+        candidates = {
+            "generationEngine": (production.get("engineId"), production.get("generationEngine"),
+                                 doc.get("generationEngine")),
+            "productionChannel": (production.get("channelId"), production.get("productionChannel"),
+                                  doc.get("productionChannel")),
+            "seasons": (classification.get("seasons"), classification.get("season"),
+                        doc.get("seasons"), doc.get("season")),
+            "applicableMonths": (classification.get("applicableMonths"), doc.get("applicableMonths")),
+            "flowType": (classification.get("flowType"), doc.get("flowType")),
+            "contentType": (classification.get("contentType"), doc.get("contentType")),
+            "producedAt": (production.get("generatedAt"), production.get("producedAt"),
+                           doc.get("producedAt"), doc.get("completedAt"), doc.get("completedAtUtc")),
+        }
+        for dimension, alternatives in candidates.items():
+            if dimension in output:
+                continue
+            for value in alternatives:
+                if dimension == "applicableMonths":
+                    items = value if isinstance(value, list) else [value]
+                    months = set()
+                    for item in items:
+                        raw_month = str(item).removesuffix("月")
+                        if re.fullmatch(r"0?[1-9]|1[0-2]", raw_month):
+                            months.add(int(raw_month))
+                    if months:
+                        output[dimension] = sorted(months)
+                        break
+                    continue
+                labels = values(value)
+                if not labels:
+                    continue
+                aliases = {
+                    "generationEngine": {"magpie-http": "Magpie", "trueapi-image-direct": "True API",
+                                         "codex-native-imagegen": "Codex 原生"},
+                    "productionChannel": {"Codex native": "Codex"},
+                    "flowType": {"精准流量团建": "精准流量", "泛流量游戏攻略": "泛流量"},
+                }.get(dimension, {})
+                if dimension == "producedAt":
+                    date = next((label for label in labels if re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[T ])", label)), None)
+                    if not date:
+                        continue
+                    output[dimension] = date
+                else:
+                    output[dimension] = list(dict.fromkeys(aliases.get(label, label) for label in labels))
+                break
+    return output
 
 
 # DSH-109：在线相册列表排序键（服务端 /api/online/works?sort=）
@@ -4559,6 +4921,189 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     _phone_sync_lock = threading.Lock()
     _phone_sync_last: Dict[str, float] = {}
     PHONE_SYNC_COOLDOWN = 300.0
+    pairing_csrf = secrets.token_urlsafe(32)
+    lan_read_routes = frozenset({
+        "/api/online/works", "/api/online/categories", "/api/online/filter-options",
+        "/api/online/image", "/api/online/video", "/api/online/live-video",
+        "/api/online/recycle", "/api/online/view-state", "/api/online/transfer-stats",
+    })
+    lan_permissions_lock = threading.Lock()
+    lan_members_expires = 0
+    lan_members = {}
+    lan_nonces = {}
+
+    def _approved_lan_request(self, method, body=None):
+        # Authenticate the specific request without sending a reusable relay token over HTTP.
+        from remote_catalog_bridge import verify_es256_p1363
+        device_id = self.headers.get("X-Album-Device", "")
+        nonce = self.headers.get("X-Album-Nonce", "")
+        signature = self.headers.get("X-Album-Signature", "")
+        timestamp = self.headers.get("X-Album-Time", "")
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id)
+                or not re.fullmatch(r"[A-Fa-f0-9-]{36}", nonce)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{86}", signature)
+                or not re.fullmatch(r"[0-9]{13}", timestamp)):
+            return False
+        now = int(time.time() * 1000)
+        if abs(int(timestamp) - now) > 30000:
+            return False
+        cls = type(self)
+        key = (device_id, nonce)
+        with cls.lan_permissions_lock:
+            if cls.lan_members_expires <= now:
+                cls.lan_members = {}
+                cls.lan_members_expires = now + 2000
+                if self.bridge:
+                    try:
+                        status, _, raw = self.bridge._http("/v1/devices",
+                            token=self.bridge.ensure_session(), timeout=4)
+                        if status == 200:
+                            cls.lan_members = {d["deviceId"]: d["signingPublicKey"] for d in json.loads(raw)["devices"]
+                                if d.get("role") == "member" and d.get("remoteAllowed")
+                                and not d.get("revoked") and d.get("signingPublicKey")}
+                            cls.lan_members_expires = now + 15000
+                    except (OSError, ValueError, KeyError, RuntimeError):
+                        pass
+            pub = cls.lan_members.get(device_id)
+            if not pub or key in cls.lan_nonces:
+                return False
+            payload = {"method": method, "targetHash": hashlib.sha256(self.path.encode("utf-8")).hexdigest(), "deviceId": device_id,
+                       "time": int(timestamp), "nonce": nonce}
+            if body is not None:
+                payload["bodyHash"] = hashlib.sha256(body).hexdigest()
+            if not verify_es256_p1363(pub, payload, signature):
+                return False
+            if len(cls.lan_nonces) >= 1024:
+                cls.lan_nonces = {k: expiry for k, expiry in cls.lan_nonces.items() if expiry > now}
+                if len(cls.lan_nonces) >= 4096:
+                    return False
+            cls.lan_nonces[key] = now + 65000
+            return True
+
+    def _local_admin_request(self):
+        from ipaddress import ip_address
+        host = self.headers.get("Host", "").lower()
+        port = getattr(self.server, "server_port", DEFAULT_PORT)
+        origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", f"http://[::1]:{port}"}
+        return (ip_address(self.client_address[0]).is_loopback
+                and "http://" + host in origins
+                and self.headers.get("Origin", "http://" + host) in origins
+                and self.headers.get("Sec-Fetch-Site", "") not in ("cross-site", "same-site"))
+
+    def _allow_gallery_request(self, path, method):
+        if method == "GET" and path == "/api/online/ping":
+            return True
+        if (method == "POST" and path == "/api/online/remote-enroll"
+                and self._is_trusted_lan_client()):
+            return True
+        if self._local_admin_request():
+            return True
+        if (method == "GET" and path in self.lan_read_routes and self._is_trusted_lan_client()
+                and self._approved_lan_request("GET")):
+            return True
+        # Reset must additionally authenticate its body before reading or modifying work state.
+        if method == "POST" and path == "/api/online/reset-work" and self._is_trusted_lan_client():
+            return True
+        if method == "GET" and path in ("/", "/api/online/status"):
+            self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery", "approvalRequired": True})
+        else:
+            self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                 "message": "此设备需经电脑批准，通过远程相册访问作品"})
+        return False
+
+    def _pairing_page(self):
+        with AUTHORIZED_DEVICES_LOCK:
+            devices = load_authorized_devices()
+        cloud_status = ""
+        cloud_devices = {}
+        if self.bridge:
+            try:
+                status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
+                if status != 200:
+                    raise OSError(f"HTTP {status}")
+                cloud_devices = {item["deviceId"]: item for item in json.loads(raw)["devices"]
+                                 if item.get("role") == "member" and not item.get("revoked")}
+            except (OSError, ValueError, KeyError, RuntimeError):
+                cloud_status = '<p role="status">暂时无法读取云端授权，请刷新重试。</p>'
+        rows = []
+        for device_id in dict.fromkeys((*cloud_devices, *devices)):
+            item = devices.get(device_id, {})
+            cloud = cloud_devices.get(device_id)
+            key = item.get("approval_key")
+            if not key and cloud is None:
+                continue
+            checked = bool(cloud.get("remoteAllowed")) if cloud is not None else bool(item.get("approved_at"))
+            button = "暂停授权" if checked else "批准"
+            action = "disable" if checked else "approve"
+            name = html.escape(str((cloud or {}).get("name") or item.get("device_name", "手机相册")))
+            fingerprint = html.escape(key[:12]) if key else "历史配对"
+            state = "已授权" if checked else ("未授权" if cloud is not None else "待批准")
+            kind = "cloud" if cloud is not None else "local"
+            form = (
+                '<form method="post" action="/device-permissions">'
+                f'<input type="hidden" name="csrf" value="{self.pairing_csrf}">'
+                f'<input type="hidden" name="device" value="{html.escape(device_id, quote=True)}">'
+                f'<input type="hidden" name="kind" value="{kind}">'
+                f'<input type="hidden" name="action" value="{action}"><button>{button}</button></form>'
+            )
+            rows.append(f"<tr><td>{name}</td><td>{fingerprint}</td>"
+                        f"<td>{state}</td><td>{form}</td></tr>")
+        body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                '<title>团队工作相册 · 设备权限</title><style>body{font:16px system-ui;margin:3rem auto;'
+                'max-width:48rem;padding:0 1rem;color:#202723}table{width:100%;border-collapse:collapse}'
+                'th,td{padding:.8rem;text-align:left;border-bottom:1px solid #e3e8e5}button{padding:.45rem .8rem}'
+                '</style><h1>设备权限</h1><p>请核对本人设备再批准。已配对设备可暂停或恢复远程访问。</p>'
+                + cloud_status +
+                '<table><thead><tr><th>设备</th><th>公钥指纹</th><th>状态</th><th>操作</th></tr></thead>'
+                '<tbody>' + ("".join(rows) or '<tr><td colspan="4">暂无配对申请</td></tr>') + '</tbody></table>')
+        data = body.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _pairing_change(self):
+        try:
+            count = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            return self.send_json(400, {"ok": False})
+        if not 0 < count <= 2048:
+            return self.send_json(400, {"ok": False})
+        form = urllib.parse.parse_qs(self.rfile.read(count).decode("utf-8", "replace"))
+        if not secrets.compare_digest(form.get("csrf", [""])[0], self.pairing_csrf):
+            return self.send_json(403, {"ok": False})
+        device_id = form.get("device", [""])[0]
+        is_cloud_device = form.get("kind", [""])[0] == "cloud"
+        action = form.get("action", [""])[0]
+        if action not in ("approve", "disable"):
+            return self.send_json(400, {"ok": False})
+        with AUTHORIZED_DEVICES_LOCK:
+            devices = load_authorized_devices()
+            device = devices.get(device_id)
+            if not is_cloud_device and (not device or not device.get("approval_key")):
+                return self.send_json(404, {"ok": False})
+            if self.bridge:
+                quote = urllib.parse.quote(device_id, safe="")
+                try:
+                    status, _, _ = self.bridge._http(f"/v1/devices/{quote}/remote", "POST",
+                        json_body={"allowed": action == "approve"}, token=self.bridge.ensure_session(), timeout=5)
+                except (OSError, RuntimeError):
+                    status = 0
+                if status != 200 and (is_cloud_device or status != 404):
+                    return self.send_json(502, {"ok": False, "message": "暂时无法更新云端授权，请重试"})
+            elif is_cloud_device:
+                return self.send_json(503, {"ok": False, "message": "云端授权服务不可用"})
+            if device and device.get("approval_key"):
+                device["approved_at"] = int(time.time()) if action == "approve" else 0
+                save_authorized_devices(devices)
+        with type(self).lan_permissions_lock:
+            type(self).lan_members_expires = 0
+        self.send_response(303)
+        self.send_header("Location", "/device-permissions")
+        self.end_headers()
 
     def address_string(self):
         # 彻底消除内网 DNS 反解造成的 9.5 秒网络雪崩与假死！
@@ -4914,6 +5459,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+        if not self._allow_gallery_request(path, "GET"):
+            return
+        if path == "/device-permissions":
+            return self._pairing_page()
 
         if path == "/api/online/ping":
             # 极速轻量探活端点：纯内存响应，完全与耗时图片 I/O 与全盘扫描隔离
@@ -4967,7 +5516,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             data = {
                 "ok": True,
                 "server": "DeviceShareHub-OnlineGallery",
-                "version": "1.2.8",
+                "version": "1.2.18",
                 "ip": ip,
                 "port": self.server.server_port,
                 "totalWorks": total_works,
@@ -5042,11 +5591,24 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if OnlineGalleryHandler.bridge is not None:
                 self.send_json(200, OnlineGalleryHandler.bridge.get_combined_transfer_stats())
             else:
-                self.send_json(200, {"ok": False, "error": "RemoteCatalogBridge 未启动"})
+                snap = _get_active_transfer_stats_store().snapshot()
+                self.send_json(200, {
+                    "ok": True,
+                    "local": snap,
+                    "cloud": None,
+                    "devices": snap.get("devices") or [],
+                    "warnings": [],
+                    "quotaAlert80": False,
+                })
             return
 
         if path == "/api/online/live-config":
             self.send_json(200, {"ok": True, **_get_live_config_payload()})
+            return
+
+        if path == "/api/online/live-engine-status":
+            force = query.get("refresh", [""])[0] in ("1", "true", "yes")
+            self.send_json(200, {"ok": True, "engines": _probe_live_engines(force=force)})
             return
 
         if path == "/api/online/live-export":
@@ -6449,20 +7011,54 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if not self._allow_gallery_request(path, "POST"):
+            return
+        if path == "/device-permissions":
+            return self._pairing_change()
 
         if path == "/api/online/remote-enroll":
             if OnlineGalleryHandler.bridge is None:
                 self.send_json(503, {"ok": False, "error": "远程中继桥接未启动"})
                 return
             content_length = int(self.headers.get("Content-Length", 0))
+            if not 0 < content_length <= 8192:
+                return self.send_json(400, {"ok": False, "error": "申请格式无效"})
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
                 req = json.loads(raw_body) if raw_body.strip() else {}
+                device_id = str(req.get("deviceId") or "").strip()
+                device_name = str(req.get("deviceName") or "手机相册").strip()[:48]
+                signing_key = req.get("signingPublicKey")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id) or not isinstance(signing_key, dict):
+                    return self.send_json(400, {"ok": False, "error": "设备身份无效"})
+                if (set(signing_key) != {"kty", "crv", "x", "y"} or signing_key.get("kty") != "EC"
+                        or signing_key.get("crv") != "P-256" or any(not isinstance(signing_key.get(k), str)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{43}", signing_key[k]) for k in ("x", "y"))):
+                    return self.send_json(400, {"ok": False, "error": "设备公钥无效"})
+                key = hashlib.sha256(json.dumps(signing_key, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                with AUTHORIZED_DEVICES_LOCK:
+                    devices = load_authorized_devices()
+                    item = devices.get(device_id, {})
+                    if item.get("approval_key") and item["approval_key"] != key:
+                        return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
+                    if not item.get("approval_key"):
+                        cutoff = int(time.time()) - 24 * 60 * 60
+                        devices = {did: device for did, device in devices.items()
+                                   if not device.get("approval_key") or device.get("approved_at")
+                                   or device.get("requested_at", 0) >= cutoff}
+                        if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
+                            return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
+                        devices[device_id] = {"device_name": device_name, "approval_key": key, "approved_at": 0,
+                                              "requested_at": int(time.time())}
+                        save_authorized_devices(devices)
+                    if not item.get("approved_at"):
+                        return self.send_json(403, {"ok": False, "code": "approval_pending",
+                                                    "message": "请在电脑的设备权限页面批准"})
                 enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
-                    device_id=str(req.get("deviceId") or "").strip(),
-                    device_name=str(req.get("deviceName") or "手机相册").strip(),
-                    signing_pub_jwk=req.get("signingPublicKey"),
-                    agreement_pub_jwk=req.get("agreementPublicKey"),
+                    device_id=device_id,
+                    device_name=device_name,
+                    signing_pub_jwk=signing_key,
+                    agreement_pub_jwk=signing_key,
                 )
                 self.send_json(200, enrolled)
             except ValueError as ve:
@@ -6698,6 +7294,15 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if path == "/api/online/live-config":
             return self._handle_live_config_post()
 
+        if path == "/api/online/live-engine-config":
+            return self._handle_live_engine_config_post()
+
+        if path == "/api/online/live-generate":
+            return self._handle_live_generate_post()
+
+        if path == "/api/online/transfer-stats/report":
+            return self._handle_transfer_stats_report_post()
+
         if path == "/api/online/live-process":
             return self._handle_live_process_post()
 
@@ -6863,13 +7468,22 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/online/reset-work":
-            content_length = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
-                req = json.loads(raw_body)
-            except Exception:
-                self.send_error(400, "Invalid JSON")
-                return
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                content_length = 0
+            if not 0 < content_length <= 8192:
+                return self.send_json(400, {"ok": False, "message": "重置请求格式无效"})
+            body = self.rfile.read(content_length)
+            if not self._local_admin_request() and not self._approved_lan_request("POST", body):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑相册批准这台手机，再重置作品状态"})
+            try:
+                req = json.loads(body)
+            except (ValueError, UnicodeError):
+                req = None
+            if not isinstance(req, dict) or not isinstance(req.get("workId"), str):
+                return self.send_json(400, {"ok": False, "message": "重置请求缺少作品编号"})
 
             work_id = req.get("workId", "").strip()
             if not work_id:
@@ -7502,6 +8116,132 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         motion_photo.save_live_config(req)
         self.send_json(200, {"ok": True, **_get_live_config_payload()})
 
+    def _is_trusted_lan_client(self) -> bool:
+        try:
+            host = (self.client_address[0] if self.client_address else "").strip()
+            if not host:
+                return False
+            if host in ("127.0.0.1", "::1", "localhost"):
+                return True
+            import ipaddress
+            ip = ipaddress.ip_address(host)
+            return ip.is_loopback or ip.is_private
+        except Exception:
+            return False
+
+    def _handle_live_engine_config_post(self) -> None:
+        if not self._is_trusted_lan_client():
+            self.send_json(403, {"ok": False, "error": "仅允许本机或局域网受信任设备修改引擎凭证"})
+            return
+        req = self._read_json_body()
+        if req is None:
+            return
+        if "zhipuApiKey" in req:
+            _save_zhipu_api_key(str(req.get("zhipuApiKey") or ""))
+        self.send_json(200, {"ok": True, "engines": _probe_live_engines(force=True)})
+
+    def _handle_transfer_stats_report_post(self) -> None:
+        if not self._is_trusted_lan_client():
+            self.send_json(403, {"ok": False, "error": "仅允许局域网/本机设备上传统计"})
+            return
+        req = self._read_json_body()
+        if req is None:
+            return
+        channel = str(req.get("channel") or "lan").strip().lower()
+        bytes_count = max(0, int(req.get("bytes") or 0))
+        objects = max(0, int(req.get("objects") or 1))
+        device_id = str(req.get("deviceId") or "").strip()
+        device_name = str(req.get("deviceName") or "").strip()
+        store = _get_active_transfer_stats_store()
+        store.record(
+            channel=channel,
+            bytes_count=bytes_count,
+            objects=objects,
+            device_id=device_id,
+            device_name=device_name,
+        )
+        self.send_json(200, {"ok": True})
+
+    def _handle_live_generate_post(self) -> None:
+        if motion_photo is None:
+            self.send_json(200, {"ok": False, "fallback": "local", "reason": "motion_photo 模块未加载"})
+            return
+        req = self._read_json_body()
+        if req is None:
+            return
+        engine = str(req.get("engine") or "").strip().lower()
+        if engine not in ("flow_first", "zhipu_first"):
+            self.send_json(200, {"ok": False, "fallback": "local", "reason": "当前偏好为本地处理"})
+            return
+        b64_data = str(req.get("imageBase64") or "").strip()
+        if not b64_data:
+            self.send_json(400, {"ok": False, "fallback": "local", "reason": "缺少图片数据"})
+            return
+        try:
+            raw_bytes = base64.b64decode(b64_data, validate=False)
+        except Exception:
+            self.send_json(400, {"ok": False, "fallback": "local", "reason": "图片 Base64 解码失败"})
+            return
+        if not raw_bytes or len(raw_bytes) > 25 * 1024 * 1024:
+            self.send_json(400, {"ok": False, "fallback": "local", "reason": "图片大小超过 25 MB 限制"})
+            return
+
+        lab = _load_live_lab()
+        prompt = str(req.get("prompt") or "").strip() or lab.DEFAULT_LIVE_PROMPT
+        raw_name = os.path.basename(str(req.get("name") or "photo.jpg"))
+        ext = os.path.splitext(raw_name)[1].lower()
+        if ext not in (".jpg", ".jpeg", ".png"):
+            ext = ".jpg"
+        try:
+            duration = float(req.get("duration") or 2.2)
+        except Exception:
+            duration = 2.2
+
+        with tempfile.TemporaryDirectory(prefix="zwm_live_ai_") as tmpdir_str:
+            tmpdir = Path(tmpdir_str)
+            in_path = tmpdir / f"cover{ext}"
+            in_path.write_bytes(raw_bytes)
+
+            # Convert PNG to clean JPEG cover if needed for lossless Motion Photo embedding
+            cover_path = in_path
+            aspect = "9:16"
+            try:
+                from PIL import Image  # type: ignore
+                with Image.open(in_path) as im:
+                    aspect = "9:16" if im.height >= im.width else "16:9"
+                    if ext == ".png":
+                        cover_path = tmpdir / "cover_conv.jpg"
+                        im.convert("RGB").save(cover_path, format="JPEG", quality=98)
+            except Exception:
+                pass
+
+            raw_mp4 = tmpdir / "raw_ai.mp4"
+            norm_mp4 = tmpdir / "norm_ai.mp4"
+            motion_out = tmpdir / "motion.jpg"
+            try:
+                if engine == "flow_first":
+                    _run_gflow_i2v(cover_path, raw_mp4, aspect=aspect, prompt=prompt)
+                    provider = "google_flow"
+                else:
+                    _run_zhipu_i2v(raw_bytes, ext, raw_mp4, prompt=prompt)
+                    provider = "zhipu"
+                _normalize_ai_clip_mp4(raw_mp4, norm_mp4, target_duration=duration)
+                lab.wrap_external_video_with_cover(cover_path, norm_mp4, motion_out)
+                motion_b64 = base64.b64encode(motion_out.read_bytes()).decode("ascii")
+                mp4_b64 = base64.b64encode(norm_mp4.read_bytes()).decode("ascii")
+                self.send_json(200, {
+                    "ok": True,
+                    "provider": provider,
+                    "motionJpegBase64": motion_b64,
+                    "mp4Base64": mp4_b64,
+                })
+            except Exception as exc:
+                self.send_json(200, {
+                    "ok": False,
+                    "fallback": "local",
+                    "reason": str(exc)[:200],
+                })
+
     def _handle_live_process_post(self) -> None:
         if motion_photo is None:
             self.send_json(503, {"ok": False, "error": "motion_photo 模块未加载"})
@@ -8083,7 +8823,8 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     serve_thread.start()
 
     # 启动纯静默 ADB 隧道守护（0 弹窗 0 黑框）
-    start_adb_reverse_daemon(port)
+    if enable_adb:
+        start_adb_reverse_daemon(port)
 
     # 启动局域网信标广播：手机端零扫描、秒级发现，IP 变化自动跟随
     start_lan_beacon(port)
@@ -8105,11 +8846,14 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                 cur = scanner.scan(force=False)
                 return rev, cur, scanner.root
 
-            def _bridge_get_thumb(work_id: str, image_name: str):
+            def _bridge_get_image_path(work_id: str, image_name: str):
                 w_item = scanner.get_work(work_id)
                 if not w_item:
                     return None
-                img_path = scanner.resolve_image_for_work(w_item, image_name)
+                return scanner.resolve_image_for_work(w_item, image_name)
+
+            def _bridge_get_thumb(work_id: str, image_name: str):
+                img_path = _bridge_get_image_path(work_id, image_name)
                 if not img_path or not os.path.isfile(img_path):
                     return None
                 return build_thumbnail_bytes(img_path, os.path.getmtime(img_path))
@@ -8123,6 +8867,10 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                 get_works_fn=_bridge_get_works,
                 get_thumb_fn=_bridge_get_thumb,
                 mark_work_used_fn=_bridge_mark_used,
+                get_source_file_fn=_bridge_get_image_path,
+            )
+            bridge.catalog_direct_allowed = lambda device_id: bool(
+                load_authorized_devices().get(device_id, {}).get("approved_at")
             )
             OnlineGalleryHandler.bridge = bridge
             bridge.start()

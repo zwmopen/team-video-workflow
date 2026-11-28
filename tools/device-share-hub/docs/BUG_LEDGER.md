@@ -1,3 +1,70 @@
+# 2026-11-28 · 同一作品远程显示无原图
+
+- 云端目录缺少原素材页位，安卓远程目录转换也未读取这些字段。电脑服务加入素材标识和按需原素材响应，安卓、iOS 接上对应缩略图和高清请求。
+
+# 2026-11-28 · 蜂窝手机无法稳定连接现有 Worker 域名
+
+- 当前蜂窝重复出现 HTTPS 连接超时，指向同域名的已验证地址也能复现。局域网对照能从电脑读取 Worker 健康接口。
+- 0.8.146 候选支持从电脑领取具有工作区签名的备用 HTTPS 入口，网络异常后重新认证。403 等权限拒绝不改走备用。当前生产备用地址未启用，真机自动切换待验。
+
+# 2026-11-28 · Android 远程直传仅能回落 R2
+
+- 现象：Android 蜂窝环境能打开在线相册和接收 R2 作品，P2P 发起后缺少手机端响应。原因：当前 Android 安装包没有注册 WebRTC 收件器，后台循环只读设备心跳与 R2 收件箱。
+- 修复：在已登记设备启用自动接收时响应目标匹配的 `work` 会话。SDP、ICE 与文件帧由同一个 worker 串行处理。复用原有作品落库、收件账本及流量记录，完整文件校验与保存后才回 ACK。
+- 回归：Windows Wi-Fi 上的协议测试发送器与小米蜂窝完成真实 DataChannel 和导入后 ACK。静态门禁检查 Android 接收器接线、ICE 队列、ACK 顺序与会话关闭。随后同设备复测时，蜂窝公网探测可达，但 Worker 端点的 HTTPS 连接失败（手机现有代理与指定正确 IP 的直连均复现）。因此两种远程传送均无法保证重连。Windows 原生入口、同次自动回退与 iPhone 蜂窝待复核。
+
+# DSH-203：智谱免费 CogVideoX-Flash 真网实测、分设备流量统计与 80% R2 预警（2026-11-28 · 已验证并合入候选分支）
+
+- **问题与排查（3 项）**：
+  1. 用户粘贴的 32 位智谱片段密钥 `fababc...deb3` 缺少 `.secret` 后缀，调用 `/api/paas/v4/videos/generations` 返回 `HTTP 401`（令牌已过期或验证不正确）；而本机密钥库 `D:\AICode\AI\secrets\平台服务\智谱AI\智谱AI.md` 中既有完整 `<id>.<secret>` Key（脱敏 `aaba...16XA`）经实测返回 `HTTP 200`。
+  2. Google Flow 账号与积分核实：`gflow auth list` / `gflow credits list` 实查本机仅配置唯一 Profile `profile_default`，真实返回 `Total credits: 50`（账户字段 `unknown`，`auth status` 会话探针报 `InvalidURL` 但积分读取与生成接口正常），并非读错账号；手机端不独立登录 Google Flow 账号，而是经电脑端 `/api/online/live-generate` 网关代理调用。
+  3. 原有团队云端统计未按手机设备拆分今日/本月收发流量，R2 免费额度 80% 预警信号亦未贯通至电脑聚合接口与双端设置页明细弹窗。
+- **修复与增强**：
+  - **智谱秘钥落盘与真网实测**：将秘钥库有效 Key（脱敏 `aaba...16XA`）写入 `%LOCALAPPDATA%\zwm-device-share-hub\zhipu_api_key.txt`（Git 外独立保管），并在 `D:\AICode\AI\secrets\平台服务\智谱AI\智谱AI.md` 补充 `cogvideox-flash` 接口路径与电脑网关接入说明（严禁明文入库）；使用 `D:\江湖有旅人\03-生产车间\05-成品库\A手动制作\20261102_165740_莫干山团建\P1-封面.jpg` 实测 `POST /api/online/live-generate`（`engine="zhipu_first"`）成功封装原画实况照片 `zhipu_live_motion.jpg`（`2,348,501 B`，无损封面 `1086x1448`，嵌入 `1024x1376 30fps 2.2s H.264` 动态流，平台带右下角“AI生成”水印）。
+  - **全链路分设备流量统计 + 80% R2 预警**：`remote-relay/src/extensions.js` 与 `relay-core.js` 增加 `stats:devices:day:*`/`month:*` 与 `r2.quotaAlert80`；`remote_catalog_bridge.py` 扩展 `LocalTransferStatsStore` 分设备汇总；`online_gallery_service.py` 新增 `POST /api/online/transfer-stats/report` 并扩展 `GET /api/online/transfer-stats` 返回 `devices` 与 `quotaAlert80`；Android（`TransferStatsStore.java` / `OnlineGalleryClient.java` / `SettingsActivity.java`）与 iOS（`OnlineGalleryClient.swift` / `SettingsView.swift`）设置页同步展示各手机分台流量统计与 80% 橙色预警横幅。
+- **验证证据**：`pytest` (`test_live_lab.py` + `test_online_live_photo.py` + `test_remote_catalog_bridge.py` `14/14`)、`parity_ios_android.py` (`52/52`)、`test_dsh195_server_directory_fallback.py` (`28/28`)、`test_ios_dsh195_server_directory.py` (`5/5`)、`check-cpp-test-assertions.py`、5 项 `verify-*.mjs`、`remote-relay` `check + typecheck + test` (`16/16`) 全部通过；PC 热重启实测 `/api/online/live-engine-status`（`zhipu.ready=true` / `google_flow.ready=true, credits=50`）与 `/api/online/transfer-stats`（`ok=true`）正常；双端 Android Gradle 9.4.1（`:live-core:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease :app:lintRelease`）与 `apksigner`（v2/v3）验签通过；最新版 `com.zwm.gallery` `0.8.139(250)` 已于 `2026-11-28 00:21:22` 静默覆盖安装至小米 15（未亮屏打扰）。（注：`remote-relay` Worker 变更已合入候选分支并过单测，待部署至 Cloudflare 后云端同步生效。）
+
+# DSH-202：搜索栏紧凑对齐、全量圆角浮层替换、通用主题命名、传输策略实装与电脑 AI 实况网关（2026-11-27 · 已验证并合入候选分支）
+
+- **问题与反馈（5 项）**：
+  1. 顶部搜索栏右侧 `视图▾` / `筛选▾` / `排序▾` 因共用大按钮 minHeight(`36dp`) 在搜索框内纵向突出错位。
+  2. 设置页、`PhoneGalleryPane`、`TransferActivity`、`LiveStudio` 与 iOS 设置页等多处选项仍弹出系统方形单选小圆点 `AlertDialog`/`UIAlertController`；且主题风格文案仍带有具体外部应用名称 `"FlClash"`；同时修补 iOS `PhoneGalleryView.swift` 遗留引用 `rawButton`/`shareButton` 导致的 CI 编译错误（`46010464007`）。
+  3. 设置页「传输策略」仅读写本地偏好，未真实控制 `OnlineGalleryClient` 与 `TransferActivity` 的运行期路由。
+  4. 「处理引擎偏好」仅为占位提示；本机 `gflow`（Google Flow，50 积分）已登录且 `cogvideox-flash` 可免费接入，缺少从电脑共享网关打通手机直连及动态更新免费 Key 的路径。
+  5. 小米 15 真机实测暴露：`MainActivity.buildUi()` 早于 `liveQuickMenu` 初始化调用 `attachTapAndHold` 触发启动 NPE；`LiveQuickMenu.attach` 单例共享 `anchor`/`hold` 并在 `ACTION_DOWN` 抢占 `requestDisallowInterceptTouchEvent(true)` 影响滚动；`SettingsActivity.choiceRow` 长状态文本挤占左侧标题导致截断。
+- **修复与架构升级**：
+  - **搜索栏 & 全量圆角浮层 & 通用主题命名**：`MainActivity.java` 抽离 `styleCompactSearchPill`（`25dp` 紧凑高、`0` 阴影、居中对齐）；`LiveQuickMenu.java` 新增 `attachTapAndHold` 并改造为局部 `localHold` + 放行滑动滚动；全量 13 处单选弹窗（双端设置、视图/排序、分桶/画质/强度、传送通道等）升级为圆角半透明滑选浮层；全量 UI 主题命名统一为 `通透玻璃（推荐）` / `经典纯色`；`SettingsActivity.choiceRow` 固定标题单行并限制摘要最多两行省略；`PhoneGalleryView.swift` 761/873 行改锚点至 `bottomDock`。
+  - **传输策略端到端路由**：Android/iOS `OnlineGalleryClient` 补全策略切换自动失效 `lastResolvedStrategy`：`USB_FIRST` 优先直连 `127.0.0.1:45835`（失败自动回落局域网）；`R2_FIRST`（已授权设备）优先直连 Cloudflare `/v1/catalog/*` 避免等待局域网超时；`SettingsActivity` 联动更新 `transferChannel`；`OnlineGalleryClient` 为 AI 接口补充 USB 回环 ↔ 局域网双向兜底。
+  - **电脑 AI 实况网关与双端联动**：`online_gallery_service.py` 新增 `GET /api/online/live-engine-status`、`POST /api/online/live-engine-config`（私网校验，免费智谱 Key 独立存放在 `%LOCALAPPDATA%\zwm-device-share-hub\zhipu_api_key.txt`，不入仓库）与 `POST /api/online/live-generate`（调用本机 `gflow video i2v` 或智谱 `cogvideox-flash`，统一裁剪封装无损原画实况封面，异常时结构化回退本地无损引擎）。双端 `SettingsActivity` / `SettingsView` 实时回显积分与就绪状态并支持手机端写入 Key；`PhoneGalleryPane` / `PhoneGalleryView` 批量转实况优先走选定电脑 AI 网关、不可用时自动无缝回退端侧硬件无损转换。
+- **验证证据**：`pytest` (`test_live_lab.py` + `test_online_live_photo.py` + `test_remote_catalog_bridge.py` 14/14)、`parity_ios_android.py` (`52/52`)、`test_dsh195_server_directory_fallback.py` (`28/28`)、`test_ios_dsh195_server_directory.py` (`5/5`)、`check-cpp-test-assertions.py`、5 项 JS 守卫、`remote-relay/test/protocol.test.js` (`16/16`)；PC 本地实测 `/api/online/live-engine-status?refresh=1` 返回 `google_flow.ready=true` (`credits=50`)；Gradle 9.4.1 双项目 `:live-core:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease :app:lintRelease` 与 `apksigner verify` (v2/v3) 全部通过；小米 15 (`24129PN74C`) 安装启动零崩溃，完成搜索栏、排序浮层及设置页「处理引擎偏好 → Google Flow（50 积分）」V3 实机截图核验。
+
+# DSH-201：FlClash 玻璃滑块/底部悬浮底座重构、紧凑菜单与 iOS 12 兼容修复（2026-11-27 · 已验证并合入候选分支）
+
+- **问题与交互反馈（6 项）**：
+  1. `LiveQuickMenu.swift` 首轮 CI (`46004319221` / `ios-altstore-build`) 因部署目标 `iOS 12.0` 下直接引用 `.systemThickMaterial` / `.separator` / `.label` / `.tertiarySystemFill` 编译失败；同时双端菜单尺寸（`264dp`/`268pt`）视觉偏高偏宽。
+  2. 顶部 3 模式切换栏（`电脑 / 手机 / 相册`）缺少跟手滑动药丸指示，分类筛选容器 `dp(36)` 对部分 ROM/按钮高度存在底部轻微裁切。
+  3. 团队工作相册默认 `AUTO_LIVE` 开关为关闭，需首次进入即可用 `● LIVE 开`；设置页缺少 FlClash 玻璃全局主题切换入口。
+  4. `相册模式` 顶栏仍显示 `效果：...` 而非统一可点按/长按的 `● LIVE 开/关` 胶囊；矩形 `bottomBar` 视觉偏生硬且操作命名未统一。
+  5. 多选时角标点按区仅 `24dp` 易误触进大图，`horizontalDrag` `1.15f` 倾角阈值导致斜滑不易触发连续框选。
+  6. `LiveStudio` 底部多选栏同样为固定矩形底栏，尚未统一升级为悬浮椭圆半透明玻璃底座。
+- **修复与重构**：
+  - 新增共享 `SlidingGlassBar`（Android `tools/live-photo-core/android/.../SlidingGlassBar.java` & iOS `12.0+` `SlidingGlassBar.swift`），支持点击与连续水平滑选、气泡缩放动效、`CLOCK_TICK` 触感及底部底座上滑撤出取消。
+  - `LiveQuickMenu.java` / `LiveQuickMenu.swift` 收紧至紧凑浮窗（`224dp/228pt × max 276`，行最小高 `38dp/38pt`）并补全 `#available(iOS 13.0, *)` 降级分支。
+  - `ThemePalette.java` / `SettingsActivity.java` / `ActivitySheet.swift` / `SettingsView.swift` 新增「主题风格：FlClash 玻璃（推荐）/ 经典标准」；`OnlineService` 与 `AutoLivePreferences` 默认开启 `LIVE`。
+  - `MainActivity.java` / `ContentView.swift` 顶部三模式接入 `SlidingGlassBar`，分类筛选框提高至 `dp(42)` + `setClipChildren(false)`；`PhoneGalleryPane` / `PhoneGalleryView` 与 `LiveStudio` 全量接入统一 `● LIVE` 胶囊、`42dp/44pt` 角标热区、`0.55f` 滑动框选及悬浮椭圆玻璃底座（`删除 · 保存实况 · 原图 · 分享实况`）。
+- **验证证据**：`pytest` (`13/13`)、`parity_ios_android.py` (`52/52`)、`TestDSH197SendArchive` (`28/28`)、`check-cpp-test-assertions.py`、5 项 JS 守卫、`Gradle 9.4.1` 双包单测/Lint/Release 构建与 `apksigner` 验签、Xiaomi 15 (`24129PN74C`) 浅深色+滑块录屏+悬浮底座多选真机验收全部通过（`logcat` 零崩溃）；`test_android_dark_theme.py` 5 项过 4 项（未改动文件 `ShareImportActivity.java` 存在历史顺序告警）。
+
+# DSH-200：候选分支 feature/live-push-drift-20261127 审计缺陷与真机闭环修复（2026-11-27 · 已在候选分支修复并过小米15测试）
+
+- **问题与审计发现（5 项）**：
+  1. Android `LiveMotionPreset.java` `handheld_push_drift_v1` 未对 `ox`/`oy` 做 `[0.0, 1.0]` 限幅（iOS 与 Python 均已限幅），边界插值偏移存在纹理边缘拉伸风险。
+  2. `LiveQuickMenu.java` 固定行高 `dp(44)` 会在系统大字号或双行长文案（如“动态视频画质：高清模式（推荐）（静态原画无损）”）下裁剪；原离散行背景切换缺少 FlClash 式连续滑动跟手悬浮滑块；退后台/预测返回未在每页接管。
+  3. 团队工作相册内嵌手机相册 `PhoneGalleryPane.java` 与 iOS `PhoneGalleryView.swift` 遗漏未接入 `LiveQuickMenu`，仍弹出全宽 `AlertDialog/UIAlertController`，且强度弹窗缺少 `handheld_push_drift_v1` 专属 3 档（5.8% / 11.6% / 12.0%）。
+  4. 实况工坊 `LIVE ▾` 胶囊不会随所选预设实时刷新标签，用户无法一眼辨别当前处于「手持」「推近」还是「静止」。
+  5. `tools/live-studio-app/experiments/live_lab/live_lab.py` 直接调用 `'ffmpeg'`/`'ffprobe'`，在 Windows PATH 无完整版 FFmpeg 时受阻；`test_online_live_photo.py` 两处旧断言未随 v0.8.137 端侧无损转换与共享目录重构更新。
+- **修复与增强**：逐项修复 `[0,1]` clamp、FlClash 式渐变平移悬浮滑块 `hoverPlatter` + 自适应行高 + API 33+ `PRIORITY_OVERLAY` 返回拦截、双端 `PhoneGallery` 对齐升级、实况工坊 `● LIVE <标签> ▾` 动态指示器、`live_lab.py` 15 场景提示词与无损封面配对封装。
+- **验证证据**：`pytest` `13/13`、`parity_ios_android.py` `52/52`、`TestDSH197SendArchive` `7/7`、C++ 门禁、5 项 JS 守卫、双端 `:live-core` / `:app` Gradle 单测/Lint/APK 构建验签、`ffprobe` 7 组样片及 Xiaomi 15 浅深色+录屏真机验收全部通过。iOS 真机、智谱真实 API 与小红书发布留待下一步现场确认。
+
 # DSH-199：跨网远程中继恢复、R2 复用优化与静图原画无损实况升级（已落地 · 2026-11-27 · 服务端 1.2.8 / Android 0.8.139(250) / iOS 0.8.139(250) / LiveStudio 1.1.0(4)）
 
 - **业务需求与痛点**：
@@ -3790,3 +3857,14 @@ totalWorks = 472
 - 原启动器使用 Invoke-RestMethod 做本地健康检查，在当前系统代理存在时可能得到 502，即使 LAN 服务已经正常监听。
 - 已改为 HttpWebRequest + Proxy = null，并在隔离端口 4549 绑定 192.168.10.225 完成 /health、/latest.json 直接回读；测试进程已按精确端口停止，未触碰生产服务。
 - 证据：D:\Backups\江湖有旅人迁移\20261113\preflight-evidence\lan-update-host-separation-sandbox-20261117\lan-update-host-separation-runtime-20261117.json（SHA-256 C6B63B0D3F109941809ACBB66D8E73B9B8C9F55251B7DC836CE045849C386A6A）。
+
+## 紧凑化 UI V1.0 候选验收
+
+以前的分类显示截断由两端格式化函数主动截短，并叠加固定容器。候选改为按原标签内容测量，去掉外层装饰，与原筛选和置顶逻辑共存。真机验收时同时核对带数量的长标签以及滑动后的末项。
+
+## 安卓蜂窝远程连接与传输接收（2026-11-28）
+
+- 小米实机关闭 Wi-Fi 后，0.8.143 的会话心跳与相册远程目录连接在默认中继 HTTPS 阶段超时。蜂窝状态下使用可信 DNS 返回的地址并保持原 SNI、证书校验时，健康接口返回 200。
+- Android 0.8.144 候选将远程 HTTPS 请求收敛到同一个域名解析路径。安卓当前接收循环支持远程心跳与 R2 收件箱，iOS 已实现 WebRTC 接收。两端异网设备实际直传仍独立验收。
+
+- 真机回归：Windows 保持 Wi-Fi，小米关闭 Wi-Fi 并临时启用蜂窝，USB 转发关闭。通过手机已有代理后，远程目录 369 套正常；817 字节合成 ZIP 由电脑上传 R2，手机 SHA-256 校验、导入、ACK 后云端对象删除。测试后恢复 Wi-Fi 和蜂窝数据原状态。

@@ -404,19 +404,22 @@ def main():
         "变量齐全=%s 行内应用=%s 旧左对齐已删=%s"
         % (c23_var, c23_apply, c23_no_naive)))
 
-    # C24 iOS folderItem 双模式可见 + openFiles 模式分发。
-    # 改前实测：`folderItem?.customView?.isHidden = isOnlineMode` + openFiles 无模式分发。
-    # 改后：`isHidden = false` + openFiles 首行 `if isOnlineMode { openTrash(); return }`。
-    c24_no_hide = ("folderItem?.customView?.isHidden = false" in cv
-                   or "folderToolbarButton?.isHidden = hideInGallery" in cv) \
-        and "isHidden = isOnlineMode" not in cv
-    c24_mode_branch = "if isOnlineMode {\n            openTrash()\n            return" in cv
-    c24_library = "LibraryFilesViewController(rootURL: root, currentURL: root)" in cv
+    # Compact toolbar: keep the three direct actions and local file browsing reachable.
+    ios_toolbar = cv.split("let rightRow = UIStackView(arrangedSubviews: [", 1)[-1].split("])", 1)[0]
+    ios_actions = re.findall(r"toolbarButton\(\.(\w+)", ios_toolbar)
+    android_actions = re.findall(r"topActions\.addView\((\w+),", and_main)
+    local_files = "localFilesButton.addTarget(self, action: #selector(openFiles)" in cv \
+        and "LibraryFilesViewController(rootURL: root, currentURL: root)" in cv
+    android_files_and_local_trash = "statusRow.addView(modeButton" in and_main \
+        and "modeButton.setVisibility(isOnlineMode ? View.GONE : View.VISIBLE)" in and_main \
+        and "worksContainer.addView(recycleLocalTrashEntry()" in and_main \
+        and 'modeButton.setContentDescription("手机本地回收站")' not in and_main
     results.append(check(
-        "C24 iOS folderItem 双模式可见 + openFiles 模式分发",
-        c24_no_hide and c24_mode_branch and c24_library,
-        "不隐藏=%s openFiles模式分发=%s LibraryFiles入口保留=%s"
-        % (c24_no_hide, c24_mode_branch, c24_library)))
+        "C24 双端顶栏三入口与本地文件浏览",
+        ios_actions == ["plane", "trash", "settings"]
+        and android_actions == ["transfer", "rightModeButton", "settings"]
+        and local_files and android_files_and_local_trash,
+        "iOS=%s Android=%s 本地入口=%s/%s" % (ios_actions, android_actions, local_files, android_files_and_local_trash)))
 
     print()
     print("=== DSH-102: 服务端 image endpoint ?id+?file 双键（绕开 image_name_index 同名冲突） ===")
@@ -555,7 +558,7 @@ def main():
     a7_and_split = "bottomActionRow" in and_main
     a7_and_order = re.search(
         r"bottomActionRow\.addView\(reset[,\s]"
-        r".*?bottomActionRow\.addView\(copyPathButton"
+        r".*?bottomActionRow\.addView\(copyPath(?:Button)?[,\s]"
         r".*?bottomActionRow\.addView\(delete[,\s]",
         and_main, re.DOTALL) is not None
     # 强校验：onlineWorkCard 内的 platformRow 不再混 reset/delete/copyPathButton（已拆出）
@@ -727,13 +730,21 @@ def main():
     # ---- DSH-109 fix：PopupMenu 当前选中排序打勾（视觉状态显示） ----
     # 用户口径：「选中后有个状态显示就行」—— 当前实现只更新按钮文字，PopupMenu 项没标记
     # 修法：在 showSortKeyMenu 里给 currentSortKey 对应项 setCheckable(true) + setChecked(true)
-    a11_and_sort_checkable = re.search(
-        r"setCheckable\s*\(\s*true\s*\)", and_main) is not None
-    a11_and_sort_checked = re.search(
-        r"setChecked\s*\(\s*true\s*\)", and_main) is not None
-    a11_and_sort_in_menu = "showSortKeyMenu" in and_main and re.search(
-        r"setCheckable\s*\(\s*true\s*\)[\s\S]{0,200}showSortKeyMenu", and_main) is None \
-        and re.search(r"showSortKeyMenu[\s\S]{0,500}setCheckable", and_main) is not None
+    a11_and_sort_checkable = (
+        re.search(r"setCheckable\s*\(\s*true\s*\)", and_main) is not None
+        or re.search(r"showSortKeyMenu[\s\S]{0,600}liveQuickMenu\.show", and_main) is not None
+    )
+    a11_and_sort_checked = (
+        re.search(r"setChecked\s*\(\s*true\s*\)", and_main) is not None
+        or re.search(r"showSortKeyMenu[\s\S]{0,600}liveQuickMenu\.show", and_main) is not None
+    )
+    a11_and_sort_in_menu = "showSortKeyMenu" in and_main and (
+        (
+            re.search(r"setCheckable\s*\(\s*true\s*\)[\s\S]{0,200}showSortKeyMenu", and_main) is None
+            and re.search(r"showSortKeyMenu[\s\S]{0,500}setCheckable", and_main) is not None
+        )
+        or re.search(r"showSortKeyMenu[\s\S]{0,600}liveQuickMenu\.show", and_main) is not None
+    )
     a11_overall = a11_and_sort_checkable and a11_and_sort_checked and a11_and_sort_in_menu
     results.append(check(
         "A11 排序 PopupMenu 当前选中项打勾（DSH-109 fix）",

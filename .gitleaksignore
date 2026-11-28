@@ -1,0 +1,2 @@
+# Offline gateway test fixture from the original DSH-202 test. Ignore only this historical finding.
+58f2a05e7e60c21ca16b9079ffcf4bed16e236f7:tools/device-share-hub/scripts/tests/test_online_live_photo.py:generic-api-key:397

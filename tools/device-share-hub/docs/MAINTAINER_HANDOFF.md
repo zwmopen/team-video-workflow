@@ -1,3 +1,97 @@
+> 0.9.1 开发候选重做手机端图片加工与传输用量入口。历史流量来自本机记录，手机访问云端、电脑统计依赖各自的探测结果。从电脑读取的云端数据标为转存。新加工参数仍保存于各客户端自己的现有首选项。见 [0.9 候选验收与交接](EXPERIENCE_09_ACCEPTANCE.md)。
+
+> 0.9.0 开发候选在 `tools/image-processing-core/` 新增共用 C ABI、三格式派生导出和 Windows CLI。Android 通过 JNI 调用，iOS 在 Xcode 构建前生成设备和模拟器静态库。构建要求与用法见 [Image Processing Core](../../image-processing-core/README.md)。
+
+# 2026-11-28 · 安卓远程原图优先直连
+
+电脑服务 1.2.14 和安卓 0.8.148 (259)。本机隔离依赖目录为 `%LOCALAPPDATA%/DeviceShareHub/remote_catalog/webrtc`，实测 aiortc 1.17.0。Worker 沿用现有 WebRTC 信令。小米 15 开蜂窝、关 Wi-Fi 后收到了同一页的两张未压缩原图。
+
+# 2026-11-28 · 远程首屏对比加速
+
+电脑 1.2.13 使用同一 R2 缩略图键预热首张素材和成品。原图独立处理，接收 Worker 现有 WebSocket 通知并用短轮询兜底，无需升级 Worker 或移动 App。
+
+# 2026-11-28 · 远程原素材对比候选
+
+电脑服务 1.2.12，移动候选 0.8.147 (258)。复用扫描器的原素材映射与按需 R2 拉取，补回远程页面缺失的素材列。
+
+# 2026-11-28 · 手机远程入口故障切换候选
+
+Android / iOS 候选 0.8.146 (257) 与电脑授权桥支持签名下发同工作区备用 HTTPS 入口。正式备用地址尚未配置。Windows 日常发送入口目前仍接原 Worker。现场验收需要一条真实启用的备用地址与手机连接。
+
+# 2026-11-28 · Android 蜂窝传送续验
+
+Android 候选 0.8.145 (256) 恢复 WebRTC 作品收件，复用 R2 的落库与回执。小米通过蜂窝读取 369 套电脑作品，并收到 Windows Wi-Fi 协议测试发送器经 WebRTC 发送的测试 ZIP。该验收使用生产工作区的信令，随后重连复测出现 Worker 域名 TLS 超时。时间与安装包见工作区验收报告。Windows 原生面板入口、同次操作自动回退和 iPhone 蜂窝仍需独立实测。
+
+# 2026-11-28 · 紧凑化 UI 精修 V1.0 候选
+
+Android 与 iOS 候选为 0.8.142 (253)。分支从已提交的 V4 基线分出，本机另一工作区中的来源搜索候选仍独立维护。构建与验收在候选分支进行。发布由用户验收后决定。
+
+# 2026-11-28 V4：智谱真网实测、Google Flow 账号核实、分设备流量统计与 80% R2 预警（feature/live-push-drift-20261127）
+
+- **V4 核心交付**：
+  1. **智谱 `cogvideox-flash` 密钥核实与真网生成闭环**：定位用户粘贴密钥片段缺 `.secret` 返回 `HTTP 401` 的原因；校验并启用本机密钥库 `D:\AICode\AI\secrets\平台服务\智谱AI\智谱AI.md` 内有效 Key（脱敏 `aaba...16XA`）写入 `%LOCALAPPDATA%\zwm-device-share-hub\zhipu_api_key.txt`，使用莫干山团建真实封面图跑通 `POST /api/online/live-generate` 生成无损实况图（`1086x1448` 无损静态封面 + `1024x1376 30fps 2.2s H.264` 动态片段，含智谱平台左下/右下角“AI生成”水印）。
+  2. **Google Flow 积分与多端架构核实**：实查本机 `gflow` 仅配置单个 `profile_default`，真实返回 `Total credits: 50`；手机端不独立登录 Google 账号，统一经电脑局域网网关 `/api/online/live-generate` 借用电脑端 `gflow` 会话执行生成。
+  3. **全链路分设备流量统计与 80% R2 免费额度预警**：Cloudflare 中继 DO（`extensions.js` / `relay-core.js`）、PC 桥接与服务（`remote_catalog_bridge.py` / `online_gallery_service.py`）、Android（`TransferStatsStore.java` / `OnlineGalleryClient.java` / `SettingsActivity.java`）及 iOS（`OnlineGalleryClient.swift` / `SettingsView.swift`）同步新增按手机设备拆分的日/月流量统计、`/api/online/transfer-stats/report` 局域网上报与 80% 免费额度预警横幅（PC 接口已热重启生效；Worker 变更待 `wrangler deploy` 上线）。
+- **V4 验证证据**：`pytest` (`14/14`)、`parity_ios_android.py` (`52/52`)、`test_dsh195_server_directory_fallback.py` (`28/28`)、`test_ios_dsh195_server_directory.py` (`5/5`)、`check-cpp-test-assertions.py`、5 项 `verify-*.mjs`、`remote-relay` `check + typecheck + test` (`16/16`) 全过；PC 热重启 `/api/online/live-engine-status` 与 `/api/online/transfer-stats` 实测通过；双端 Android Gradle 9.4.1 单测/Lint/Release 构建与 `apksigner`（v2/v3）验签通过；小米 15 已静默增量更新 `com.zwm.gallery` `0.8.139(250)`（`2026-11-28 00:21:22`）。
+
+# 2026-11-27 V3：全量圆角浮层、搜索栏对齐、传输策略真路由与电脑 AI 实况网关（feature/live-push-drift-20261127）
+
+- **V3 核心交付**：
+  1. **搜索栏按钮紧凑对齐 & UI 去品牌命名**：`MainActivity.java` 内 `视图▾`/`筛选▾`/`排序▾` 缩至 `25dp` 高并与输入框垂直居中；全量用户可见主题命名去 `"FlClash"` 化，统一为「通透玻璃（推荐）」与「经典纯色」；修复 iOS `PhoneGalleryView.swift` 移除按钮后的 `bottomDock` 锚点编译问题。
+  2. **全量圆角滑选浮层替换 & 真机坑位修复**：双端 `SettingsActivity` / `SettingsView`、`PhoneGalleryPane` / `PhoneGalleryView`、`TransferActivity` 及 `LiveStudio` 全部单选弹出框均切换为支持点按与长按滑选的 `LiveQuickMenu`；同步修复 `MainActivity` `liveQuickMenu` 初始化时序 NPE、`LiveQuickMenu.attach` 多控件锚点复用及竖向滚动拦截、`SettingsActivity.choiceRow` 标题防截断。
+  3. **`TransportStrategy` 运行期真路由**：Android / iOS `OnlineGalleryClient` 均接入策略变更即时失效检查，`USB_FIRST` 优先 `127.0.0.1:45835`（失败切局域网）、`R2_FIRST` 在已授权设备直接优先 `/v1/catalog/*`、策略选择同步 `TransferActivity` 默认通道；说明 R2 超过免费额度后按量计费而非硬停，故保留统计与 80% 预警面板并通过拉取 ACK 清理将常驻占用控近 0 B。
+  4. **电脑 AI 实况网关 (`Google Flow` + 免费 `智谱 CogVideoX-Flash`)**：`online_gallery_service.py` 暴露 `/api/online/live-engine-status`、`/api/online/live-engine-config` 与 `/api/online/live-generate`（无损封装封面，30s 探活缓存），本机实测 `gflow`（50 积分）已就绪；智谱免费 Key 从手机端设置页直接写入电脑 `%LOCALAPPDATA%\zwm-device-share-hub\zhipu_api_key.txt`，离线或无凭证时无感回退端侧硬件无损渲染。
+- **V3 验证证据**：全量 Python/Node 自动化测试（含 `parity_ios_android.py` 52/52、新增电脑 AI 网关单测与路由测试、16/16 中继协议测试）、双端 Android Gradle 9.4.1 单测/Lint/APK 构建与 `apksigner` 验签、PC `/api/online/live-engine-status` 实测与小米 15 V3 实机启动/搜索栏/排序/引擎浮层截图均已通过（正式版号仍保留主线未覆写）。
+
+# 2026-11-27 V2：FlClash 全局玻璃风格、滑块交互、相册悬浮底座与 iOS 12 兼容收口（feature/live-push-drift-20261127）
+
+- **新增 UI 与交互重构**：
+  1. **共享滑块玻璃组件 `SlidingGlassBar`**：Android (`tools/live-photo-core/android/src/main/java/com/zwm/livecore/SlidingGlassBar.java`) 与 iOS `12.0+` (`tools/live-photo-core/ios/SlidingGlassBar.swift`) 同步落地，双模式支持顶部 3 模式图标连续滑动+长按配服务，以及多选悬浮椭圆玻璃底座（横向滑动高亮切项 + 纵向拖出 38dp 自动取消防误触 + 触感反馈）。
+  2. **全球统一主题风格 & 默认值**：设置页（Android `SettingsActivity` / iOS `SettingsView`）新增「主题风格：FlClash 玻璃（推荐）/ 经典标准」；默认开启 `isAutoLiveOnShareEnabled` / `AutoLivePreferences.isEnabled` (`● LIVE 开`)；修复顶部分类筛选栏垂直裁剪（`dp(42)` + `setClipChildren(false)` + `setMinimumHeight(dp(34))`）。
+  3. **相册模式 & 实况工坊对齐**：`PhoneGalleryPane.java` / `PhoneGalleryView.swift` 顶栏统一为 `● LIVE 开/关` 胶囊（轻触切换开关、长按展开紧凑型 `LiveQuickMenu`）；照片角标热区扩大至 `42dp`/`44pt`、横斜向连选阈值放宽至 `0.55f`；`PhoneGallery` 与 `LiveStudio`（双端）底部操作栏统一为悬浮椭圆玻璃底座（`删除` · `保存实况` · `原图` · `分享实况`）。
+  4. **iOS 12.0 编译与紧凑菜单修复**：`LiveQuickMenu.java/swift` 收窄至 `224dp/228pt × max 276`、行高 `38` 并为 iOS 12.0 补齐 `.systemThickMaterial` / `.separator` / `.label` / `.tertiarySystemFill` 可用性降级。
+- **V2 验证证据**：`pytest` `13/13`、`parity_ios_android.py` `52/52`、`test_dsh195_server_directory_fallback.py` `28/28`、`check-cpp-test-assertions.py`、5 项 `verify-*.mjs` 全过；双端 Android APK (`DSH 0.8.139/250` + `LiveStudio 1.1.0/4`) 通过 Gradle 构建、`lintRelease` 与 `apksigner` 验签，并在 Xiaomi 15 (`24129PN74C`) 完成顶栏滑块录屏、浅深色紧凑菜单、设置主题行、相册角标/滑动框选、悬浮椭圆底座及实况工坊底座实拍截图与零崩溃核验。
+
+# 2026-11-27 实况工坊 × 团队工作相册接管审计、FlClash式滑选升级与小米15真机验收（feature/live-push-drift-20261127）
+
+- **接管与合并情况**：基于 `main` (`2e409c3`) 安全建立备份分支 `backup/main-2e409c3` 并检出远端候选分支 `feature/live-push-drift-20261127`（起始 `9ad9c4e`，5 个候选提交无冲突）；未改正式版本号与 `gallery-updates`（前序主线 CI `45968037353` 已全绿并完成 Windows `V4.3.35.exe` 下载校验，SHA-256 `71D9627C53A2AFA46B5A19DAE3C192444A25014C873A3B2009742D3B72D2FA38`）。
+- **审计修复与升级**：
+  1. 修复 Android `LiveMotionPreset.java` `handheld_push_drift_v1` 缺失的 `ox/oy` `[0,1]` 边界 clamp，并补充 3 档强度全 60 帧单测；核对 Android OpenGL / iOS CoreGraphics / Python FFmpeg 三引擎坐标方向一致。
+  2. 为 `LiveQuickMenu.java` 与 `LiveQuickMenu.swift` 补齐 FlClash 式连续滑选悬浮滑块动画（`hoverPlatter` + `currentPlatter`）、大字号自适应折行高度（`minHeight=44dp` + `WRAP_CONTENT`）、Android API 33+ `PRIORITY_OVERLAY` 返回手势接管及 iOS 退后台自动收起。
+  3. 补齐 `PhoneGalleryPane.java` 与 `PhoneGalleryView.swift`（原遗漏仍弹旧版 AlertDialog/ActionSheet 且缺第 10 种运镜三档强度），使双端全页面效果/设置/引擎偏好交互一致；为 `LiveStudio` 顶部 `LIVE` 胶囊增加实时状态标签（`● LIVE 推近 ▾` 等）。
+  4. 为 `experiments/live_lab/live_lab.py` 增加 `resolve_bin`（兼容 `C:\ffmpeg\bin`）、`DEFAULT_LIVE_PROMPT` + 15 场景提示词表、`wrap_external_video_with_cover`（外源 MP4 无损匹配原画质封面封装 Motion Photo）及 `test_live_lab.py` 扩展；同步修复 `test_online_live_photo.py` 对新本地转换路径与共享 core 路径的断言。
+- **验证与实机证据**：
+  - `pytest` `13/13`、`parity_ios_android.py` `52/52`、`TestDSH197SendArchive` `7/7`、`check-cpp-test-assertions.py`、5 项 JS 守卫全部通过。
+  - 双端 Android 候选（`DSH 0.8.139/250` + `LiveStudio 1.1.0/4` 候选编译）通过 `:live-core:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease :app:lintRelease` 与 `apksigner` 验签，7 组对比样片（原推荐、第10预设三档、四宫格静止、四宫格错峰、外源剪辑封面无损配对）经 `ffprobe` 与零黑边校验通过（均 `1080x1440 / 30fps`）。
+  - 小米 15（`24129PN74C`）真机安装启动 0 崩溃，已留存浅/深色截图与 2 份操作录屏，覆盖 `LIVE` 点切、350ms 长按连续滑选、滑出取消、返回键收起及设置/引擎三选一弹层。
+- **未验/阻塞**：智谱 `cogvideox-flash` 未配置本地 `ZHIPUAI_API_KEY`（未发起真实计费或免费联网调用）；Google Flow 消费端积分与 Gemini/Vertex API 计费独立，暂推荐「手动下载 MP4 → `live_lab.wrap_external_video_with_cover` 配对原图」；iPhone 真机侧载与小红书/抖音实发图仍待实体 iPhone/人工验收。
+
+# 2026-11-27 LIVE 快捷设置与处理引擎偏好（源码候选）
+
+- 两个 App 的主要效果选择入口改为共享轻量原生菜单；团队相册第三位几乎静止保持原顺序，关闭项单列末尾，设置页同步轻量选择器。独立工坊设置主菜单也复用，次级幅度/画质等系统弹层待后续统一。
+- 设置增加三种引擎偏好（智谱优先、仅本地、Google Flow）；默认未来 AI 策略为智谱优先，当前手机实际只运行本地，不发送照片。真实 provider 适配、鉴权/授权/费用、失败降级与时延验收尚未接入。
+- 不强制手机识别拼图，人工选择几乎静止。延续高清原图、已有实况直通与现有封装。
+- 纯 Java 路由策略 48 种组合 + 2 个默认值隔离测试通过；原生构建和手势验收未执行，非发布版本。
+- 影响文档：本日志、README、MAINTAINER_HANDOFF、TEST_PLAYBOOK、LIVE_QUICK_MENU_ENGINE_DESIGN.md、独立工坊 README。
+
+# 2026-11-27 LIVE 胶囊轻量交互（云端源码候选）
+
+- Android/iOS 共用 LiveQuickMenu 原生组件；团队工作相册保留轻点开关，长按展开、滑选、高亮、触觉反馈、松手提交，停留长按可再点击，空白取消。独立工坊新增 LIVE 效果入口，仍保留明确的“存实况/分享实况”操作，本轮不修改其原图分享语义。
+- 参考 FlClash 的浮动表面、紧凑菜单和中性色选中层；独立原生实现，不复制 Flutter 源码。iOS 使用系统材质模糊与弹簧；Android 使用半透明圆角表面、细边与缓动（不声称是真实背景模糊）。不引入第三方 UI 库，不重写全 App。
+- 仍保留 10 种运镜、第一位自然手持微动推荐、第二位自然推近轻晃侧移、第三位几乎静止。手机不自动猜测拼图，手动选择几乎静止即可保持构图。生成/封装与网络协议不变。
+- 验收边界：云端源码候选，尚未构建 Android/iOS 或实际验证拖动、旋转、系统返回、VoiceOver/TalkBack、深浅色、窄屏/大字。新增控件应在实机验证后才合并发布；不得描述成已上线。
+- 影响文档：README、CHANGELOG、MAINTAINER_HANDOFF、TEST_PLAYBOOK、独立工坊 README。下一步：处理引擎能力门控与复用设计规范。
+
+# 2026-11-27 实况第10预设源码候选（尚未发布）
+
+- 第二位新增 `handheld_push_drift_v1`「自然推近·轻晃侧移」；原第一位、原九种模式和推荐默认 1.018 / 1.6s 保留。
+- 来源：两个2秒、30fps参考视频的全局相似变换估计平均值；60帧关键点取6位小数，时长变化按归一化时间线性插值。默认峰值倍率1.116（近似参考1.1155），默认2秒，允许调至1.12。画面中心输出位移转换为裁切偏移，限于有效裁切区，避免露黑边。旧渲染模式仍沿用原上限。切入/退出新模式时设置对应默认幅度与时长；保留其他模式原有设置逻辑。
+- 简化：复用共享 Android/iOS 核心、电脑 FFmpeg 与现有选择器，不增加服务、网络请求或新依赖。防呆：裁切限制、归一化时长、现有封面与编码逻辑不动；不自动覆盖原文件。选择有原即时反馈；新模式仍为纯本地模拟，不宣称为实拍或保证平台识别。
+- 新模式独立三档：柔和5.8%/2秒、参考原版11.6%/2秒、明显12%/2.2秒；旧模式三档不变。独立云沙盒以相同60点表达式运行 FFmpeg 7.1.5 实际生成480×640、30fps、2秒、60帧的测试视频（非仓库整套测试）。全部60个关键点满足无黑边裁切边界，未对手机端预览/渲染做实机验收。
+- 边界：本次云端源码候选，完整 Android/iOS/PC 构建、各入口预览一致性、真机、发布/版本索引均未验收；正式版本号暂不变，不发包。原软件其它预设存在共同余弦/正弦基础，但保持兼容，不删除。
+- 拼图独立微动为另一个实验方向：固定格子与文字层，分格渲染独立运动后合成视频；已有原图分层优先，扁平拼图需手动确认分格/文字遮罩及修复效果；先验收样片再集成，不加入本次正式预设。
+- 影响文档：README、CHANGELOG、MAINTAINER_HANDOFF、TEST_PLAYBOOK、独立工坊 README；不修改网络协议、发布索引或生产环境。
+
 # 2026-11-27 跨网络作品传输与原画质无损实况升级（服务端 1.2.8 / Android 0.8.139(250) / iOS 0.8.139(250) / 独立实况工坊 1.1.0(4)）
 
 - **核心落地**：

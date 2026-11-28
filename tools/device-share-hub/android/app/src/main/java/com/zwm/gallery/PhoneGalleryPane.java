@@ -44,6 +44,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.ImageView;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -131,17 +132,14 @@ final class PhoneGalleryPane {
     private final LinearLayout root;
     private final TextView leftCtrlBtn;
     private final TextView bucketChip;
-    private final TextView effectChip;
+    private final TextView liveStatusChip;
     private final TextView rightCtrlBtn;
+    private final com.zwm.livecore.LiveQuickMenu liveQuickMenu;
     private final LinearLayout permissionCard;
     private final GridView gridView;
     private final TextView scrollDatePill;
     private final PhotoGridAdapter adapter = new PhotoGridAdapter();
-    private final LinearLayout bottomBar;
-    private final Button deleteBtn;
-    private final Button shareRawBtn;
-    private final Button saveLiveBtn;
-    private final Button shareLiveBtn;
+    private final com.zwm.livecore.SlidingGlassBar bottomDock;
 
     private AlertDialog activePreviewDialog;
     private ValueAnimator activeLiveAnimator;
@@ -214,11 +212,15 @@ final class PhoneGalleryPane {
 
         subHeader.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        effectChip = chip("效果：" + shortModeName(OnlineService.getAutoLiveMotionMode(activity)));
-        effectChip.setOnClickListener(v -> showEffectDialog());
+        liveQuickMenu = new com.zwm.livecore.LiveQuickMenu(activity);
+        liveQuickMenu.attachTapAndHold(bucketChip, this::showBucketDialog);
+        liveStatusChip = chip("● LIVE 开");
+        liveStatusChip.setOnClickListener(v -> toggleLiveEnabled());
+        liveQuickMenu.attach(liveStatusChip, this::showEffectDialog);
+        refreshLiveChip();
         LinearLayout.LayoutParams ecLp = new LinearLayout.LayoutParams(-2, -2);
         ecLp.setMargins(0, 0, dp(6), 0);
-        subHeader.addView(effectChip, ecLp);
+        subHeader.addView(liveStatusChip, ecLp);
 
         rightCtrlBtn = chip("多选");
         rightCtrlBtn.setOnClickListener(v -> {
@@ -230,6 +232,14 @@ final class PhoneGalleryPane {
                 adapter.notifyDataSetChanged();
             }
         });
+        ImageButton refreshBtn = new ImageButton(activity);
+        refreshBtn.setImageResource(R.drawable.ic_album_refresh);
+        refreshBtn.setImageTintList(android.content.res.ColorStateList.valueOf(ThemePalette.getTextSecondary(activity)));
+        refreshBtn.setBackgroundColor(Color.TRANSPARENT);
+        refreshBtn.setContentDescription("刷新本机相册");
+        refreshBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        refreshBtn.setOnClickListener(v -> refresh());
+        subHeader.addView(refreshBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         subHeader.addView(rightCtrlBtn, new LinearLayout.LayoutParams(-2, -2));
         root.addView(subHeader);
 
@@ -300,41 +310,34 @@ final class PhoneGalleryPane {
         });
         root.addView(gridContainer, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // Sticky bottom multi-select bar
-        bottomBar = new LinearLayout(activity);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setBackgroundColor(ThemePalette.getCardBg(activity));
-        bottomBar.setPadding(dp(10), dp(10), dp(10), dp(10));
-        bottomBar.setVisibility(View.GONE);
+        // Floating elliptical translucent glass multi-select dock (FlClash style)
+        bottomDock = new com.zwm.livecore.SlidingGlassBar(activity, true);
+        bottomDock.setSegments(new com.zwm.livecore.SlidingGlassBar.Segment[]{
+                new com.zwm.livecore.SlidingGlassBar.Segment("删除", "删除选中照片", null, false, true),
+                new com.zwm.livecore.SlidingGlassBar.Segment("保存实况", "保存实况到相册", null, false, false),
+                new com.zwm.livecore.SlidingGlassBar.Segment("原图", "分享原图", null, false, false),
+                new com.zwm.livecore.SlidingGlassBar.Segment("分享实况", "转换并分享实况", null, true, false)
+        }, 3);
+        bottomDock.setOnSegmentSelectedListener((idx, fromScrub) -> {
+            if (selectedUris.isEmpty()) return;
+            if (idx == 0) {
+                requestDeletePhotos(new ArrayList<>(selectedUris), this::exitSelectionMode);
+            } else if (idx == 1) {
+                confirmWithinShareLimit(new ArrayList<>(selectedUris), "保存实况",
+                        chosen -> startBatchConvert(chosen, false));
+            } else if (idx == 2) {
+                confirmWithinShareLimit(new ArrayList<>(selectedUris), "分享原图",
+                        chosen -> launchSystemShare(chosen, "分享原图"));
+            } else if (idx == 3) {
+                confirmWithinShareLimit(new ArrayList<>(selectedUris), "分享实况",
+                        chosen -> startBatchConvert(chosen, true));
+            }
+        });
+        bottomDock.setVisibility(View.GONE);
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        dockLp.setMargins(dp(14), 0, dp(14), dp(14));
+        gridContainer.addView(bottomDock, dockLp);
 
-        deleteBtn = actionBtn("删除", false);
-        deleteBtn.setTextColor(Color.rgb(220, 38, 38));
-        deleteBtn.setOnClickListener(v -> requestDeletePhotos(new ArrayList<>(selectedUris), this::exitSelectionMode));
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, dp(44), 0.78f);
-        dLp.setMargins(0, 0, dp(6), 0);
-        bottomBar.addView(deleteBtn, dLp);
-
-        shareRawBtn = actionBtn("原图", false);
-        shareRawBtn.setOnClickListener(v -> confirmWithinShareLimit(new ArrayList<>(selectedUris), "分享原图",
-                chosen -> launchSystemShare(chosen, "分享原图")));
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(44), 0.78f);
-        rLp.setMargins(0, 0, dp(6), 0);
-        bottomBar.addView(shareRawBtn, rLp);
-
-        saveLiveBtn = actionBtn("存实况", false);
-        saveLiveBtn.setOnClickListener(v -> confirmWithinShareLimit(new ArrayList<>(selectedUris), "保存实况",
-                chosen -> startBatchConvert(chosen, false)));
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(44), 0.92f);
-        sLp.setMargins(0, 0, dp(6), 0);
-        bottomBar.addView(saveLiveBtn, sLp);
-
-        shareLiveBtn = actionBtn("分享实况", true);
-        shareLiveBtn.setOnClickListener(v -> confirmWithinShareLimit(new ArrayList<>(selectedUris), "分享实况",
-                chosen -> startBatchConvert(chosen, true)));
-        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(0, dp(44), 1.32f);
-        bottomBar.addView(shareLiveBtn, shLp);
-
-        root.addView(bottomBar);
         updateChrome();
     }
 
@@ -342,17 +345,46 @@ final class PhoneGalleryPane {
         return root;
     }
 
+    void refreshLiveChip() {
+        if (liveStatusChip == null) return;
+        boolean enabled = OnlineService.isAutoLiveOnShareEnabled(activity);
+        if (enabled) {
+            liveStatusChip.setText("● LIVE 开");
+            liveStatusChip.setTextColor(ThemePalette.getBrandLightText(activity));
+            liveStatusChip.setBackground(roundWithStroke(
+                    ThemePalette.getBrandLightBg(activity), 16, ThemePalette.getBrandSoftStroke(activity)));
+        } else {
+            liveStatusChip.setText("LIVE 关");
+            liveStatusChip.setTextColor(ThemePalette.getTextMuted(activity));
+            liveStatusChip.setBackground(roundWithStroke(
+                    ThemePalette.getPillBg(activity), 16, ThemePalette.getCardStroke(activity)));
+        }
+    }
+
+    private void toggleLiveEnabled() {
+        boolean next = !OnlineService.isAutoLiveOnShareEnabled(activity);
+        OnlineService.setAutoLiveOnShareEnabled(activity, next);
+        refreshLiveChip();
+        String modeTitle = OnlineService.getAutoLiveMotionTitle(OnlineService.getAutoLiveMotionMode(activity));
+        toast(next ? "已开启实况直出 · " + modeTitle + "（长按滑选效果）" : "已关闭实况直出（长按滑选可快速开启）");
+    }
+
     void onShown() {
-        effectChip.setText("效果：" + shortModeName(OnlineService.getAutoLiveMotionMode(activity)));
+        refreshLiveChip();
+        updateChrome();
         loadGalleryIfPermitted();
     }
 
     void refresh() {
-        effectChip.setText("效果：" + shortModeName(OnlineService.getAutoLiveMotionMode(activity)));
+        refreshLiveChip();
+        updateChrome();
         loadGalleryIfPermitted();
     }
 
     boolean handleBack() {
+        if (liveQuickMenu != null && liveQuickMenu.close()) {
+            return true;
+        }
         if (selectionMode) {
             exitSelectionMode();
             return true;
@@ -443,7 +475,8 @@ final class PhoneGalleryPane {
                     float dy = Math.abs(dragLastY - dragDownY);
                     if (Math.max(dx, dy) > touchSlop) {
                         horizontalDragArmed = false;
-                        if (dx > dy * 1.15f && dragDownPos >= 0 && dragDownPos < visiblePhotos.size()) {
+                        // Relax angle threshold so smooth diagonal/horizontal drags enter Apple Photos-like range selection.
+                        if (dx > dy * 0.55f && dragDownPos >= 0 && dragDownPos < visiblePhotos.size()) {
                             gridView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                             boolean alreadySel = selectedUris.contains(visiblePhotos.get(dragDownPos).uri);
                             startDragSelect(dragDownPos, !alreadySel);
@@ -624,6 +657,10 @@ final class PhoneGalleryPane {
     }
 
     private void updateChrome() {
+        bottomDock.applyAppearance(
+                ThemePalette.isDarkMode(activity),
+                ThemePalette.isFlClashGlassStyle(activity),
+                ThemePalette.getBrandLightText(activity));
         if (selectionMode) {
             int count = selectedUris.size();
             leftCtrlBtn.setVisibility(View.VISIBLE);
@@ -631,21 +668,19 @@ final class PhoneGalleryPane {
             bucketChip.setText("已选 " + count + " 张");
             rightCtrlBtn.setText(count >= visiblePhotos.size() && !visiblePhotos.isEmpty() ? "取消全选" : "全选");
 
-            bottomBar.setVisibility(View.VISIBLE);
+            bottomDock.setVisibility(View.VISIBLE);
+            gridView.setPadding(dp(2), 0, dp(2), dp(86));
             boolean hasAny = count > 0;
-            float alpha = hasAny ? 1f : 0.45f;
-            for (Button b : new Button[]{deleteBtn, shareRawBtn, saveLiveBtn, shareLiveBtn}) {
-                b.setEnabled(hasAny);
-                b.setAlpha(alpha);
+            for (int i = 0; i < 4; i++) {
+                bottomDock.setSegmentEnabled(i, hasAny);
             }
-            deleteBtn.setText(hasAny ? "删除 (" + count + ")" : "删除");
-            shareLiveBtn.setText(hasAny ? "分享实况 (" + count + ")" : "分享实况");
         } else {
             leftCtrlBtn.setVisibility(View.GONE);
             bucketChip.setBackground(roundWithStroke(ThemePalette.getCardBg(activity), 16, ThemePalette.getCardStroke(activity)));
             bucketChip.setText((activeBucket.isEmpty() ? "全部照片" : activeBucket) + " ▾");
             rightCtrlBtn.setText("多选");
-            bottomBar.setVisibility(View.GONE);
+            bottomDock.setVisibility(View.GONE);
+            gridView.setPadding(dp(2), 0, dp(2), dp(6));
         }
     }
 
@@ -777,71 +812,71 @@ final class PhoneGalleryPane {
             if (k.equals(activeBucket)) checked = i;
             labels[i] = (k.isEmpty() ? "全部照片" : k) + "（" + counts.get(k) + "）";
         }
-        new AlertDialog.Builder(activity, ThemePalette.dialogThemeRes(activity))
-                .setTitle("选择手机相册")
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    activeBucket = keys.get(which);
-                    applyBucketFilter();
-                    d.dismiss();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        liveQuickMenu.show(bucketChip, labels, checked, which -> {
+            activeBucket = keys.get(which);
+            applyBucketFilter();
+        });
     }
 
     private void showEffectDialog() {
         String current = OnlineService.getAutoLiveMotionMode(activity);
-        int checked = 0;
-        String[] labels = new String[OnlineService.AUTO_LIVE_MODE_IDS.length];
-        for (int i = 0; i < OnlineService.AUTO_LIVE_MODE_IDS.length; i++) {
-            if (OnlineService.AUTO_LIVE_MODE_IDS[i].equals(current)) checked = i;
-            labels[i] = OnlineService.AUTO_LIVE_MODE_TITLES[i] + "\n" + OnlineService.AUTO_LIVE_MODE_DESCS[i];
+        boolean enabled = OnlineService.isAutoLiveOnShareEnabled(activity);
+        int count = OnlineService.AUTO_LIVE_MODE_IDS.length;
+        int checked = enabled ? 0 : (count + 1);
+        String[] labels = new String[count + 2];
+        for (int i = 0; i < count; i++) {
+            if (enabled && OnlineService.AUTO_LIVE_MODE_IDS[i].equals(current)) checked = i;
+            labels[i] = OnlineService.AUTO_LIVE_MODE_TITLES[i];
         }
-        new AlertDialog.Builder(activity, ThemePalette.dialogThemeRes(activity))
-                .setTitle("实况效果（与工作区共用）")
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    String chosenId = OnlineService.AUTO_LIVE_MODE_IDS[which];
-                    OnlineService.setAutoLiveMotionMode(activity, chosenId);
-                    effectChip.setText("效果：" + shortModeName(chosenId));
-                    toast("已设为：" + OnlineService.AUTO_LIVE_MODE_TITLES[which]);
-                    d.dismiss();
-                })
-                .setNeutralButton("幅度与选项", (d, w) -> showStrengthDialog())
-                .setNegativeButton("取消", null)
-                .show();
+        labels[count] = "幅度、画质与选项…";
+        labels[count + 1] = "关闭实况直出";
+        liveQuickMenu.show(liveStatusChip, labels, checked, which -> {
+            if (which == count) {
+                showStrengthDialog();
+                return;
+            }
+            if (which == count + 1) {
+                OnlineService.setAutoLiveOnShareEnabled(activity, false);
+                refreshLiveChip();
+                toast("已关闭实况直出");
+                return;
+            }
+            String chosenId = OnlineService.AUTO_LIVE_MODE_IDS[which];
+            OnlineService.setAutoLiveMotionMode(activity, chosenId);
+            OnlineService.setAutoLiveOnShareEnabled(activity, true);
+            refreshLiveChip();
+            toast("已启用：" + OnlineService.AUTO_LIVE_MODE_TITLES[which]);
+        });
     }
 
     private void showStrengthDialog() {
+        boolean push = "handheld_push_drift_v1".equals(OnlineService.getAutoLiveMotionMode(activity));
         com.zwm.livecore.LiveQualityTier curTier =
                 com.zwm.livecore.LiveQualityTier.fromId(OnlineService.getAutoLiveQualityTier(activity));
         String[] items = {
-                "极微自然（1.0% · 1.3 秒）",
-                "标准推荐（1.8% · 1.6 秒）",
-                "轻柔明显（3.2% · 2.2 秒）",
+                push ? "柔和（5.8% · 2.0 秒）" : "极微自然（1.0% · 1.3 秒）",
+                push ? "参考原版（11.6% · 2.0 秒）" : "标准推荐（1.8% · 1.6 秒）",
+                push ? "明显（12.0% · 2.2 秒）" : "轻柔明显（3.2% · 2.2 秒）",
                 "跳过已是实况的照片：" + (OnlineService.isAutoLiveSkipExisting(activity) ? "已开启" : "已关闭"),
                 "动态视频画质：" + curTier.title + "（静态无损）"
         };
         float r = OnlineService.getAutoLiveRatio(activity);
-        int checked = r < 1.013f ? 0 : (r > 1.024f ? 2 : 1);
-        new AlertDialog.Builder(activity, ThemePalette.dialogThemeRes(activity))
-                .setTitle("微动幅度、画质与选项")
-                .setSingleChoiceItems(items, checked, (d, which) -> {
-                    if (which == 3) {
-                        boolean next = !OnlineService.isAutoLiveSkipExisting(activity);
-                        OnlineService.setAutoLiveSkipExisting(activity, next);
-                        toast(next ? "已开启：已有实况照片直接直通" : "已关闭：统一重新生成");
-                    } else if (which == 4) {
-                        showQualityTierDialog();
-                    } else {
-                        float newRatio = which == 0 ? 1.010f : (which == 2 ? 1.032f : 1.018f);
-                        float newDur = which == 0 ? 1.3f : (which == 2 ? 2.2f : 1.6f);
-                        OnlineService.setAutoLiveRatio(activity, newRatio);
-                        OnlineService.setAutoLiveDuration(activity, newDur);
-                        toast("已调整为：" + items[which]);
-                    }
-                    d.dismiss();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        int checked = push ? (r < 1.087f ? 0 : (r > 1.118f ? 2 : 1)) : (r < 1.013f ? 0 : (r > 1.024f ? 2 : 1));
+        liveQuickMenu.show(liveStatusChip, items, checked, which -> {
+            if (which == 3) {
+                boolean next = !OnlineService.isAutoLiveSkipExisting(activity);
+                OnlineService.setAutoLiveSkipExisting(activity, next);
+                toast(next ? "已开启：已有实况照片直接直通" : "已关闭：统一重新生成");
+            } else if (which == 4) {
+                showQualityTierDialog();
+            } else {
+                float newRatio = push ? (which == 0 ? 1.058f : (which == 2 ? 1.120f : 1.116f)) : (which == 0 ? 1.010f : (which == 2 ? 1.032f : 1.018f));
+                float newDur = push ? (which == 2 ? 2.2f : 2.0f) : (which == 0 ? 1.3f : (which == 2 ? 2.2f : 1.6f));
+                OnlineService.setAutoLiveRatio(activity, newRatio);
+                OnlineService.setAutoLiveDuration(activity, newDur);
+                toast("已调整为：" + items[which]);
+            }
+        });
     }
 
     private void showQualityTierDialog() {
@@ -852,18 +887,13 @@ final class PhoneGalleryPane {
         int checked = 0;
         for (int i = 0; i < tiers.length; i++) {
             if (tiers[i] == cur) checked = i;
-            labels[i] = tiers[i].title + "\n" + tiers[i].summary;
+            labels[i] = tiers[i].title + " · " + tiers[i].summary;
         }
-        new AlertDialog.Builder(activity, ThemePalette.dialogThemeRes(activity))
-                .setTitle("动态视频画质档位（静态原画无损）")
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    com.zwm.livecore.LiveQualityTier chosen = tiers[which];
-                    OnlineService.setAutoLiveQualityTier(activity, chosen.id);
-                    toast("动态画质已设为：" + chosen.title + "（静态封面保持原图无损）");
-                    d.dismiss();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        liveQuickMenu.show(liveStatusChip, labels, checked, which -> {
+            com.zwm.livecore.LiveQualityTier chosen = tiers[which];
+            OnlineService.setAutoLiveQualityTier(activity, chosen.id);
+            toast("动态画质已设为：" + chosen.title + "（静态封面保持原图无损）");
+        });
     }
 
     private void showPhotoPreviewDialog(int initialPos) {
@@ -1431,6 +1461,9 @@ final class PhoneGalleryPane {
     private void startBatchConvert(List<Uri> inputs, boolean shareAfter) {
         if (inputs == null || inputs.isEmpty()) return;
         isConverting = true;
+        final boolean processImages = shareAfter && ImageProcessing.enabled(activity);
+        final com.zwm.livecore.LiveEnginePreference enginePref = processImages
+                ? com.zwm.livecore.LiveEnginePreference.LOCAL_ONLY : com.zwm.livecore.LiveEngineSettings.get(activity);
         final String mode = OnlineService.getAutoLiveMotionMode(activity);
         final com.zwm.livecore.LiveQualityTier tier =
                 com.zwm.livecore.LiveQualityTier.fromId(OnlineService.getAutoLiveQualityTier(activity));
@@ -1441,7 +1474,10 @@ final class PhoneGalleryPane {
         LinearLayout layout = new LinearLayout(activity);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(20), dp(18), dp(20), dp(16));
-        TextView title = text("正在手机本地生成实况（静态无损 · " + tier.title + "）", 14, true, ThemePalette.getTextPrimary(activity));
+        String titleBanner = enginePref == com.zwm.livecore.LiveEnginePreference.LOCAL_ONLY
+                ? ("正在手机本地生成实况（静态无损 · " + tier.title + "）")
+                : ("正在准备实况生成（" + enginePref.title + "）");
+        TextView title = text(titleBanner, 14, true, ThemePalette.getTextPrimary(activity));
         TextView status = text("准备处理第 1 / " + inputs.size() + " 张", 12, false, ThemePalette.getTextSecondary(activity));
         ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(inputs.size());
@@ -1462,22 +1498,67 @@ final class PhoneGalleryPane {
             List<Uri> outputs = new ArrayList<>();
             List<Uri> failedInputs = new ArrayList<>();
             int losslessCount = 0;
+            int aiSuccessCount = 0;
             String firstErrMsg = null;
             com.zwm.livecore.LiveQualityTier effectiveTierSeen = tier;
+
+            OnlineGalleryClient client = OnlineGalleryClient.getInstance(activity);
+            boolean usePcAi = false;
+            String aiLabel = "本地无损";
+            if (enginePref != com.zwm.livecore.LiveEnginePreference.LOCAL_ONLY) {
+                OnlineGalleryClient.LiveEngineStatus pcSt = client.probeLiveEngineStatusSync(false);
+                if (enginePref == com.zwm.livecore.LiveEnginePreference.FLOW_FIRST && pcSt.reachable && pcSt.flowReady) {
+                    usePcAi = true;
+                    aiLabel = "Google Flow AI";
+                } else if (enginePref == com.zwm.livecore.LiveEnginePreference.ZHIPU_FIRST && pcSt.reachable && pcSt.zhipuReady) {
+                    usePcAi = true;
+                    aiLabel = "智谱 AI";
+                }
+            }
+
+            final boolean finalUseAi = usePcAi;
+            final String finalAiLabel = aiLabel;
             for (int i = 0; i < inputs.size(); i++) {
                 final int step = i + 1;
                 final int doneIdx = i;
                 mainHandler.post(() -> {
                     if (progressDialog.isShowing()) {
-                        status.setText("正在离线硬件渲染第 " + step + " / " + inputs.size() + " 张…");
+                        status.setText((finalUseAi ? ("正在通过电脑 " + finalAiLabel + " 生成第 ") : "正在离线硬件渲染第 ")
+                                + step + " / " + inputs.size() + " 张…");
                         bar.setProgress(doneIdx);
                     }
                 });
                 Uri src = inputs.get(i);
                 try {
-                    com.zwm.livecore.LiveConvertResult res = LiveLocalConverter.convertUriDetailed(
-                            activity, src, mode, tier, ratio, duration, step, skipExisting
-                    );
+                    if (processImages && !LiveLocalConverter.isAlreadyMotionPhoto(activity.getContentResolver(), src)) {
+                        java.io.File cover = ImageProcessing.prepare(activity, src);
+                        java.io.File cache = new java.io.File(activity.getCacheDir(), "phone_gallery_processed_live");
+                        java.io.File target = new java.io.File(cache, mode + "_" + cover.getName() + ".live.jpg");
+                        java.io.File converted = LiveLocalConverter.convertFileToFile(activity, cover, target,
+                                mode, ratio, duration, true);
+                        Uri published = GalleryShareBridge.publish(activity, converted, converted.getName());
+                        GalleryShareBridge.remember(activity, java.util.Collections.singletonList(published),
+                                System.currentTimeMillis());
+                        outputs.add(published);
+                        continue;
+                    }
+                    com.zwm.livecore.LiveConvertResult res = null;
+                    if (finalUseAi && !(skipExisting && LiveLocalConverter.isAlreadyMotionPhoto(activity.getContentResolver(), src))) {
+                        byte[] rawBytes = readUriBytesForAi(src);
+                        if (rawBytes != null && rawBytes.length > 0 && rawBytes.length <= 20 * 1024 * 1024) {
+                            byte[] motionBytes = client.requestPcAiLiveConvertSync(
+                                    rawBytes, "photo_" + step + ".jpg", enginePref, mode, duration);
+                            if (motionBytes != null && motionBytes.length > 0) {
+                                res = LiveLocalConverter.saveExternalMotionPhoto(activity, motionBytes, step);
+                                aiSuccessCount++;
+                            }
+                        }
+                    }
+                    if (res == null) {
+                        res = LiveLocalConverter.convertUriDetailed(
+                                activity, src, mode, tier, ratio, duration, step, skipExisting
+                        );
+                    }
                     outputs.add(res.outputUri);
                     if (res.isLosslessCover()) losslessCount++;
                     if (res.effectiveTier != null) effectiveTierSeen = res.effectiveTier;
@@ -1487,6 +1568,7 @@ final class PhoneGalleryPane {
                 }
             }
             final int finalLossless = losslessCount;
+            final int finalAiCount = aiSuccessCount;
             final String errText = firstErrMsg;
             final com.zwm.livecore.LiveQualityTier finalTier = effectiveTierSeen;
             mainHandler.post(() -> {
@@ -1517,10 +1599,27 @@ final class PhoneGalleryPane {
                 } else {
                     String tag = finalLossless == outputs.size() ? "静态原画无损" : "高质量保留";
                     String tierMsg = finalTier != null ? finalTier.title : tier.title;
-                    toast("已保存 " + outputs.size() + " 张实况（" + tag + " · " + tierMsg + "）");
+                    String sourceTag = finalAiCount > 0 ? (finalAiLabel + " · ") : "";
+                    toast("已保存 " + outputs.size() + " 张实况（" + sourceTag + tag + " · " + tierMsg + "）");
                 }
             });
         });
+    }
+
+    private byte[] readUriBytesForAi(Uri uri) {
+        if (uri == null) return null;
+        try (java.io.InputStream in = activity.getContentResolver().openInputStream(uri);
+             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+            if (in == null) return null;
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private void launchSystemShare(List<Uri> uris, String chooserTitle) {
@@ -1613,14 +1712,18 @@ final class PhoneGalleryPane {
                 border.setBackground(bd);
                 cell.addView(border, new FrameLayout.LayoutParams(-1, -1));
 
+                FrameLayout badgeWrap = new FrameLayout(activity);
+                badgeWrap.setContentDescription("选中照片");
+                FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP | Gravity.END);
                 TextView badge = new TextView(activity);
                 badge.setTextColor(Color.WHITE);
                 badge.setTextSize(11);
                 badge.setTypeface(Typeface.DEFAULT_BOLD);
                 badge.setGravity(Gravity.CENTER);
-                FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP | Gravity.END);
+                FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(dp(23), dp(23), Gravity.TOP | Gravity.END);
                 bLp.setMargins(0, dp(5), dp(5), 0);
-                cell.addView(badge, bLp);
+                badgeWrap.addView(badge, bLp);
+                cell.addView(badgeWrap, wrapLp);
 
                 TextView liveBadge = new TextView(activity);
                 liveBadge.setText("LIVE");
@@ -1633,14 +1736,14 @@ final class PhoneGalleryPane {
                 lLp.setMargins(dp(5), 0, 0, dp(5));
                 cell.addView(liveBadge, lLp);
 
-                cell.setTag(new ViewHolder(img, badge, liveBadge, border));
+                cell.setTag(new ViewHolder(img, badgeWrap, badge, liveBadge, border));
             } else {
                 cell = (FrameLayout) convertView;
             }
             ViewHolder vh = (ViewHolder) cell.getTag();
             GalleryPhoto photo = visiblePhotos.get(position);
             bindSelectionVisual(vh, photo.uri);
-            vh.badge.setOnClickListener(v -> toggleSelection(photo.uri));
+            vh.badgeWrap.setOnClickListener(v -> toggleSelection(photo.uri));
             vh.liveBadge.setVisibility(photo.looksLive ? View.VISIBLE : View.GONE);
 
             vh.photoId = photo.id;
@@ -1689,13 +1792,15 @@ final class PhoneGalleryPane {
 
     private static final class ViewHolder {
         final ImageView img;
+        final FrameLayout badgeWrap;
         final TextView badge;
         final TextView liveBadge;
         final View border;
         long photoId;
 
-        ViewHolder(ImageView img, TextView badge, TextView liveBadge, View border) {
+        ViewHolder(ImageView img, FrameLayout badgeWrap, TextView badge, TextView liveBadge, View border) {
             this.img = img;
+            this.badgeWrap = badgeWrap;
             this.badge = badge;
             this.liveBadge = liveBadge;
             this.border = border;

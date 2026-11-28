@@ -12,6 +12,7 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_STYLE: Automatic
+    HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../../image-processing-core/include"
 targets:
   Album:
     type: application
@@ -29,10 +30,10 @@ targets:
         # via CFBundleDisplayName, avoiding IPA ZIP filename encoding failures.
         PRODUCT_NAME: Album
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CURRENT_PROJECT_VERSION: 250
-        MARKETING_VERSION: 0.8.139
+        CURRENT_PROJECT_VERSION: 268
+        MARKETING_VERSION: 0.9.1
         SWIFT_OBJC_BRIDGING_HEADER: Album/Album-Bridging-Header.h
-        OTHER_LDFLAGS: "$(inherited) -lz"
+        OTHER_LDFLAGS: "$(inherited) -lz -lc++ $(SRCROOT)/.image-processing-build/libimage_processing_core_$(PLATFORM_NAME).a"
     info:
       path: Album/Info.plist
       properties:

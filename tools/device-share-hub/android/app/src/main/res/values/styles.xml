@@ -16,4 +16,10 @@
     <style name="AppDialogTheme.Dark" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#4BD78C</item>
     </style>
+    <style name="AppDialogTheme.Light.Glass" parent="AppDialogTheme.Light">
+        <item name="android:windowBackground">@drawable/dialog_glass_light</item>
+    </style>
+    <style name="AppDialogTheme.Dark.Glass" parent="AppDialogTheme.Dark">
+        <item name="android:windowBackground">@drawable/dialog_glass_dark</item>
+    </style>
 </resources>

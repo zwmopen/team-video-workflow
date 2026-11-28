@@ -112,7 +112,7 @@ def test_online_live_photo_scanner_and_routes(tmp_path):
             # /api/online/status advertises version >= 1.2.7 and live/autoLive/studio capabilities
             with urlopen(f"{base}/api/online/status", timeout=5) as resp:
                 status_json = json.loads(resp.read().decode("utf-8"))
-                assert status_json["version"] in ("1.2.7", "1.2.8")
+                assert tuple(map(int, status_json["version"].split("."))) >= (1, 2, 7)
                 assert "livePhoto" in status_json["features"]
                 assert "autoLiveOnShare" in status_json["features"]
                 assert "liveStudio" in status_json["features"]
@@ -189,11 +189,14 @@ def test_mobile_clients_live_photo_contracts():
     assert "getAutoLiveMotionMode" in and_svc
     assert "分享时静图自动转实况" in and_set
     assert "showAutoLiveModeDialog" in and_set
-    assert "&auto_live=1" in and_client
+    assert "LiveLocalConverter.convertFileToFile" in and_client
     assert "syncLiveMotionModeAsync" in and_client
     assert "isAutoLiveOnShareEnabled" in and_main
 
-    ios_pref = (HUB_ROOT / "ios/Album/AutoLivePreferences.swift").read_text(encoding="utf-8")
+    ios_pref_path = HUB_ROOT.parent / "live-photo-core/ios/AutoLivePreferences.swift"
+    if not ios_pref_path.exists():
+        ios_pref_path = HUB_ROOT / "ios/Album/AutoLivePreferences.swift"
+    ios_pref = ios_pref_path.read_text(encoding="utf-8")
     ios_set = (HUB_ROOT / "ios/Album/SettingsView.swift").read_text(encoding="utf-8")
     assert "album.autoLiveOnShareEnabled.v1" in ios_pref
     assert "album.autoLiveMotionMode.v1" in ios_pref
@@ -209,7 +212,10 @@ def test_nine_motion_presets_ffmpeg_studio_and_auto_live(tmp_path, monkeypatch):
     monkeypatch.setattr(motion_photo, "DEFAULT_LIVE_CONFIG_FILE", str(cfg_path))
 
     # All 9 modes produce valid sub-pixel zoompan filters and clamp ratio/duration safely
-    assert len(motion_photo.MOTION_PRESETS) == 9
+    assert len(motion_photo.MOTION_PRESETS) == 10
+    assert motion_photo.MOTION_PRESETS[1]["id"] == "handheld_push_drift_v1"
+    assert motion_photo.normalize_live_config({"mode": "handheld_push_drift_v1", "ratio": 1.116})["ratio"] == 1.116
+    assert motion_photo.normalize_live_config({"mode": "natural_hold", "ratio": 1.116})["ratio"] == 1.10
     assert motion_photo.DEFAULT_LIVE_CONFIG == {"mode": "natural_hold", "ratio": 1.018, "duration": 1.6, "fps": 30}
     for preset in motion_photo.MOTION_PRESETS:
         flt = motion_photo._build_zoompan_filter(preset["id"], 1.018, 48, 320, 426, 30)
@@ -339,5 +345,129 @@ def test_nine_motion_presets_ffmpeg_studio_and_auto_live(tmp_path, monkeypatch):
                 q_bad = urlencode({"id": static_w["id"], "file": "../static_cover.jpg", "auto_live": "1"})
                 urlopen(f"{base}/api/online/live-video?{q_bad}", timeout=5)
             assert exc.value.code == 404
+        finally:
+            server.shutdown()
+
+
+def test_transfer_usage_requires_approved_lan_proof(monkeypatch):
+    handler = object.__new__(OnlineGalleryHandler)
+    replies = []
+    monkeypatch.setattr(handler, "_local_admin_request", lambda: False)
+    monkeypatch.setattr(handler, "_is_trusted_lan_client", lambda: True)
+    monkeypatch.setattr(handler, "send_json", lambda status, payload: replies.append(status))
+    path = "/api/online/transfer-stats"
+    monkeypatch.setattr(handler, "_approved_lan_request", lambda method: True)
+    assert handler._allow_gallery_request(path, "GET")
+    monkeypatch.setattr(handler, "_approved_lan_request", lambda method: False)
+    assert not handler._allow_gallery_request(path, "GET")
+    assert replies == [403]
+
+
+def test_pc_live_engine_gateway_and_fallback(tmp_path, monkeypatch):
+    import online_gallery_service as svc
+
+    fixture_key = "unit-test-only"
+    key_file = tmp_path / "zhipu_api_key.txt"
+    monkeypatch.delenv("ZHIPUAI_API_KEY", raising=False)
+    monkeypatch.setattr(svc, "_zhipu_key_file_path", lambda: key_file)
+    monkeypatch.setattr(svc, "_find_gflow_executable", lambda: "C:\\fake\\gflow.EXE")
+
+    class FakeProc:
+        returncode = 0
+        stdout = "Account: demo\nTotal credits: 50\n"
+        stderr = ""
+
+    monkeypatch.setattr(svc.subprocess, "run", lambda *a, **kw: FakeProc())
+    engines = svc._probe_live_engines(force=True)
+    assert engines["local"]["ready"] is True
+    assert engines["google_flow"]["ready"] is True
+    assert engines["google_flow"]["credits"] == 50
+    assert engines["zhipu"]["ready"] is False
+
+    def fake_run_gflow(in_path, out_mp4, aspect, prompt, timeout=180):
+        out_mp4.write_bytes(_make_fake_mp4_bytes(b"FLOW_AI_VIDEO") * 60)
+        return out_mp4
+
+    def fake_norm(raw_mp4, out_mp4, target_duration=2.2):
+        out_mp4.write_bytes(raw_mp4.read_bytes())
+        return out_mp4
+
+    monkeypatch.setattr(svc, "_run_gflow_i2v", fake_run_gflow)
+    monkeypatch.setattr(svc, "_normalize_ai_clip_mp4", fake_norm)
+
+    class Handler(OnlineGalleryHandler):
+        scanner = WorkScanner(str(tmp_path))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urlopen(f"{base}/api/online/live-engine-status?refresh=1", timeout=5) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+                assert st["ok"] is True
+                assert st["engines"]["google_flow"]["credits"] == 50
+
+            cfg_req = Request(
+                f"{base}/api/online/live-engine-config",
+                data=json.dumps({"zhipuApiKey": fixture_key}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(cfg_req, timeout=5) as resp:
+                cfg_res = json.loads(resp.read().decode("utf-8"))
+                assert cfg_res["ok"] is True
+                assert cfg_res["engines"]["zhipu"]["ready"] is True
+                assert key_file.read_text(encoding="utf-8") == fixture_key
+
+            b64_img = base64.b64encode(_make_jpeg_bytes((100, 140, 200))).decode("ascii")
+            gen_req = Request(
+                f"{base}/api/online/live-generate",
+                data=json.dumps({"engine": "flow_first", "imageBase64": b64_img, "name": "test.jpg"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(gen_req, timeout=15) as resp:
+                gen_res = json.loads(resp.read().decode("utf-8"))
+                assert gen_res["ok"] is True
+                assert gen_res["provider"] == "google_flow"
+                motion_bytes = base64.b64decode(gen_res["motionJpegBase64"])
+                assert motion_photo.is_motion_photo_jpeg(motion_bytes) is True
+
+            # Unsupported / local preference returns graceful local fallback marker
+            fb_req = Request(
+                f"{base}/api/online/live-generate",
+                data=json.dumps({"engine": "local_only", "imageBase64": b64_img}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(fb_req, timeout=5) as resp:
+                fb_res = json.loads(resp.read().decode("utf-8"))
+                assert fb_res["ok"] is False
+                assert fb_res["fallback"] == "local"
+
+            # Per-device transfer stats reporting & aggregation
+            rep_req = Request(
+                f"{base}/api/online/transfer-stats/report",
+                data=json.dumps({
+                    "deviceId": "xiaomi15_test",
+                    "deviceName": "小米 15 主机",
+                    "channel": "lan",
+                    "bytes": 123456,
+                    "objects": 3,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(rep_req, timeout=5) as resp:
+                assert json.loads(resp.read().decode("utf-8"))["ok"] is True
+
+            with urlopen(f"{base}/api/online/transfer-stats", timeout=5) as resp:
+                ts = json.loads(resp.read().decode("utf-8"))
+                assert ts["ok"] is True
+                assert isinstance(ts["quotaAlert80"], bool)
+                devs = {d["deviceId"]: d for d in ts["devices"]}
+                assert "xiaomi15_test" in devs
+                assert devs["xiaomi15_test"]["deviceName"] == "小米 15 主机"
+                assert devs["xiaomi15_test"]["monthBytes"] >= 123456
         finally:
             server.shutdown()
