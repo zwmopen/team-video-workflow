@@ -547,22 +547,40 @@ jobs:
     steps:
       - name: Checkout release metadata
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check whether the current build is held for acceptance
+        id: release_gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          pending="$(cat tools/device-share-hub/STABLE_RELEASE_HOLD)"
+          current="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)"[[:space:]]*$/\1/p' tools/device-share-hub/android/app/build.gradle.kts)"
+          test -n "$current"
+          if [ "$pending" = "$current" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Version $current is a device acceptance candidate. The stable feed will stay on its current release."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download Android release bundle
+        if: steps.release_gate.outputs.publish == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: device-share-hub-android-release
           path: release/android
       - name: Download Windows portable bundle
+        if: steps.release_gate.outputs.publish == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: device-share-hub-windows-portable
           path: release/windows
       - name: Download iOS AltStore bundle
+        if: steps.release_gate.outputs.publish == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.ios-altstore-build.outputs.artifact_name }}
           path: release/ios
       - name: Publish verified Android and iOS versions to gallery-updates
+        if: steps.release_gate.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GALLERY_UPDATES_TOKEN }}
@@ -617,8 +635,9 @@ jobs:
           # 但这一步一直没做 —— 名不副实。补上之后 Release 页面直接就有「构建出这批包的那一版源码」，
           # 不用再去主仓库翻 commit。只收 tools/device-share-hub，排除构建产物。
           source_zip="release/device-share-hub-source-${version_name}.zip"
-          (cd tools && zip -qr "../${source_zip}" device-share-hub \
-            -x '*/build/*' '*/out/*' '*/__pycache__/*' '*.pyc' '*/.gradle/*')
+          git archive --format=zip --output="$source_zip" HEAD \
+            tools/device-share-hub tools/live-photo-core tools/image-processing-core \
+            .github/workflows/device-share-hub.yml
           test -s "$source_zip"
           echo "源码快照 $(stat -c%s "$source_zip") 字节"
 
