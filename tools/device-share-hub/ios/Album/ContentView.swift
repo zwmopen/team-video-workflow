@@ -2537,7 +2537,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             let preparedItems = try library.prepareShare(
                 work, images: work.imageURLs, platform: item.platform, copyText: item.copyText,
                 versionTag: item.buttonLabel)
-            if !AutoLivePreferences.isEnabled {
+            let processing = ImageProcessing.settings
+            let live = AutoLivePreferences.isEnabled
+            if !live && !processing.active {
                 let controller = UIActivityViewController(activityItems: preparedItems, applicationActivities: nil)
                 controller.popoverPresentationController?.sourceView = source
                 present(controller, animated: true)
@@ -2547,18 +2549,24 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             let ratio = AutoLivePreferences.motionRatio
             let duration = AutoLivePreferences.motionDuration
             let urls = work.imageURLs
-            let loading = UIAlertController(title: "正在手机本地 1440P 生成实况图", message: "请稍候…", preferredStyle: .alert)
+            let loading = UIAlertController(title: live ? "正在手机本地 1440P 生成实况图" : "正在加工图片",
+                                            message: "请稍候…", preferredStyle: .alert)
             present(loading, animated: true)
             DispatchQueue.global(qos: .userInitiated).async {
                 var shareItems: [NSURL] = []
                 var firstErr: Error?
                 for url in urls {
                     do {
-                        let pair = try OnDeviceLivePhotoEngine.shared.convertFileToLivePair(
-                            imageURL: url, preset: mode, ratio: ratio, duration: duration
-                        )
-                        shareItems.append(pair.imageURL as NSURL)
-                        shareItems.append(pair.videoURL as NSURL)
+                        let input = try ImageProcessing.prepare(url, using: processing)
+                        if live {
+                            let pair = try OnDeviceLivePhotoEngine.shared.convertFileToLivePair(
+                                imageURL: input, preset: mode, ratio: ratio, duration: duration
+                            )
+                            shareItems.append(pair.imageURL as NSURL)
+                            shareItems.append(pair.videoURL as NSURL)
+                        } else {
+                            shareItems.append(input as NSURL)
+                        }
                     } catch {
                         firstErr = error
                         break
@@ -2568,6 +2576,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                     loading.dismiss(animated: true) {
                         guard let self = self else { return }
                         if let err = firstErr {
+                            if processing.active {
+                                self.showToast("图片准备失败：\(err.localizedDescription)")
+                                return
+                            }
                             self.showToast("实况转换失败：\(err.localizedDescription)，改为原图分享")
                             let fallback = UIActivityViewController(activityItems: preparedItems, applicationActivities: nil)
                             fallback.popoverPresentationController?.sourceView = source

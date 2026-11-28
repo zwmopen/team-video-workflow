@@ -57,7 +57,7 @@ final class SettingsViewController: UITableViewController {
 
     override func numberOfSections(in tableView: UITableView) -> Int { return 6 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return [8, 2, 2, 2, 2, 5][section]
+        return [9, 2, 2, 2, 2, 5][section]
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -127,6 +127,14 @@ final class SettingsViewController: UITableViewController {
             cell.textLabel?.text = "处理引擎偏好"
             cell.detailTextLabel?.text = formattedEngineSummary()
             cell.selectionStyle = .default
+        case (0, 8):
+            cell.textLabel?.text = "分享时加工图片"
+            cell.detailTextLabel?.text = "关闭后使用原图 · 点此设置算子和强度"
+            cell.selectionStyle = .default
+            let toggle = UISwitch()
+            toggle.isOn = ImageProcessing.settings.enabled
+            toggle.addTarget(self, action: #selector(imageProcessingChanged(_:)), for: .valueChanged)
+            cell.accessoryView = toggle
         case (1, 0):
             cell.textLabel?.text = "当前文件夹"
             cell.detailTextLabel?.text = library.rootDescription
@@ -205,6 +213,8 @@ final class SettingsViewController: UITableViewController {
             if let cell = tableView.cellForRow(at: indexPath) {
                 showLiveEngineChoices(anchor: cell)
             }
+        } else if indexPath.section == 0 && indexPath.row == 8 {
+            ImageProcessing.configure(from: self) { [weak self] in self?.tableView.reloadData() }
         } else if indexPath.section == 1 && indexPath.row == 1 {
             if library.supportsExternalFolderSelection {
                 guard #available(iOS 13.0, *) else { return }
@@ -480,6 +490,10 @@ final class SettingsViewController: UITableViewController {
 
     @objc private func clipboardSyncSwitchChanged(_ sender: UISwitch) {
         ClipboardSyncPreferences.isEnabled = sender.isOn
+    }
+
+    @objc private func imageProcessingChanged(_ sender: UISwitch) {
+        ImageProcessing.settings.enabled = sender.isOn
     }
 
     @objc private func autoLiveSwitchChanged(_ sender: UISwitch) {
