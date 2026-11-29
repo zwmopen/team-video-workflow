@@ -864,22 +864,28 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         guard isOnlineMode, onlineStatusOverride == "○ 设备未授权" else { return }
         let paired = RemoteRelayProfile.load() != nil
         let sheet = UIAlertController(title: "电脑相册未授权",
-            message: paired ? "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"
+            message: paired ? "正在用这台手机已配对的身份向电脑重新确认授权，并补齐远程登记。若电脑仍需审批，会提示你。"
                 : "连接电脑所在的 Wi-Fi，点「申请访问」。电脑批准后，再点一次即可连接。",
             preferredStyle: .alert)
         sheet.addAction(UIAlertAction(title: "关闭", style: .cancel))
-        sheet.addAction(UIAlertAction(title: paired ? "检查授权" : "申请访问", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: paired ? "检查并恢复" : "申请访问", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            if paired {
-                self.loadOnlineData(silent: false)
-                return
-            }
+            self.onlineStatusOverride = "◌ 正在连接电脑"
+            self.updateOnlineStatusHint()
             RemoteRelayProfile.requestLANAccess(pcBaseURL: OnlineGalleryClient.shared.resolveBaseUrl()) { [weak self] result in
                 guard let self = self, self.isOnlineMode else { return }
                 switch result {
-                case .success(true): self.loadOnlineData(silent: false)
-                case .success(false): self.showToast("申请已送达，请在电脑左上角批准")
-                case .failure: self.showToast("申请未完成，请确认电脑在线并连接同一 Wi-Fi")
+                case .success(true):
+                    self.showToast("授权已确认，正在刷新相册")
+                    self.loadOnlineData(silent: false)
+                case .success(false):
+                    self.onlineStatusOverride = "○ 设备未授权"
+                    self.updateOnlineStatusHint()
+                    self.showToast("申请已送达，请在电脑相册审批")
+                case .failure(let error):
+                    self.onlineStatusOverride = "○ 设备未授权"
+                    self.updateOnlineStatusHint()
+                    self.showToast("授权检查失败：\(error.localizedDescription)")
                 }
             }
         })
@@ -1461,6 +1467,17 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         if !silent || onlineWorks.isEmpty {
             onlineStatusOverride = "◌ 正在连接电脑"
             updateOnlineStatusHint()
+        }
+        // A superseded or stalled request must never leave pull-to-refresh spinning forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35) { [weak self] in
+            guard let self = self,
+                  self.isOnlineMode,
+                  self.onlineLoadGeneration == requestGeneration,
+                  self.collectionView.refreshControl?.isRefreshing == true else { return }
+            self.collectionView.refreshControl?.endRefreshing()
+            self.onlineStatusOverride = "○ 连接超时"
+            self.updateOnlineStatusHint()
+            if !silent { self.showToast("刷新超时，已保留当前内容，请稍后重试") }
         }
         OnlineGalleryClient.shared.fetchCategories(refresh: !silent) { [weak self] result in
             guard let self = self,
