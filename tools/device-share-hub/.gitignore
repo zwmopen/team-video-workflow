@@ -2,6 +2,8 @@ android/.gradle/
 android/local.properties
 android/**/build/
 android/out/
+android/app/signing/*.jks
+android/app/signing/*.keystore
 ios/build/
 ios/out/
 windows-native/build/

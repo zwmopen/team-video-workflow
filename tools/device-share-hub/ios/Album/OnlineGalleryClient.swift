@@ -633,14 +633,14 @@ public final class OnlineGalleryClient {
         let requestTime = Int(Date().timeIntervalSince1970 * 1000)
         let payload: [String: Any] = [
             "method": method,
-            "targetHash": SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
+            "targetHash": CryptoKit.SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
             "deviceId": DeviceIdentity.id,
             "time": requestTime,
             "nonce": UUID().uuidString.lowercased()
         ]
         var signedPayload = payload
         if let body = body {
-            signedPayload["bodyHash"] = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+            signedPayload["bodyHash"] = CryptoKit.SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         }
         do {
             let signature = try RemoteIdentity.sign(signedPayload)
@@ -667,13 +667,13 @@ public final class OnlineGalleryClient {
         let nonce = UUID().uuidString.lowercased()
         var payload: [String: Any] = [
             "method": method,
-            "targetHash": SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
+            "targetHash": CryptoKit.SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
             "deviceId": DeviceIdentity.id,
             "time": requestTime,
             "nonce": nonce
         ]
         if let body = original.httpBody {
-            payload["bodyHash"] = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+            payload["bodyHash"] = CryptoKit.SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         }
         var request = original
         do {

@@ -248,9 +248,23 @@ jobs:
         run: |
           curl -fsSL https://services.gradle.org/distributions/gradle-9.4.1-bin.zip -o /tmp/gradle-9.4.1-bin.zip
           unzip -q /tmp/gradle-9.4.1-bin.zip -d /tmp/gradle
+      - name: Restore Android legacy signing key
+        shell: bash
+        env:
+          ALBUM_LEGACY_KEYSTORE_BASE64: ${{ secrets.ALBUM_LEGACY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$ALBUM_LEGACY_KEYSTORE_BASE64"
+          mkdir -p tools/device-share-hub/android/app/signing
+          printf '%s' "$ALBUM_LEGACY_KEYSTORE_BASE64" | base64 --decode > tools/device-share-hub/android/app/signing/gallery-debug.jks
+          test -s tools/device-share-hub/android/app/signing/gallery-debug.jks
+          chmod 600 tools/device-share-hub/android/app/signing/gallery-debug.jks
       - name: Test, build and lint Android release APK
         id: android_compile
         shell: bash
+        env:
+          ALBUM_LEGACY_STORE_PASSWORD: ${{ secrets.ALBUM_LEGACY_STORE_PASSWORD }}
+          ALBUM_LEGACY_KEY_PASSWORD: ${{ secrets.ALBUM_LEGACY_KEY_PASSWORD }}
         run: |
           set +e
           /tmp/gradle/gradle-9.4.1/bin/gradle :app:testDebugUnitTest :app:assembleRelease :app:lintRelease --stacktrace > /tmp/device-share-android-build.log 2>&1

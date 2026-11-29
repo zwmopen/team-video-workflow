@@ -17,9 +17,9 @@ android {
     signingConfigs {
         getByName("debug") {
             storeFile = file("signing/gallery-debug.jks")
-            storePassword = "[REDACTED]"
+            storePassword = System.getenv("ALBUM_LEGACY_STORE_PASSWORD") ?: ""
             keyAlias = "gallery-debug"
-            keyPassword = "[REDACTED]"
+            keyPassword = System.getenv("ALBUM_LEGACY_KEY_PASSWORD") ?: ""
             // 老机型（华为 P30 / Android 10）依赖 v1 (JAR) 签名，
             // 现代机型（Android 11~15）强制要求 v2/v3 块签名，全链路开启避免杀软拦截
             enableV1Signing = true
