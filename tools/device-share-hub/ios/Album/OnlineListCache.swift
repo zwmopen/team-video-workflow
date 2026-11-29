@@ -61,11 +61,28 @@ public enum OnlineListCache {
     // MARK: - categories
 
     public static func saveCategories(_ data: Data) {
+        guard isValidCategoriesPayload(data) else {
+            NSLog("[OnlineListCache] 忽略无效分类快照")
+            return
+        }
         write(named: fileCategories, data: data)
     }
 
     public static func loadCategories() -> Data? {
-        return read(named: fileCategories)
+        guard let data = read(named: fileCategories) else { return nil }
+        guard isValidCategoriesPayload(data) else {
+            NSLog("[OnlineListCache] 分类快照无效，已丢弃")
+            clearCategories()
+            return nil
+        }
+        return data
+    }
+
+    /// 仅清理分类快照，保留作品快照，避免授权错误污染或清空已缓存作品。
+    public static func clearCategories() {
+        guard let dir = cacheDir() else { return }
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(fileCategories))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(fileCategories + ".tmp"))
     }
 
     // MARK: - 维护
@@ -123,5 +140,24 @@ public enum OnlineListCache {
             }
         }
         return try? Data(contentsOf: url)
+    }
+
+    private static func isValidCategoriesPayload(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data),
+              let json = object as? [String: Any],
+              let categories = json["categories"],
+              isValidCategoryArray(categories) else { return false }
+        if let stages = json["stages"], !isValidCategoryArray(stages) { return false }
+        return true
+    }
+
+    private static func isValidCategoryArray(_ value: Any) -> Bool {
+        guard let items = value as? [[String: Any]] else { return false }
+        return items.allSatisfy { item in
+            guard let name = item["name"] as? String,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let count = item["count"] as? Int else { return false }
+            return count >= 0
+        }
     }
 }

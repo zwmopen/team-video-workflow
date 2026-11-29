@@ -79,13 +79,17 @@ struct RemoteRelayProfile {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 10
+            req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             req.httpBody = bodyData
             URLSession.shared.dataTask(with: req) { data, response, error in
                 guard let http = response as? HTTPURLResponse,
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
-                    DispatchQueue.main.async { completion(.failure(error ?? RemoteRelayError.invalidResponse)) }
+                    let failure = error ?? NSError(domain: "RemoteRelayProfile", code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "电脑没有返回有效的授权结果"])
+                    DispatchQueue.main.async { completion(.failure(failure)) }
                     return
                 }
                 if http.statusCode == 403, obj["code"] as? String == "approval_pending" {
@@ -97,12 +101,30 @@ struct RemoteRelayProfile {
                       let endpoint = obj["endpoint"] as? String,
                       let cert = obj["certificate"] as? [String: Any],
                       let sig = obj["certificateSignature"] as? String else {
-                    DispatchQueue.main.async { completion(.failure(RemoteRelayError.invalidResponse)) }
+                    let code = obj["code"] as? String ?? ""
+                    let message: String
+                    if code == "device_revoked" {
+                        message = "这台手机的配对已撤销，请重新申请访问"
+                    } else if http.statusCode == 403 {
+                        message = "电脑尚未批准这台手机，请在电脑相册的设备权限处处理"
+                    } else if http.statusCode >= 500 {
+                        message = "电脑暂时无法完成授权检查，请稍后重试"
+                    } else {
+                        message = "授权信息无效，请重新申请访问"
+                    }
+                    NSLog("[RemoteRelayProfile] LAN enrollment rejected status=%ld", http.statusCode)
+                    let failure = NSError(domain: "RemoteRelayProfile", code: http.statusCode,
+                        userInfo: [NSLocalizedDescriptionKey: message])
+                    DispatchQueue.main.async { completion(.failure(failure)) }
                     return
                 }
                 let result = Result { () -> Bool in
                     try save(endpoint: endpoint, certificate: cert, certificateSignature: sig, routeProfile: obj)
                     RemoteRelayClient.invalidateCachedSession()
+                    // Establish the relay session now. The PC authorizes LAN reads against
+                    // the relay's current member list, so saving a local certificate alone
+                    // is not enough to recover a device missing from that list.
+                    _ = try RemoteRelayClient.ensureSession()
                     return true
                 }
                 DispatchQueue.main.async { completion(result) }

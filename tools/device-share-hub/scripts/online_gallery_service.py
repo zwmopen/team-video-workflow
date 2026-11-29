@@ -5222,6 +5222,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             headers_started = time.perf_counter()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             if gz is not None:
                 self.send_header("Content-Encoding", "gzip")
             # 无论压缩与否都要声明 Vary，否则中间层/代理可能缓存错版本
@@ -7102,6 +7103,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         signing_pub_jwk=signing_key,
                         agreement_pub_jwk=signing_key,
                     )
+                # The phone establishes its relay session immediately after receiving this
+                # certificate. Drop any cached device list so its next LAN read sees the
+                # newly enrolled, approved member instead of returning a stale 403.
+                with type(self).lan_permissions_lock:
+                    type(self).lan_members = {}
+                    type(self).lan_members_expires = 0
                 self.send_json(200, enrolled)
             except ValueError as ve:
                 self.send_json(400, {"ok": False, "error": str(ve)})

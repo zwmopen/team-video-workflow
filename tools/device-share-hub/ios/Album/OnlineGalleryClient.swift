@@ -620,7 +620,9 @@ public final class OnlineGalleryClient {
     }
 
     private func galleryRead(_ url: URL, body: Data? = nil) -> URLRequest {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 25)
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if let body = body {
             request.httpMethod = "POST"
             request.httpBody = body
@@ -980,7 +982,7 @@ public final class OnlineGalleryClient {
         }
         let runLan = { [weak self] in
             guard let self = self else { return }
-            self.session.dataTask(with: self.galleryRead(url)) { [weak self] data, _, error in
+            self.session.dataTask(with: self.galleryRead(url)) { [weak self] data, response, error in
                 if let error = error {
                     if let cached = self?.lastRemoteCategoriesResult {
                         DispatchQueue.main.async { completion(.success(cached)) }
@@ -989,32 +991,55 @@ public final class OnlineGalleryClient {
                     DispatchQueue.main.async { completion(.failure(error)) }
                     return
                 }
+                guard let http = response as? HTTPURLResponse else {
+                    DispatchQueue.main.async {
+                        completion(.failure(URLError(.badServerResponse)))
+                    }
+                    return
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    let failure: Error = http.statusCode == 403
+                        ? RemoteRelayError.approvalRequired
+                        : NSError(domain: "OnlineGallery", code: http.statusCode,
+                                  userInfo: [NSLocalizedDescriptionKey: "分类加载失败，请稍后重试"])
+                    DispatchQueue.main.async { completion(.failure(failure)) }
+                    return
+                }
                 guard let data = data else {
                     DispatchQueue.main.async { completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"]))) }
                     return
                 }
-                // A slow earlier response must not replace the cache from a newer refresh.
-                self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
                 do {
-                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                    guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let catArr = json["categories"] as? [[String: Any]] else {
+                        throw URLError(.cannotParseResponse)
+                    }
                     var categories: [OnlineCategoryItem] = []
-                    if let catArr = json["categories"] as? [[String: Any]] {
-                        for item in catArr {
-                            if let name = item["name"] as? String, let count = item["count"] as? Int {
-                                categories.append(OnlineCategoryItem(name: name, count: count))
-                            }
-                        }
+                    for item in catArr {
+                        guard let name = item["name"] as? String,
+                              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              let count = item["count"] as? Int,
+                              count >= 0 else { throw URLError(.cannotParseResponse) }
+                        categories.append(OnlineCategoryItem(name: name, count: count))
                     }
                     var stages: [OnlineCategoryItem] = []
-                    if let stageArr = json["stages"] as? [[String: Any]] {
+                    if let stageValue = json["stages"] {
+                        guard let stageArr = stageValue as? [[String: Any]] else {
+                            throw URLError(.cannotParseResponse)
+                        }
                         for item in stageArr {
-                            if let name = item["name"] as? String, let count = item["count"] as? Int {
-                                stages.append(OnlineCategoryItem(name: name, count: count))
-                            }
+                            guard let name = item["name"] as? String,
+                                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                  let count = item["count"] as? Int,
+                                  count >= 0 else { throw URLError(.cannotParseResponse) }
+                            stages.append(OnlineCategoryItem(name: name, count: count))
                         }
                     }
                     let total = (json["total"] as? Int) ?? 0
                     let result = OnlineCategoriesResult(categories: categories, stages: stages, total: total)
+                    // Cache only a successful, structurally valid response. A delayed older response
+                    // must not replace a newer snapshot.
+                    self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
                     DispatchQueue.main.async { completion(.success(result)) }
                 } catch {
                     NSLog("[OnlineGalleryClient] fetchCategories failed: %@", error.localizedDescription)
