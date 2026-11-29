@@ -102,6 +102,17 @@
 - 优先使用可取消、可恢复、不污染用户目录的测试；需要落盘时使用明显测试名并在完成后清理；
 - 不在文档保存账号、设备唯一标识、IP、用户作品正文或完整原始日志；
 - 手动 CI 默认只构建（build-only）；只有明确选择 full 时才运行会写入生产 Relay/R2 的 live E2E。
+
+## 按需原图 readiness 等待（Android/iOS 0.9.4 候选）
+
+- Relay 协议回归：创建 pull 后、电脑上传前，认证 requester 对 `/v1/catalog/pulls/{id}/file` 应收到 HTTP 404 `pull_not_ready`，R2 中不应有对应对象；电脑上传后原下载、Range/SHA-256 校验与 ACK 清理继续通过。pull missing/unavailable 和鉴权错误不得伪装为未就绪。
+- Android 单测：退避序列为 650ms、1.3s、2s 封顶；只有 `404 + pull_not_ready` 可重试，`pull_missing`、409、403 或空错误码不可重试。
+- Android 本地 JVM 单测还验证 `catalog-pull-ready` 只唤醒相同 workspace/pull ID；Relay 协议用例验证 Worker 已向请求设备投递该事件。当前本地新信号及退避测试合计 4/4。
+- 静态协议复核：Android/iOS 仍保留立即首读与单任务45秒等待上限；iOS 错误 JSON 解析限制在8KiB；未就绪等待不触碰 `.part` 文件，Range续传、哈希校验和成功后 ACK 顺序不变。
+- Android 复用既有 presence WebSocket：验证匹配 workspace/pull ID 的 `catalog-pull-ready` 能唤醒等待中的读取，不匹配事件不得误唤醒，且不新增 `/v1/socket` 连接；iOS 继续验证无 socket 时的 HTTP fallback。断线、漏事件与服务停止时仍应在45秒期限内退避重试。
+- 理论 worst-case 仅按忽略网络时延的客户端 HTTP GET 计算：固定650ms约70次；650ms→1.3s→2s封顶约24次。该理论不代表 Cloudflare Workers/DO 实际调用下降；生产需同场景采样核对并单独记录同步延迟。
+- 2026-11-29 候选复核：`tests/test_ios_online_gallery_client.py` 运行结果 `12/15`；失败断言为 DSH-160 在线卡片元数据前缀、B4 `fetchWorks` 日志、B10 全图请求单次约束。相关 UI/`OnlineGalleryClient` 文件不在该候选变更集内，尚未在基线副本复跑；候选验收应保留这三项为未解决差异，不得把 15 项写成全通过。
+- 同次构建环境复核：工作树未包含 `gradlew`，系统未发现 `gradle`，Android 项目测试不可启动；NDK 27.2.12479018 缺 `source.properties` 是此前尝试的记录，本次因 Gradle 不可用未能复现配置阶段错误。没有生成 APK。未安装依赖。
 - 修复兼容问题时使用同一个正式包验证多台设备，不为测试机制作专用包。
 
 ## 本地 Android 候选构建与空间/计时记录
@@ -329,6 +340,7 @@
 
 | 日期 (时间) | 执行者 | 记录 |
 |---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |
 | 2026-10-15 19:52 | 反重力 | record v0.8.106 used-work pin release evidence |
 | 2026-10-15 18:02 | 反重力 | pin active used works ahead of time-sorted works; repair stale prefetch guard |
 | 2026-10-12 21:48 | 反重力 | record CI and USB acceptance evidence |

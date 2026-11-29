@@ -1,6 +1,8 @@
 # 2026-11-29 Cloudflare 生产回滚与 Analytics 对账
 
-Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。Telemetry dry query 的路由聚合主要指向 `/v1/catalog/pulls/{id}/file`；当前 Android 对 404/409 每 650ms 重试、最长 45 秒，Worker 在 pull 未 ready 时返回 404，这构成证据支持的候选请求放大机制，但尚不能证明 v9 精确源码或逐条客户端版本。详见[路由级根因核查增补](CLOUDFLARE_V9_404_ROUTE_ROOT_CAUSE_ADDENDUM_2026-11-29.md)和[生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。
+> Android / iOS 0.9.4 (272) 为按需原图就绪等待降频源码候选；Android 将 `catalog-pull-ready` 接入已存在的在线 Relay WebSocket，iOS 暂以 650ms→1.3s→2s 封顶退避等待明确 404 `pull_not_ready`。Range、SHA-256、45秒轮询预算和 ACK 保持原样。remote-relay check/typecheck/tests 通过，协议测试 17/17、Android retry policy 与事件分发器独立 JVM/JUnit 共4/4、双端对等静态门禁 52/52。iOS 在线相册静态门禁 12/15：DSH-160、B4、B10 三项未过，覆盖的 UI/`OnlineGalleryClient` 文件未在本候选修改，但尚未用基线副本复跑，须作为未解决差异跟踪。当前工作树无 Gradle Wrapper，环境无全局 `gradle`；此前一次 Android 配置尝试记录了 NDK 缺 `source.properties`，本次无法在 Gradle 不可启动时重现，未生成 APK。无本地 Xcode/Swift 工具，iOS 未编译。未部署 Worker、未升级设备；生产资源变化未实测。
+
+Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。Telemetry dry query 的路由聚合主要指向 `/v1/catalog/pulls/{id}/file`；最高频 path bucket 显示为 redacted、count=1,697，connector 隐去了动态 ID，无法确认该桶代表单一 pull 还是多个 ID；可见其他未脱敏 path 分组为 47/33/21/13…，本次未取得完整列表。当前代码中 Android 与 iOS 对明确 404 `pull_not_ready` 最长等待45秒，Worker 在 pull 未 ready 时返回该状态；这是证据支持的请求放大候选机制，不证明 v9 精确源码或逐条客户端版本。详见[路由级根因核查增补](CLOUDFLARE_V9_404_ROUTE_ROOT_CAUSE_ADDENDUM_2026-11-29.md)和[生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。
 
 > Android / iOS 0.9.3 (270) 是签名安全更新：Android 9+ 使用新证书及 APK v3 lineage 原位升级；Android 8.0/8.1 继续使用历史证书以兼容 minSdk 26。签名库不再入库，CI 从 GitHub Actions Secrets 读取，签名 lineage 文件是公开校验数据。LiveStudio 1.1.1 (5) 同步轮换独立证书。
 
@@ -1445,6 +1447,7 @@ Android 与 iOS 候选为 0.8.142 (253)。分支从已提交的 V4 基线分出�
 
 | 日期 (时间) | 执行者 | 记录 |
 |---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |
 | 2026-10-15 19:52 | 反重力 | record v0.8.106 used-work pin release evidence |
 | 2026-10-15 19:48 +08:00 | Codex | DSH-178 `0.8.106/217` 正式发布，三端构建、生产 Relay live E2E、资产哈希和更新索引回读全部完成；手机验收按用户安排暂缓。 |
 | 2026-10-15 18:02 | 反重力 | pin active used works ahead of time-sorted works; repair stale prefetch guard |

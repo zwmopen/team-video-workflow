@@ -4,6 +4,19 @@
 
 对生产 Worker `zwm-device-share-relay` 进行只读核对。部署记录和版本信息来自 Cloudflare Workers API；调用量来自 Cloudflare GraphQL Analytics API 的 Workers 与 Durable Objects Adaptive 数据集。时间均以 UTC 标记；北京时间为 UTC+8。未部署、未更改生产配置、未升级设备。
 
+## 最新生产复核（2026-11-29 15:02 UTC，只读）
+
+以下是本报告稍早查询后的独立复核结果，保留早期查询表供口径对比；新快照显示 Adaptive 查询在相同历史窗口也会漂移，因此不以单一估算当作账单值。
+
+- 部署：当前 100% 流量仍在版本 8（`0f66dbdc-96f9-47aa-b993-2eab57ca3274`）；版本 9（`d4aff730-6025-4d71-bb11-d884610e6b11`）曾在 `06:39:19.964Z–06:40:37.118Z` 以 100% 流量运行约78秒后回滚。客户端 `0.9.4/272` 候选未安装，Worker 资源优化未形成生产闭环。
+- 完整周期 `2026-11-28 00:00Z–2026-11-29 00:00Z` 的 Adaptive 加权估算：Worker `122,215`；DO HTTP `122,911`、Alarm `2,795`、Hibernation `21`，合计 `125,727`。这与稍早本报告中的 `81,350/82,454` 查询结果冲突，也与用户提供的 `140,712/125,726` 不一致；须以数据集、查询参数、采样口径进一步对账，不能覆盖或平均这些数值。
+- Rolling 24h `2026-11-28 15:02:43Z–2026-11-29 15:02:43Z`：Worker 估算 `311,673`（旧版 `0f66…` 为 `295,716`，候选短暂部署 `d4af…` 为 `15,957`）；DO HTTP `320,336` + Alarm `2,028` + Hibernation `14` = `322,378`。Worker 与 DO 的比值不是一对一，且 DO HTTP 高于 Worker 估算约 `8.7k`。
+- 同一 rolling 24h 中，`/v1/catalog/pulls/{id}/file` 的 404 估算 `83,166`（HTTPRequests 数据集，样本行 `30,660`）；单个 pull ID bucket 估算 `1,714`，同一路由还有多个 ID。Worker Invocations 404 总估算约 `198,969`，因此原图文件路由占重要部分但不是所有 404。`/v1/socket` 的 500 估算 `1,534`、101 升级成功估算仅 `14`，需另查连接失败是否持续重试。
+- 48分钟窗口 `2026-11-29 00:00Z–00:48Z`：Worker Invocations 估算 `4,238`；DO HTTP `3,396` + Alarm `50` + Hibernation `1` = `3,447`。另一个 HTTPRequests host 过滤查询估算 `2,811`，与 Invocations 数据集不同；此差异未解。用户提供的 Observability 事件（例如 `8,730`）不是请求量。
+- DO workspace 分布中，主 WorkspaceRelay 对象约 `320,197` 次 HTTP 和 `1,999` 次 Alarm，其他对象显著更低。当前 Worker Observability 日志/持久化开启、head sample `1.0`、invocation logs 关闭、trace sample `0.01`；`redact_query_string=false` 是待整改的敏感信息脱敏风险。Billing usage 请求因缺少 `billing:read` scope 返回403，无法读取账单级准确额度。本次没有提高权限或改变设置。
+
+本次复核的 Analytics 均为自适应采样估计（`sum(sampleInterval)`），并非精确账单数据。没有证据证明当前生产调用量已下降；应先完成候选真机验证、发布审批和可回滚部署，再按统一查询口径测量发布前后。
+
 Cloudflare 官方说明 Adaptive 数据会采样并提供置信区间；Durable Objects 也分别暴露 invocation、periodic 和 subrequest 等不同数据集。比较数据前必须确认数据集、时间窗和计量单位一致：[Workers GraphQL 查询说明](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/)、[GraphQL Adaptive 数据差异说明](https://developers.cloudflare.com/analytics/faq/graphql-api-inconsistent-results/)、[Durable Objects 指标说明](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/)。
 
 ## 生产部署回读
@@ -59,3 +72,11 @@ Cloudflare 受支持的历史 Worker Version API 返回版本号、创建信息�
 - 本次 24 小时 GraphQL 基线未复现用户先前引用的请求估算；误差区间无法解释差值，口径对账仍未完成。
 - 现有 GraphQL 指标可验证请求数和响应状态，但不含请求路径。版本 9 历史源码不可由官方版本 API 取回；404 路由根因仍未知。
 - 本记录只更新审计文档，不包含源码优化、生产部署、设备安装或生产数据变更。候选分支仍需独立审查、构建及真机验证后才能进入发布审批。
+
+---
+
+## 📝 变更记录
+
+| 日期 (时间) | 执行者 | 记录 |
+|---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |

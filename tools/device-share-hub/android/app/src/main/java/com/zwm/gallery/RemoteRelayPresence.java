@@ -73,7 +73,7 @@ public final class RemoteRelayPresence {
                         nextSocketAt = now + RelayPollSchedule.backoff(reconnects++);
                     }
                     if (events == null && now >= nextSocketAt) {
-                        events = new NotificationSocket();
+                        events = new NotificationSocket(session.workspaceId);
                         events.socket = RemoteRelayClient.openPresenceSocket(session, events);
                     }
                     boolean socketReady = events != null && events.ready && !events.closed;
@@ -126,10 +126,13 @@ public final class RemoteRelayPresence {
     }
 
     private static final class NotificationSocket extends WebSocketListener {
+        final String workspaceId;
         final Semaphore wake = new Semaphore(0);
         final AtomicInteger pending = new AtomicInteger();
         volatile boolean ready, closed;
         WebSocket socket;
+
+        NotificationSocket(String workspaceId) { this.workspaceId = workspaceId; }
 
         private synchronized void notifyLoop() {
             if (wake.availablePermits() == 0) wake.release();
@@ -137,7 +140,8 @@ public final class RemoteRelayPresence {
 
         @Override public void onMessage(WebSocket socket, String message) {
             try {
-                switch (new JSONObject(message).optString("type")) {
+                JSONObject event = new JSONObject(message);
+                switch (event.optString("type")) {
                     case "ready":
                         ready = true;
                         pending.getAndUpdate(flags -> flags | PEERS | INBOX);
@@ -148,6 +152,9 @@ public final class RemoteRelayPresence {
                     case "transfer-ready":
                         pending.getAndUpdate(flags -> flags | INBOX);
                         break;
+                    case "catalog-pull-ready":
+                        CatalogPullReadySignal.notifyReady(workspaceId, event.optString("pullId"));
+                        return;
                     default: return;
                 }
                 notifyLoop();

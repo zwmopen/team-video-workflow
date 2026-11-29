@@ -100,14 +100,15 @@ class MemoryBucket {
 function createRelay() {
   const storage = new MemoryStorage();
   const bucket = new MemoryBucket();
+  const sockets = [];
   const context = {
     storage,
-    acceptWebSocket() {},
+    acceptWebSocket(socket) { sockets.push(socket); },
     getWebSockets() {
-      return [];
+      return sockets;
     },
   };
-  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }), storage, bucket };
+  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }), storage, bucket, sockets };
 }
 
 async function jsonRequest(path, body, token = null, method = "POST") {
@@ -121,7 +122,7 @@ async function jsonRequest(path, body, token = null, method = "POST") {
 }
 
 async function bootstrap() {
-  const { relay, storage, bucket } = createRelay();
+  const { relay, storage, bucket, sockets } = createRelay();
   const admin = await generateIdentity();
   const member = await generateIdentity();
   const now = Date.now();
@@ -180,6 +181,7 @@ async function bootstrap() {
     relay,
     storage,
     bucket,
+    sockets,
     admin,
     member,
     adminCertificate,
@@ -815,6 +817,11 @@ test("batch multi-recipient transfer reuses one R2 blob and deletes only after a
 
 test("authenticated remote online album enforces device roles, serves thumbs/manifest, pulls HD original, and cleans R2 on ACK/alarm", async () => {
   const state = await bootstrap();
+  const socketEvents = [];
+  state.sockets.push({
+    deserializeAttachment: () => ({ deviceId: state.memberCertificate.deviceId }),
+    send: (message) => socketEvents.push(JSON.parse(message)),
+  });
   const adminToken = await createAdminSession(state);
   const workspaceId = state.adminCertificate.workspaceId;
 
@@ -866,6 +873,15 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   assert.equal(res.status, 201);
   const { pull } = await res.json();
 
+  // Mobile clients may retry only this explicit temporary state. A missing or expired
+  // pull has a different code and must not be treated as readiness polling.
+  res = await state.relay.fetch(new Request(`https://relay.test/v1/catalog/pulls/${pull.pullId}/file`, {
+    headers: { Authorization: `Bearer ${state.token}` },
+  }));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).code, "pull_not_ready");
+  assert.equal(await state.bucket.head(`${workspaceId}/pulls/${pull.pullId}.bin`), null);
+
   res = await state.relay.fetch(new Request("https://relay.test/v1/catalog/pulls/pending", {
     headers: { Authorization: `Bearer ${adminToken}` },
   }));
@@ -885,6 +901,7 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   }));
   assert.equal(res.status, 200);
 
+  assert.ok(socketEvents.some((event) => event.type === "catalog-pull-ready" && event.pullId === pull.pullId));
   let pullDl = await state.relay.fetch(new Request(`https://relay.test/v1/catalog/pulls/${pull.pullId}/file`, {
     headers: { Authorization: `Bearer ${state.token}` },
   }));
