@@ -278,6 +278,28 @@ jobs:
         run: |
           curl -fsSL https://services.gradle.org/distributions/gradle-9.4.1-bin.zip -o /tmp/gradle-9.4.1-bin.zip
           unzip -q /tmp/gradle-9.4.1-bin.zip -d /tmp/gradle
+      - name: Prepare Android signing keys
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          ALBUM_LEGACY_KEYSTORE_BASE64: ${{ secrets.ALBUM_LEGACY_KEYSTORE_BASE64 }}
+          ALBUM_LEGACY_STORE_PASSWORD: ${{ secrets.ALBUM_LEGACY_STORE_PASSWORD }}
+          ALBUM_LEGACY_KEY_PASSWORD: ${{ secrets.ALBUM_LEGACY_KEY_PASSWORD }}
+          ALBUM_ROTATED_KEYSTORE_BASE64: ${{ secrets.ALBUM_ROTATED_KEYSTORE_BASE64 }}
+          ALBUM_ROTATED_STORE_PASSWORD: ${{ secrets.ALBUM_ROTATED_STORE_PASSWORD }}
+          ALBUM_ROTATED_KEY_PASSWORD: ${{ secrets.ALBUM_ROTATED_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ALBUM_LEGACY_KEYSTORE_BASE64"
+          test -n "$ALBUM_LEGACY_STORE_PASSWORD"
+          test -n "$ALBUM_LEGACY_KEY_PASSWORD"
+          test -n "$ALBUM_ROTATED_KEYSTORE_BASE64"
+          test -n "$ALBUM_ROTATED_STORE_PASSWORD"
+          test -n "$ALBUM_ROTATED_KEY_PASSWORD"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/album-signing"
+          printf '%s' "$ALBUM_LEGACY_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/album-signing/legacy.jks"
+          printf '%s' "$ALBUM_ROTATED_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/album-signing/rotated.jks"
       - name: Test, build and lint Android release APK
         id: android_compile
         shell: bash
@@ -338,6 +360,56 @@ jobs:
           echo "status=$build_status" >> "$GITHUB_OUTPUT"
           tail -n 180 /tmp/device-share-android-build.log
           exit 0
+      - name: Rotate APK signing key and verify platform lineage
+        if: steps.android_compile.outputs.status == '0' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          ALBUM_LEGACY_STORE_PASSWORD: ${{ secrets.ALBUM_LEGACY_STORE_PASSWORD }}
+          ALBUM_LEGACY_KEY_PASSWORD: ${{ secrets.ALBUM_LEGACY_KEY_PASSWORD }}
+          ALBUM_ROTATED_STORE_PASSWORD: ${{ secrets.ALBUM_ROTATED_STORE_PASSWORD }}
+          ALBUM_ROTATED_KEY_PASSWORD: ${{ secrets.ALBUM_ROTATED_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/release/app-release.apk"
+          rotated="$RUNNER_TEMP/album-signing/rotated.apk"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$apksigner" sign \
+            --ks "$RUNNER_TEMP/album-signing/legacy.jks" \
+            --ks-key-alias gallery-debug \
+            --ks-pass env:ALBUM_LEGACY_STORE_PASSWORD \
+            --key-pass env:ALBUM_LEGACY_KEY_PASSWORD \
+            --next-signer \
+            --ks "$RUNNER_TEMP/album-signing/rotated.jks" \
+            --ks-key-alias gallery-v2 \
+            --ks-pass env:ALBUM_ROTATED_STORE_PASSWORD \
+            --key-pass env:ALBUM_ROTATED_KEY_PASSWORD \
+            --lineage app/signing/signing-lineage \
+            --rotation-min-sdk-version 28 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$rotated" "$apk"
+          mv "$rotated" "$apk"
+          verify_signer() {
+            local min_sdk="$1" max_sdk="$2" expected="$3" output digest
+            output=$("$apksigner" verify --print-certs --min-sdk-version "$min_sdk" --max-sdk-version "$max_sdk" "$apk")
+            digest=$(printf '%s\n' "$output" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')
+            if [ "$digest" != "$expected" ]; then
+              echo "::error::Unexpected album signer for Android API ${min_sdk}-${max_sdk}"
+              exit 1
+            fi
+          }
+          verify_signer 26 27 cac54653fdfdbd19e0d9952feca70e9b2a0530ce6676eb17a3ec24a56be1848b
+          verify_signer 28 32 cc61cb4439235f77f4196e8f5742a27ae48fbfbd0cbff25345e09bfce8557daf
+          verify_signer 33 36 cc61cb4439235f77f4196e8f5742a27ae48fbfbd0cbff25345e09bfce8557daf
+          version_name=$(jq -r '.version_name' out/android-release-metadata.json)
+          apk_name="album-Android-v${version_name}.apk"
+          cp "$apk" "out/$apk_name"
+          sha256=$(sha256sum "out/$apk_name" | awk '{print $1}')
+          printf '%s  %s\r\n' "$sha256" "$apk_name" > out/SHA256SUMS.txt
+          jq --arg sha256 "$sha256" '.sha256 = $sha256' out/android-release-metadata.json > "$RUNNER_TEMP/android-release-metadata.json"
+          mv "$RUNNER_TEMP/android-release-metadata.json" out/android-release-metadata.json
+          echo "Rotated signing lineage verified for Android API 26-36."
       - name: Upload Android build log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -639,6 +711,10 @@ jobs:
             tools/device-share-hub tools/live-photo-core tools/image-processing-core \
             .github/workflows/device-share-hub.yml
           test -s "$source_zip"
+          if unzip -Z1 "$source_zip" | grep -Ei '\.(jks|keystore)$'; then
+            echo "::error::Source snapshot contains a signing keystore"
+            exit 1
+          fi
           echo "源码快照 $(stat -c%s "$source_zip") 字节"
 
           # Windows 便携版：以前只留在 Actions artifact 里 —— 要登录 GitHub 才能下、

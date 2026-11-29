@@ -18,22 +18,8 @@ android {
         applicationId = "com.zwm.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 269
-        versionName = "0.9.2"
-    }
-
-    signingConfigs {
-        getByName("debug") {
-            storeFile = file("signing/gallery-debug.jks")
-            storePassword = "[REDACTED]"
-            keyAlias = "gallery-debug"
-            keyPassword = "[REDACTED]"
-            // 老机型（华为 P30 / Android 10）依赖 v1 (JAR) 签名，
-            // 现代机型（Android 11~15）强制要求 v2/v3 块签名，全链路开启避免杀软拦截
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
-        }
+        versionCode = 270
+        versionName = "0.9.3"
     }
 
     buildTypes {
@@ -42,7 +28,7 @@ android {
         }
 
         release {
-            // Keep the existing certificate so installed versions can upgrade in place.
+            // CI replaces this intermediate signature with the v3 signing lineage.
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             isMinifyEnabled = false

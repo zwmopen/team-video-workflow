@@ -2,13 +2,21 @@
 
 ## 源码唯一真源
 
-- 私有主仓库：`zwmopen/team-video-workflow`
+- 公开源码仓库：`zwmopen/team-video-workflow`
 - 默认分支：`main`
 - 项目目录：`tools/device-share-hub`
 - 三端源码：`windows-native/`、`android/`、`ios/`
 - 自动构建：`.github/workflows/device-share-hub.yml`
 - Android 公开更新仓库 `zwmopen/gallery-updates` 只是 APK 更新通道，不是源码仓库。
 - V3.4 手机安装包发布：`zwmopen/gallery-updates` Releases；当前版本和对应源码提交见 `MAINTAINER_HANDOFF.md`。
+
+## Android 签名与密钥轮换
+
+- 私钥文件和口令不得进入 Git、源码 ZIP 或普通构建产物；仓库只保留公开的 APK signing lineage 文件 `android/app/signing/signing-lineage`。
+- 旧签名材料曾在公开仓库和源码快照中出现，按已泄露密钥处理；移入 Actions Secrets 不能撤销被复制的历史副本。
+- GitHub Actions 从 `zwmopen/team-video-workflow` 的 Actions Secrets 读取旧、新签名材料。Release APK 先由 Gradle 生成，再由 `apksigner` 按 lineage 重签并分 API 区间验签；不要发布未经该步骤处理的 Gradle 中间 APK。
+- Android API 28 及以上使用新的签名证书，沿 lineage 接受已安装旧版并原位升级；API 26–27 保留旧签名兼容 minSdk 26。升级完成后，旧签名的回滚能力在 lineage 中关闭。
+- 本地 `build-local.ps1` 产物只供候选检查，使用本机 debug 签名，不可当作正式升级包；正式安装包以 GitHub Actions Release 为准。
 
 每个正式版本都必须能从 Git 标签定位到源码，并在 Release 同时提供安装包、显式源码 ZIP、校验值和说明。不能只上传 EXE、APK 或 IPA。
 
@@ -22,7 +30,7 @@
 - Android：JDK 17 + Gradle 9.4.1 + Android SDK 36，运行单元测试、Lint 并生成 APK；
 - iPhone：macOS 15 + Xcode + XcodeGen，编译测试目标、真机 SDK 包并生成未预签名 IPA；
 - Android 额外生成版本化 APK、`SHA256SUMS.txt` 和 `android-release-metadata.json`；
-- 使用 `GALLERY_UPDATES_TOKEN` 更新 `zwmopen/gallery-updates` Release 和 `latest.json`；
+- 使用 Actions Secrets 中的签名材料完成 APK 签名轮换，并使用 `GALLERY_UPDATES_TOKEN` 更新 `zwmopen/gallery-updates` Release 和 `latest.json`；
 - 仓库质量与密钥扫描。
 
 因此“源码推送”和“安装包发布”是同一条流水线：源码提交进入 main，云端构建验证，验证成功后发布同一份 APK。没有版本号/版本码变化的源码提交不会凭空产生可升级版本；正式升级必须递增 Android `versionCode`。
@@ -31,7 +39,7 @@ CI 生成的 IPA 不含 Apple ID、证书、设备 UDID 或密码，安装时由
 
 ## 本地职责边界
 
-当前 Windows 主机已具备 Java、Gradle 9.4.1、Android SDK 36 和 build-tools 36.0.0，可通过 `build-local.ps1 -AndroidOnly` 本地生成 Android **候选包**。脚本会运行 Android 单测、Release 构建、Release Lint、权限/`debuggable` 检查、APK v2/v3 签名验证并生成版本、哈希元数据。正式可分发构建仍以 GitHub Actions 同一提交的构建与发布记录为准；本地 APK 不能冒充 CI 或 Release 产物。
+当前 Windows 主机已具备 Java、Gradle 9.4.1、Android SDK 36 和 build-tools 36.0.0，可通过 `build-local.ps1 -AndroidOnly` 本地生成 Android **候选包**。脚本会运行 Android 单测、Release 构建、Release Lint、权限/`debuggable` 检查、APK 签名验证并生成版本、哈希元数据。本地 APK 使用 debug 签名，不包含正式签名 lineage，不能覆盖升级或分发；正式可分发构建以 GitHub Actions 同一提交的构建与发布记录为准。
 
 Android Gradle 插件不接受包含非 ASCII 字符的 Windows 项目路径。`build-local.ps1` 遇到这类路径时，会把 Android 源码（不复制旧的 `.gradle`、`build`、`out`）暂存到 ASCII 临时目录，在那里完成构建和检查，再把已核验 APK、SHA-256 和元数据写回项目的 `android/out/`。成功后脚本会校验路径范围并清理临时目录；构建失败则保留临时目录供诊断。项目配置启用 Gradle 任务输出缓存，GitHub Actions 的 Android job 通过 `setup-java` 缓存 Gradle 依赖和用户级缓存。
 

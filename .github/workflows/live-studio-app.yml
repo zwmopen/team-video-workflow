@@ -13,6 +13,9 @@ on:
 jobs:
   android-build:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.and_meta.outputs.artifact_name }}
+      version: ${{ steps.and_meta.outputs.version }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -40,6 +43,27 @@ jobs:
           mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
+      - name: Prepare Android signing keys
+        shell: bash
+        env:
+          LIVESTUDIO_LEGACY_KEYSTORE_BASE64: ${{ secrets.LIVESTUDIO_LEGACY_KEYSTORE_BASE64 }}
+          LIVESTUDIO_LEGACY_STORE_PASSWORD: ${{ secrets.LIVESTUDIO_LEGACY_STORE_PASSWORD }}
+          LIVESTUDIO_LEGACY_KEY_PASSWORD: ${{ secrets.LIVESTUDIO_LEGACY_KEY_PASSWORD }}
+          LIVESTUDIO_ROTATED_KEYSTORE_BASE64: ${{ secrets.LIVESTUDIO_ROTATED_KEYSTORE_BASE64 }}
+          LIVESTUDIO_ROTATED_STORE_PASSWORD: ${{ secrets.LIVESTUDIO_ROTATED_STORE_PASSWORD }}
+          LIVESTUDIO_ROTATED_KEY_PASSWORD: ${{ secrets.LIVESTUDIO_ROTATED_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$LIVESTUDIO_LEGACY_KEYSTORE_BASE64"
+          test -n "$LIVESTUDIO_LEGACY_STORE_PASSWORD"
+          test -n "$LIVESTUDIO_LEGACY_KEY_PASSWORD"
+          test -n "$LIVESTUDIO_ROTATED_KEYSTORE_BASE64"
+          test -n "$LIVESTUDIO_ROTATED_STORE_PASSWORD"
+          test -n "$LIVESTUDIO_ROTATED_KEY_PASSWORD"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/livestudio-signing"
+          printf '%s' "$LIVESTUDIO_LEGACY_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/livestudio-signing/legacy.jks"
+          printf '%s' "$LIVESTUDIO_ROTATED_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/livestudio-signing/rotated.jks"
       - name: Install Gradle 9.4.1
         run: |
           curl -fsSL https://services.gradle.org/distributions/gradle-9.4.1-bin.zip -o /tmp/gradle-9.4.1-bin.zip
@@ -55,6 +79,51 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "out/LiveStudio-Android-v${ver}.apk"
           (cd out && sha256sum "LiveStudio-Android-v${ver}.apk" > SHA256SUMS.txt)
           echo "artifact_name=live-studio-android-v${ver}" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Rotate APK signing key and verify platform lineage
+        shell: bash
+        env:
+          LIVESTUDIO_VERSION: ${{ steps.and_meta.outputs.version }}
+          LIVESTUDIO_LEGACY_STORE_PASSWORD: ${{ secrets.LIVESTUDIO_LEGACY_STORE_PASSWORD }}
+          LIVESTUDIO_LEGACY_KEY_PASSWORD: ${{ secrets.LIVESTUDIO_LEGACY_KEY_PASSWORD }}
+          LIVESTUDIO_ROTATED_STORE_PASSWORD: ${{ secrets.LIVESTUDIO_ROTATED_STORE_PASSWORD }}
+          LIVESTUDIO_ROTATED_KEY_PASSWORD: ${{ secrets.LIVESTUDIO_ROTATED_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          apk="out/LiveStudio-Android-v${LIVESTUDIO_VERSION}.apk"
+          rotated="$RUNNER_TEMP/livestudio-signing/rotated.apk"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$apksigner" sign \
+            --ks "$RUNNER_TEMP/livestudio-signing/legacy.jks" \
+            --ks-key-alias livestudio \
+            --ks-pass env:LIVESTUDIO_LEGACY_STORE_PASSWORD \
+            --key-pass env:LIVESTUDIO_LEGACY_KEY_PASSWORD \
+            --next-signer \
+            --ks "$RUNNER_TEMP/livestudio-signing/rotated.jks" \
+            --ks-key-alias livestudio-v2 \
+            --ks-pass env:LIVESTUDIO_ROTATED_STORE_PASSWORD \
+            --key-pass env:LIVESTUDIO_ROTATED_KEY_PASSWORD \
+            --lineage app/signing/signing-lineage \
+            --rotation-min-sdk-version 28 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$rotated" "$apk"
+          mv "$rotated" "$apk"
+          verify_signer() {
+            local min_sdk="$1" max_sdk="$2" expected="$3" output digest
+            output=$("$apksigner" verify --print-certs --min-sdk-version "$min_sdk" --max-sdk-version "$max_sdk" "$apk")
+            digest=$(printf '%s\n' "$output" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')
+            if [ "$digest" != "$expected" ]; then
+              echo "::error::Unexpected LiveStudio signer for Android API ${min_sdk}-${max_sdk}"
+              exit 1
+            fi
+          }
+          verify_signer 26 27 0a651e5de4321dfa3df895d52d9ea749efab866c6268b8eb178f5813a8ce7b29
+          verify_signer 28 32 a1b5aa0f8e78d8259d5049b129facaa29cb37a80e4eea570f17029457917c033
+          verify_signer 33 36 a1b5aa0f8e78d8259d5049b129facaa29cb37a80e4eea570f17029457917c033
+          (cd out && sha256sum "LiveStudio-Android-v${LIVESTUDIO_VERSION}.apk" > SHA256SUMS.txt)
+          echo "Rotated signing lineage verified for Android API 26-36."
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ steps.and_meta.outputs.artifact_name }}
@@ -62,6 +131,9 @@ jobs:
 
   ios-altstore-build:
     runs-on: macos-15
+    outputs:
+      artifact_name: ${{ steps.ios_meta.outputs.artifact_name }}
+      version: ${{ steps.ios_meta.outputs.version }}
     defaults:
       run:
         working-directory: tools/live-studio-app/ios
@@ -108,9 +180,74 @@ jobs:
           PY
           shasum -a 256 "$ipa_name" > "${ipa_name}.sha256"
           echo "artifact_name=live-studio-ios-altstore-v${ver}" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ steps.ios_meta.outputs.artifact_name }}
           path: |
             tools/live-studio-app/ios/LiveStudio-iOS-v*-altstore.ipa
             tools/live-studio-app/ios/LiveStudio-iOS-v*-altstore.ipa.sha256
+
+  publish-release:
+    if: github.ref == 'refs/heads/main'
+    needs: [android-build, ios-altstore-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.android-build.outputs.artifact_name }}
+          path: release/android
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.ios-altstore-build.outputs.artifact_name }}
+          path: release/ios
+      - name: Assemble source snapshot and checksums
+        shell: bash
+        env:
+          ANDROID_VERSION: ${{ needs.android-build.outputs.version }}
+          IOS_VERSION: ${{ needs.ios-altstore-build.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$ANDROID_VERSION" = "$IOS_VERSION"
+          mkdir -p release
+          source_zip="release/live-studio-source-${ANDROID_VERSION}.zip"
+          git archive --format=zip --output="$source_zip" HEAD \
+            tools/live-studio-app tools/live-photo-core .github/workflows/live-studio-app.yml
+          if unzip -Z1 "$source_zip" | grep -Ei '\.(jks|keystore)$'; then
+            echo "::error::Source snapshot contains a signing keystore"
+            exit 1
+          fi
+          apk_name="LiveStudio-Android-v${ANDROID_VERSION}.apk"
+          ipa_name="LiveStudio-iOS-v${IOS_VERSION}-altstore.ipa"
+          checksums="release/SHA256SUMS.txt"
+          (
+            cd release
+            sha256sum "android/${apk_name}" "ios/${ipa_name}" "${ipa_name}.sha256" "live-studio-source-${ANDROID_VERSION}.zip" > SHA256SUMS.txt
+          )
+          echo "version=${ANDROID_VERSION}" >> "$GITHUB_ENV"
+      - name: Publish LiveStudio release
+        env:
+          GH_TOKEN: ${{ secrets.GALLERY_UPDATES_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="zwmopen/gallery-updates"
+          tag="live-studio-v${version}"
+          version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*$/\1/p' tools/live-studio-app/android/app/build.gradle.kts)
+          test -n "$version_code"
+          apk="release/android/LiveStudio-Android-v${version}.apk"
+          ipa="release/ios/LiveStudio-iOS-v${version}-altstore.ipa"
+          ipa_sha="release/ios/LiveStudio-iOS-v${version}-altstore.ipa.sha256"
+          source_zip="release/live-studio-source-${version}.zip"
+          sums="release/SHA256SUMS.txt"
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            echo "::error::Release tag ${tag} already exists; increment Android and iOS versions before publishing."
+            exit 1
+          fi
+          gh release create "$tag" --repo "$repo" \
+            --title "实况工坊 LiveStudio v${version}" \
+            --notes "Android versionCode=${version_code}; source commit ${GITHUB_SHA}." \
+            "$apk" "$ipa" "$ipa_sha" "$source_zip" "$sums"

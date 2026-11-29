@@ -1,3 +1,11 @@
+## 安全发布 · Android / iOS 0.9.3 (270) · 签名密钥轮换
+
+- 移除公开源码中的 Android 签名库和硬编码口令；发布签名材料由 GitHub Actions Secrets 注入，源码快照不再携带私钥。
+- Android 通过 APK v3 签名 lineage 将 Android 9 及以上设备迁到新证书；Android 8.0/8.1 保留旧签名兼容路径。CI 对 API 26–36 分段验签。
+- 旧签名材料曾公开，按已泄露密钥处理；API 26–27 在停用兼容支持前仍使用旧证书。
+- 同步发布 LiveStudio 1.1.1 (5)，使用独立签名 lineage；保留各应用原包名和升级路径。
+- 影响文档：LiveStudio README、MAINTAINER_HANDOFF、SOURCE_BUILD_AND_RECOVERY、SECURITY。
+
 ## 开发候选 · Android / iOS 0.9.2 (269) · iPhone 本机接收记录
 
 - 从该版本起，iPhone 用量页显示本机成功接收的在线相册原图、作品视频、实况素材与云端文件用量；以前尚无记录的项目显示未知。

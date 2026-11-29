@@ -10,28 +10,17 @@ android {
         applicationId = "com.zwm.livestudio"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.1.0"
-    }
-
-    signingConfigs {
-        create("releaseShared") {
-            storeFile = file("signing/livestudio.jks")
-            storePassword = "[REDACTED]"
-            keyAlias = "livestudio"
-            keyPassword = "[REDACTED]"
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
-        }
+        versionCode = 5
+        versionName = "1.1.1"
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("releaseShared")
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            signingConfig = signingConfigs.getByName("releaseShared")
+            // CI replaces this intermediate signature with the v3 signing lineage.
+            signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
