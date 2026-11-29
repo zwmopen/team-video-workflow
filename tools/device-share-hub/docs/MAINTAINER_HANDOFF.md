@@ -1,6 +1,6 @@
 # 2026-11-29 Cloudflare 生产回滚与 Analytics 对账
 
-Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。详见 [生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。
+Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。Telemetry dry query 的路由聚合主要指向 `/v1/catalog/pulls/{id}/file`；当前 Android 对 404/409 每 650ms 重试、最长 45 秒，Worker 在 pull 未 ready 时返回 404，这构成证据支持的候选请求放大机制，但尚不能证明 v9 精确源码或逐条客户端版本。详见[路由级根因核查增补](CLOUDFLARE_V9_404_ROUTE_ROOT_CAUSE_ADDENDUM_2026-11-29.md)和[生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。
 
 > Android / iOS 0.9.3 (270) 是签名安全更新：Android 9+ 使用新证书及 APK v3 lineage 原位升级；Android 8.0/8.1 继续使用历史证书以兼容 minSdk 26。签名库不再入库，CI 从 GitHub Actions Secrets 读取，签名 lineage 文件是公开校验数据。LiveStudio 1.1.1 (5) 同步轮换独立证书。
 
