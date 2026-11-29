@@ -1,5 +1,6 @@
 # 文件收发中控（最新正式发布：Windows V4.3.33 / Android 0.8.109 / iPhone 0.8.109）
 
+> 2026-11-29 开发候选 Android/iOS 0.9.4 (272)：Android 复用既有 Relay WebSocket 的 `catalog-pull-ready` 通知唤醒按需原图下载；iOS 和断线/漏事件场景保留只针对 HTTP 404 `pull_not_ready` 的 650ms→1.3s→2s 封顶退避。保留45秒期限、Range、SHA-256与ACK；没有新增连接。未部署或升级设备，资源变化尚无生产实测。
 > 团队工作相册紧凑化 UI 精修 V1.0 候选源码为 Android/iOS 0.8.142 (253)。界面沿用原有大图对比、LIVE、文案和卡片操作；标签按制作来源与作品定位分维度展示。
 > 当前维护交接以 `docs/MAINTAINER_HANDOFF.md` 为准。
 > LIVE 菜单及引擎偏好候选设计：[LIVE_QUICK_MENU_ENGINE_DESIGN.md](docs/LIVE_QUICK_MENU_ENGINE_DESIGN.md)，当前仅本地处理，未发布。
@@ -689,6 +690,7 @@ GitHub Actions 负责：
 
 | 日期 (时间) | 执行者 | 记录 |
 |---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |
 | 2026-10-15 19:52 | 反重力 | record v0.8.106 used-work pin release evidence |
 | 2026-10-15 18:02 | 反重力 | pin active used works ahead of time-sorted works; repair stale prefetch guard |
 | 2026-10-15 17:58 +08:00 | Codex | fix used-work pinning under time sort; Android `.106/217` local Release passed; CI/release pending |

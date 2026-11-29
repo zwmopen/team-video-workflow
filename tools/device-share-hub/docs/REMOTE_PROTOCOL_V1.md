@@ -15,6 +15,8 @@
 
 电脑服务 1.2.13 预热作品首张的成对缩略图。目录同步和预热在后台执行，原图拉取由独立线程处理。电脑通过已认证的 `/v1/socket` 收到 `catalog-pull-requested` 后处理任务，HTTPS 待办查询每三秒补捞。WebSocket 使用可选的 `websocket-client`，缺少该依赖或长连接失败时，HTTPS 拉取仍可用。
 
+移动端按需原图下载继续通过 `/v1/catalog/pulls/{id}/file`，Worker 在上传完成前以 HTTP 404 `pull_not_ready` 明确表示暂不可读；成功后继续使用原有 Range、SHA-256 与 ACK 清理。Android 复用后台在线服务已经建立的 `/v1/socket`，按 `workspaceId + pullId` 将 `catalog-pull-ready` 事件唤醒对应下载，不新增连接或 DO 握手；首读仍立即执行，网络断开、服务未运行或事件丢失时继续使用最长45秒的 HTTP 兜底和 650ms、1.3s、2s 封顶退避。iOS 暂无可复用的同类移动端 Relay WebSocket，继续使用同一有界退避；其他 HTTP 错误不作就绪重试。
+
 电脑服务 1.2.14 在 `aiortc` 可用时公布 `catalogDirectDeviceId`。Android 0.8.148 读取目录后用现有认证信令创建 WebRTC 会话，offer 带 `catalogOriginals: 1`，打开 `album-catalog-original-v1` 的有序通道。连接准备在后台完成。打开高清时通道未就绪则即刻走 R2；已就绪请求三秒未完成则回落 R2。R2 优先策略始终使用 R2。iOS 目前继续用原有 R2。
 
 手机用 JSON 请求随机 ID、作品 ID 和已公布的图片标识。电脑返回长度和 SHA-256，二进制块为 16 字节请求 ID、4 字节大端偏移和最多 32 KiB 文件内容。手机校验大小、连续偏移和哈希后再移动到原图缓存。直连单文件限制 32 MiB，超出采用现有中继，电脑仅响应该作品已公布的文件。
@@ -170,3 +172,11 @@ HTTPS 下载 → 本地大小/SHA-256 校验 → 安全暂存 → ZIP 安全导�
 Android 0.8.144 仅对默认中继主机使用 HTTPS DNS 查询，短期缓存应答。自定义中继使用系统解析。默认主机无法得到可信应答时回退系统解析，HTTPS 始终校验原域名。
 
 默认中继的直连健康探测失败时，Android 可对已运行的本机 127.0.0.1:7890 HTTP CONNECT 代理执行同域 HTTPS 健康探测。只有探测成功才临时选用，且只应用于默认中继 HTTPS 请求。自定义中继、局域网请求与系统代理配置不受影响。
+
+---
+
+## 📝 变更记录
+
+| 日期 (时间) | 执行者 | 记录 |
+|---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |

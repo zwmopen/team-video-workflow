@@ -1,3 +1,14 @@
+# 2026-11-29 · Cloudflare v9 按需原图未就绪 404 请求放大候选
+
+- **证据**：主线程回传的 Telemetry dry query 对 v9 窗口 404 按 path 聚合，最高频路径的动态 ID 被 connector 显示为 `REDACTED`，该 bucket count=1,697；其余可见未脱敏 path 分组计数为 47/33/21/13…，完整列表未取得。ID 已脱敏，1,697 可能覆盖一个或多个 pull ID，不是单客户端/单任务证明。历史 Worker 源码及逐条设备版本仍未知。
+- **代码事实**：Worker 对 `status !== ready` 的 pull 返回 HTTP 404 `pull_not_ready`。原 Android/iOS 客户端每次失败后固定等待 650ms，最长45秒，且 Android 原先也将任意404/409一起重复。
+- **修复候选**：Android/iOS 只识别 `404 + code=pull_not_ready` 为可重试，退避650ms、1.3s、2s封顶并使用单调时钟控制45秒期限；其他404/409及鉴权错误立即停止。Range续传、SHA-256、完整文件落盘及成功后 ACK 不变。协议测试验证未就绪错误码，Android JUnit 验证退避和分类。
+- **事件通道修正**：Android 后台在线服务已持有 `/v1/socket`，本候选将 `catalog-pull-ready` 按工作区和 pull ID 接到下载等待器，不新建连接；事件漏失、服务未运行或断线时仍使用 HTTP 退避。iOS 暂无可复用的移动端 Relay socket，继续使用 HTTP 退避。
+- **事件回归**：RemoteRelay 协议测试断言原图上传就绪后向请求设备投递匹配的 `catalog-pull-ready`；Android 事件分发器用本地 JVM/JUnit 验证工作区及 pull ID 匹配、无关事件不唤醒。retry policy + signal 独立测试合计 4/4；完整 Gradle 构建仍未运行。
+- **请求数估算**：忽略 HTTP 响应时间、拉取全程未就绪时，旧固定650ms理论约70次 `/file` GET，候选退避约24次。仅为客户端 HTTP 请求次数估算，没有 Workers/DO 实测，不得写成已降低 Cloudflare 计费或配额。
+- **验收状态**：源码候选 Android/iOS `0.9.4/272`；Worker 协议测试 `17/17`、retry policy 独立 JVM/JUnit `2/2`、双端对等静态门禁 `52/52`。iOS `tests/test_ios_online_gallery_client.py` 为 `12/15`，DSH-160 在线卡片前缀、B4 `fetchWorks` 日志和 B10 全图单次请求断言失败；这些断言所覆盖的 UI/`OnlineGalleryClient` 源文件未被本候选修改，但尚未用基线副本复跑，保留为未解决的既有门禁差异。Android Gradle 项目测试未完成：当前工作树无 `gradlew`，环境无全局 `gradle`；之前一次配置记录显示 NDK 缺 `source.properties`，本次因 Gradle 不可启动无法重现该配置错误，未生成 APK。本机无 Xcode/Swift，iOS 未编译。Worker 未部署、移动设备未升级，没有生产资源降幅结论。
+- **影响文档**：CHANGELOG、README、REMOTE_PROTOCOL_V1、MAINTAINER_HANDOFF、TEST_PLAYBOOK、本账本及 Cloudflare v9 路由根因增补。
+
 # 2026-11-28 · 同一作品远程显示无原图
 
 - 云端目录缺少原素材页位，安卓远程目录转换也未读取这些字段。电脑服务加入素材标识和按需原素材响应，安卓、iOS 接上对应缩略图和高清请求。
@@ -3816,6 +3827,7 @@ totalWorks = 472
 
 | 日期 (时间) | 执行者 | 记录 |
 |---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |
 | 2026-10-22 08:40 | WorkBuddy | DSH-180 对比视图点图进大图双端落地；真机捕获并修复 0.8.114 启动崩溃；Android 0.8.116/227 真机闭环，iOS 待 IPA |
 | 2026-10-15 19:52 | 反重力 | record v0.8.106 used-work pin release evidence |
 | 2026-10-15 18:02 | 反重力 | pin active used works ahead of time-sorted works; repair stale prefetch guard |

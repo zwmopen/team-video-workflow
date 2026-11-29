@@ -1,3 +1,16 @@
+## 开发候选 · Android / iOS 0.9.4 (272) · 按需原图等待降频
+
+- 保留立即读取、45 秒总等待期限、原有 HTTP Range 断点续传、SHA-256 校验和成功后 ACK 清理；仅精确识别 HTTP 404 `pull_not_ready` 为临时状态。
+- 对明确未就绪响应按 650ms、1.3s、2s 封顶退避；其他 404/409、鉴权错误和网络错误不再被当作准备中而重复请求。
+- Android 将 `catalog-pull-ready` 接入后台在线服务已经建立的 Relay WebSocket，按工作区和 pull ID 唤醒对应下载；不新增连接或 DO 握手。iOS 暂无可复用连接，继续使用有界退避。
+- Android 与 iOS 均保留立即首读及 HTTP fallback；断网、服务未运行或事件丢失时仍按 650ms、1.3s、2s 封顶退避，成功后的 Range、SHA-256 和 ACK 不变。
+- 追加的 `CatalogPullReadySignal` 匹配/唤醒单测 2/2，通过本地 JVM/JUnit 与 retry policy 合计 4/4；这不替代完整 Android Gradle 构建或真机验证。
+- 理论最坏单 pull 请求数：忽略网络响应时延，旧 650ms 固定间隔约 70 次，新策略约 24 次。该估算只表示客户端 `/file` HTTP GET 次数；未实测 Workers/DO 资源变化。实际 pull 提前 ready 时两者都会少于最坏值。
+- 2026-11-29 Telemetry dry query 中最高频 redacted path bucket 为 1,697；动态 ID 被 connector 脱敏，不能确认该桶是一个或多个 pull，更不能归因到单一客户端。完整边界见 Cloudflare v9 路由根因增补。
+- 自动化：remote-relay check/typecheck/tests 通过，协议测试 17/17；Android retry policy 独立 JVM/JUnit 测试 2/2；双端对等静态门禁 52/52。iOS `tests/test_ios_online_gallery_client.py` 为 12/15：DSH-160 在线卡片前缀、B4 `fetchWorks` 日志、B10 全图单次请求断言未通过；对应 UI/`OnlineGalleryClient` 文件不在本候选改动内，尚未在基线副本重跑，作为未解决的既有门禁差异记录。Android Gradle 项目单测未完成：本工作树没有 Gradle Wrapper，环境也找不到 `gradle`；此前一次配置记录显示 NDK 27.2.12479018 缺 `source.properties`，本次无法用 Gradle 重现该错误，未生成 APK。iOS 无 `swiftc`/`xcodebuild`，未编译。远端依赖未访问；Node 依赖使用本机 npm cache 离线安装。
+- 本候选尚未部署 Worker 或升级设备；Workers/DO 资源变化与真机传输时延均未实测。
+- 影响文档：README、BUG_LEDGER、REMOTE_PROTOCOL_V1、MAINTAINER_HANDOFF、TEST_PLAYBOOK、Cloudflare v9 路由根因增补。
+
 ## 安全发布 · Android / iOS 0.9.3 (270) · 签名密钥轮换
 
 - 移除公开源码中的 Android 签名库和硬编码口令；发布签名材料由 GitHub Actions Secrets 注入，源码快照不再携带私钥。
@@ -4380,6 +4393,7 @@ IHDR CRC 与 IDAT 长度都不对，Pillow 会报 `cannot identify image file`�
 
 | 日期 (时间) | 执行者 | 记录 |
 |---|---|---|
+| 2026-11-29 23:32 | 反重力 | reduce catalog pull readiness requests |
 | 2026-10-15 19:52 | 反重力 | record v0.8.106 used-work pin release evidence |
 | 2026-10-15 18:02 | 反重力 | pin active used works ahead of time-sorted works; repair stale prefetch guard |
 | 2026-10-15 17:58 +08:00 | Codex | fix used-work pinning under time sort; repair stale Android prefetch guard; server 71/71, scripts 13/13, parity 50/50 |
