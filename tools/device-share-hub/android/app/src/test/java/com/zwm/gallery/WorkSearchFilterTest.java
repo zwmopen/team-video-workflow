@@ -6,6 +6,17 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class WorkSearchFilterTest {
+    @Test
+    public void onlineSearchMatchesSourceBadgeWithOrWithoutSpace() throws Exception {
+        OnlineWorkEntry work = OnlineWorkEntry.fromJson(new org.json.JSONObject()
+                .put("id", "sample")
+                .put("title", "雪场体验")
+                .put("pipelineBadge", "Codex 原生")
+                .put("tags", new org.json.JSONArray().put("冬日")));
+        assertTrue(work.matchesSearch(new String[]{"Codex原生"}));
+        assertTrue(work.matchesSearch(new String[]{"codex", "原生", "冬日"}));
+        assertFalse(work.matchesSearch(new String[]{"TrueAPI"}));
+    }
 
     @Test
     public void matchesEmptyOrNullTokens() {

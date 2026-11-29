@@ -11,11 +11,12 @@
 
 ## 本地路径
 
-- Skill：`C:\Users\z\.codex\skills\teambuilding-video-scene-library`
+- Skill 运行入口：`C:\Users\z\.agents\skills\teambuilding-video-scene-library`（本机 Junction）
+- Skill 共享真源：`D:\AICode\AI\skills\技能包\技能\teambuilding-video-scene-library`
 - 浏览器工具：`D:\AICode\AI\tools\team-video-library-browser`
 - 分镜工具：`D:\AICode\AI\tools\teambuilding-video-scene-library`
 - 项目记忆：`D:\AICode\AI\memory\projects\team-video-workflow`
-- 素材库根目录：`D:\Download\素材下载\团建视频`
+- 历史记录的素材库根目录：`D:\Download\素材下载\团建视频`（2026-11-18 本机未找到；真实视频素材根尚未确认）
 
 ## 启动素材浏览器
 

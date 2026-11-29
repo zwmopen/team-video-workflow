@@ -1,4 +1,5 @@
 import UIKit
+import CryptoKit
 
 public struct OnlineCategoryItem: Codable, Hashable {
     public let name: String
@@ -82,6 +83,15 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
     public let pipelineBadge: String
     public let formattedDate: String
     public let imageCountText: String
+
+    func matchesSearch(_ query: String) -> Bool {
+        let tokens = query.split(whereSeparator: { $0.isWhitespace })
+        if tokens.isEmpty { return true }
+        let compactBadge = pipelineBadge.filter { !$0.isWhitespace }
+        let text = ([title, destination, season, flowType, copyText, pipelineBadge, compactBadge] + tags)
+            .joined(separator: " ")
+        return tokens.allSatisfy { text.localizedCaseInsensitiveContains(String($0)) }
+    }
 
     public init(id: String, title: String, destination: String, stage: String,
                 useCount: Int, maxUses: Int, used: Bool, remainingUses: Int,
@@ -605,12 +615,76 @@ public final class OnlineGalleryClient {
         if cat.isEmpty && q.isEmpty { return works }
         return works.filter { w in
             if !cat.isEmpty && w.destination != cat { return false }
-            if !q.isEmpty {
-                let hay = "\(w.title) \(w.copyText) \(w.destination)".lowercased()
-                if !hay.contains(q) { return false }
-            }
-            return true
+            return w.matchesSearch(q)
         }
+    }
+
+    /// Signs protected local gallery requests with the per-install signing key.
+    /// The PC verifies method + exact request target + body hash, then checks the
+    /// signature against the key the owner approved for this device.
+    private func signedGalleryRequest(url: URL, method: String = "GET", body: Data? = nil) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 25)
+        request.httpMethod = method
+        request.httpBody = body
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let target = (components?.percentEncodedPath ?? url.path)
+            + (components?.percentEncodedQuery.map { "?\($0)" } ?? "")
+        let requestTime = Int(Date().timeIntervalSince1970 * 1000)
+        let payload: [String: Any] = [
+            "method": method,
+            "targetHash": SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
+            "deviceId": DeviceIdentity.id,
+            "time": requestTime,
+            "nonce": UUID().uuidString.lowercased()
+        ]
+        var signedPayload = payload
+        if let body = body {
+            signedPayload["bodyHash"] = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        }
+        do {
+            let signature = try RemoteIdentity.sign(signedPayload)
+            request.setValue(DeviceIdentity.id, forHTTPHeaderField: "X-Album-Device")
+            request.setValue(payload["nonce"] as? String, forHTTPHeaderField: "X-Album-Nonce")
+            request.setValue(String(requestTime), forHTTPHeaderField: "X-Album-Time")
+            request.setValue(signature, forHTTPHeaderField: "X-Album-Signature")
+        } catch {
+            NSLog("[OnlineGalleryClient] failed to sign local gallery request: %@", error.localizedDescription)
+        }
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        return request
+    }
+
+    /// Signs a fully prepared request so POST callers can bind the exact body bytes.
+    private func signedGalleryRequest(from original: URLRequest) -> URLRequest {
+        guard let url = original.url,
+              url.path.hasPrefix("/api/online/") else { return original }
+        let method = original.httpMethod ?? "GET"
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let target = (components?.percentEncodedPath ?? url.path)
+            + (components?.percentEncodedQuery.map { "?\($0)" } ?? "")
+        let requestTime = Int(Date().timeIntervalSince1970 * 1000)
+        let nonce = UUID().uuidString.lowercased()
+        var payload: [String: Any] = [
+            "method": method,
+            "targetHash": SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
+            "deviceId": DeviceIdentity.id,
+            "time": requestTime,
+            "nonce": nonce
+        ]
+        if let body = original.httpBody {
+            payload["bodyHash"] = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        }
+        var request = original
+        do {
+            request.setValue(DeviceIdentity.id, forHTTPHeaderField: "X-Album-Device")
+            request.setValue(nonce, forHTTPHeaderField: "X-Album-Nonce")
+            request.setValue(String(requestTime), forHTTPHeaderField: "X-Album-Time")
+            request.setValue(try RemoteIdentity.sign(payload), forHTTPHeaderField: "X-Album-Signature")
+        } catch {
+            NSLog("[OnlineGalleryClient] failed to sign prepared request: %@", error.localizedDescription)
+        }
+        return request
     }
 
     /// 自动发现命中的地址（允许被更新的信标覆盖）
@@ -633,34 +707,6 @@ public final class OnlineGalleryClient {
         let trimmed = urlString.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         prefs.set(trimmed, forKey: Self.prefLastGoodKey)
-        // 顺手把本机登记到 PC 端白名单：首次连接 → 直接放行 + 记 last_seen；
-        // 后续每次成功 ping 都续期一次。Server 端幂等，无任何阻拦（满足"下载即用"铁律）。
-        ensureDeviceRegistered(baseUrl: trimmed)
-    }
-
-    /// 向 PC 端登记本机（device_id + device_name）→ 直接进入白名单。
-    /// 用 DeviceIdentity.id 作为稳定 device_id（同一次安装永远一致）。
-    /// Server 端行为：新设备直接白名单 + 返回 ok；已知设备只更新 last_seen，无任何 UI/弹框。
-    public func ensureDeviceRegistered(baseUrl: String) {
-        let deviceId = DeviceIdentity.id
-        let deviceName = DeviceIdentity.name
-        guard let url = URL(string: "\(baseUrl)/api/online/device-register") else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 5
-        let body: [String: Any] = ["device_id": deviceId, "device_name": deviceName]
-        do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        } catch {
-            return
-        }
-        URLSession.shared.dataTask(with: request) { _, response, _ in
-            // 静默：白名单是辅助能力，断网/PC 未启动/超时都忽略，不影响主流程。
-            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                NSLog("[DeviceRegister] OK (%@)", deviceId.prefix(8).description)
-            }
-        }.resume()
     }
 
     /// 信标命中：更新缓存与"最近可用"，供界面立即刷新
@@ -722,7 +768,7 @@ public final class OnlineGalleryClient {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 3
-        session.dataTask(with: request) { [weak self] _, response, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { [weak self] _, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
             if ok {
                 self?.cachedBaseUrl = baseUrl
@@ -758,9 +804,9 @@ public final class OnlineGalleryClient {
             completion?(nil)
             return
         }
-        var request = URLRequest(url: url)
+        var request = signedGalleryRequest(url: url)
         request.timeoutInterval = 3
-        session.dataTask(with: request) { [weak self] data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { [weak self] data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let vm = json["viewMode"] as? String else {
@@ -786,16 +832,14 @@ public final class OnlineGalleryClient {
         if nowMs > lastKnownViewStateUpdatedAt {
             lastKnownViewStateUpdatedAt = nowMs
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 3
         let payload: [String: Any] = [
             "viewMode": viewMode,
             "device": UIDevice.current.name
         ]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        session.dataTask(with: request) { [weak self] data, _, _ in
+        let body = try? JSONSerialization.data(withJSONObject: payload)
+        var request = signedGalleryRequest(url: url, method: "POST", body: body)
+        request.timeoutInterval = 3
+        session.dataTask(with: signedGalleryRequest(from: request)) { [weak self] data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let vm = json["viewMode"] as? String else {
@@ -832,7 +876,7 @@ public final class OnlineGalleryClient {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 2.5
-        session.dataTask(with: request) { [weak self] data, _, error in
+        session.dataTask(with: signedGalleryRequest(from: request)) { [weak self] data, _, error in
             if let error = error {
                 DispatchQueue.main.async { completion(.failure(error)) }
                 return
@@ -907,7 +951,9 @@ public final class OnlineGalleryClient {
             return
         }
         let runLan = { [weak self] in
-            self?.session.dataTask(with: url) { [weak self] data, _, error in
+            guard let self = self else { return }
+            let request = self.signedGalleryRequest(url: url)
+            self.session.dataTask(with: signedGalleryRequest(from: request)) { [weak self] data, response, error in
                 if let error = error {
                     if let cached = self?.lastRemoteCategoriesResult {
                         DispatchQueue.main.async { completion(.success(cached)) }
@@ -918,6 +964,15 @@ public final class OnlineGalleryClient {
                 }
                 guard let data = data else {
                     DispatchQueue.main.async { completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"]))) }
+                    return
+                }
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
+                        ?? "电脑未批准这台手机访问在线相册"
+                    DispatchQueue.main.async {
+                        completion(.failure(NSError(domain: "OnlineGallery", code: (response as? HTTPURLResponse)?.statusCode ?? -3,
+                                                    userInfo: [NSLocalizedDescriptionKey: message])))
+                    }
                     return
                 }
                 // A slow earlier response must not replace the cache from a newer refresh.
@@ -948,6 +1003,10 @@ public final class OnlineGalleryClient {
                     DispatchQueue.main.async { completion(.failure(error)) }
                 }
             }.resume()
+        }
+        if RemoteRelayProfile.load() == nil {
+            RemoteRelayProfile.enrollViaLanBestEffort(pcBaseURL: baseUrl) { _ in runLan() }
+            return
         }
         if shouldTryRemoteFirst() {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1005,17 +1064,25 @@ public final class OnlineGalleryClient {
             }
             return
         }
+        if RemoteRelayProfile.load() == nil {
+            RemoteRelayProfile.enrollViaLanBestEffort(pcBaseURL: baseUrl) { [weak self] _ in
+                self?.performFetchWorksLanTask(url: url, category: category, query: query,
+                                               requestID: requestID, baseUrl: baseUrl, completion: completion)
+            }
+            return
+        }
         performFetchWorksLanTask(url: url, category: category, query: query, requestID: requestID, baseUrl: baseUrl, completion: completion)
     }
 
     private func performFetchWorksLanTask(url: URL, category: String?, query: String?, requestID: UInt64, baseUrl: String, completion: @escaping (Result<[OnlineWorkEntry], Error>) -> Void) {
-        session.dataTask(with: url) { [weak self] data, _, error in
+        session.dataTask(with: signedGalleryRequest(url: url)) { [weak self] data, response, error in
             if let error = error {
                 if RemoteRelayProfile.load() != nil, let self = self {
                     DispatchQueue.global(qos: .userInitiated).async {
                         if let remoteWorks = try? self.fetchRemoteCatalogWorks() {
                             self.isUsingRemoteCatalog = true
-                            DispatchQueue.main.async { completion(.success(remoteWorks)) }
+                            let filtered = self.filterRemoteWorks(remoteWorks, category: category, query: query)
+                            DispatchQueue.main.async { completion(.success(filtered)) }
                             return
                         }
                         DispatchQueue.main.async { completion(.failure(error)) }
@@ -1027,6 +1094,15 @@ public final class OnlineGalleryClient {
             }
             guard let data = data else {
                 DispatchQueue.main.async { completion(.success([])) }
+                return
+            }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
+                    ?? "电脑未批准这台手机访问在线相册"
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "OnlineGallery", code: (response as? HTTPURLResponse)?.statusCode ?? -3,
+                                                userInfo: [NSLocalizedDescriptionKey: message])))
+                }
                 return
             }
             // 只有「全量列表」才值得做快照：带分类/关键词的响应是子集，
@@ -1201,7 +1277,7 @@ public final class OnlineGalleryClient {
         guard !request.isCancelled else { return }
         let attemptStartedAt = Date()
         var observation: NSKeyValueObservation?
-        let task = session.dataTask(with: url) { [weak self] data, response, error in
+        let task = session.dataTask(with: signedGalleryRequest(url: url)) { [weak self] data, response, error in
             observation?.invalidate()
             request.clearTask()
             guard let self = self, !request.isCancelled else { return }
@@ -1447,7 +1523,7 @@ public final class OnlineGalleryClient {
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         // DSH-201：原图走 fullImageSession（180 秒资源超时 / 3 条并发）。
-        let task = fullImageSession.dataTask(with: url) { [weak self] data, response, error in
+        let task = fullImageSession.dataTask(with: signedGalleryRequest(url: url)) { [weak self] data, response, error in
             guard let self = self else { return }
             let statusCode = (response as? HTTPURLResponse)?.statusCode
             let isRetryable = error != nil || statusCode == nil || statusCode == 408 || statusCode == 429 || (statusCode.map { $0 >= 500 } ?? false) || (data != nil && (data?.count ?? 0) <= 1024)
@@ -1520,9 +1596,9 @@ public final class OnlineGalleryClient {
             return
         }
 
-        var request = URLRequest(url: url)
+        var request = signedGalleryRequest(url: url)
         request.timeoutInterval = 120
-        fullImageSession.downloadTask(with: request) { [self] location, response, error in
+        fullImageSession.downloadTask(with: signedGalleryRequest(from: request)) { [self] location, response, error in
             let result = Result {
                 if let error = error { throw error }
                 guard let location = location,
@@ -1684,9 +1760,9 @@ public final class OnlineGalleryClient {
     private func downloadFileSync(url: URL, destination: URL) throws {
         let sem = DispatchSemaphore(value: 0)
         var capturedError: Error?
-        var request = URLRequest(url: url)
+        var request = signedGalleryRequest(url: url)
         request.timeoutInterval = 120
-        fullImageSession.downloadTask(with: request) { [self] location, response, error in
+        fullImageSession.downloadTask(with: signedGalleryRequest(from: request)) { [self] location, response, error in
             defer { sem.signal() }
             if let error = error {
                 capturedError = error
@@ -1851,7 +1927,7 @@ public final class OnlineGalleryClient {
     }
 
     private func sendRecordUseAttempt(request: URLRequest, workId: String, attempt: Int, maxAttempts: Int, completion: ((OnlineUseResult) -> Void)?) {
-        session.dataTask(with: request) { [weak self] data, response, error in
+        session.dataTask(with: signedGalleryRequest(from: request)) { [weak self] data, response, error in
             guard let self = self else { return }
             let statusCode = (response as? HTTPURLResponse)?.statusCode
             let isRetryable = error != nil || statusCode == nil || statusCode == 408 || statusCode == 429 || (statusCode.map { $0 >= 500 } ?? false)
@@ -1917,7 +1993,7 @@ public final class OnlineGalleryClient {
         let payload: [String: Any] = ["text": trimmed]
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        session.dataTask(with: request) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let ok = json["ok"] as? Bool, ok else {
@@ -1948,7 +2024,7 @@ public final class OnlineGalleryClient {
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        session.dataTask(with: request) { data, _, err in
+        session.dataTask(with: signedGalleryRequest(from: request)) { data, _, err in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion?(false, err?.localizedDescription ?? "网络请求失败") }
@@ -1975,7 +2051,7 @@ public final class OnlineGalleryClient {
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        session.dataTask(with: request) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion?(false, "请求失败") }
@@ -2004,7 +2080,7 @@ public final class OnlineGalleryClient {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        session.dataTask(with: request) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion?(false, "请求失败", []) }
@@ -2023,13 +2099,11 @@ public final class OnlineGalleryClient {
             completion?(false, "URL 错误")
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let payload: [String: Any] = ["workId": workId]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        let body = try? JSONSerialization.data(withJSONObject: payload)
+        let request = signedGalleryRequest(url: url, method: "POST", body: body)
 
-        session.dataTask(with: request) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion?(false, "请求失败") }
@@ -2071,7 +2145,7 @@ public final class OnlineGalleryClient {
                                         userInfo: [NSLocalizedDescriptionKey: "URL 构造失败"])))
             return
         }
-        session.dataTask(with: url) { data, _, error in
+        session.dataTask(with: signedGalleryRequest(url: url)) { data, _, error in
             if let error = error {
                 DispatchQueue.main.async { completion(.failure(error)) }
                 return
@@ -2134,7 +2208,7 @@ public final class OnlineGalleryClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        session.dataTask(with: request) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: request)) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion?(false, "请求失败") }
@@ -2155,7 +2229,7 @@ public final class OnlineGalleryClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["mode": trimmed])
-        session.dataTask(with: request) { _, _, _ in }.resume()
+        session.dataTask(with: signedGalleryRequest(from: request)) { _, _, _ in }.resume()
     }
 
     public struct LiveEngineStatusSnapshot {
@@ -2180,7 +2254,7 @@ public final class OnlineGalleryClient {
         req.timeoutInterval = 35
         let sem = DispatchSemaphore(value: 0)
         var out: LiveEngineStatusSnapshot = .offline
-        session.dataTask(with: req) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: req)) { data, _, _ in
             defer { sem.signal() }
             guard let data = data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2218,7 +2292,7 @@ public final class OnlineGalleryClient {
         req.timeoutInterval = 15
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["zhipuApiKey": apiKey.trimmingCharacters(in: .whitespacesAndNewlines)])
-        session.dataTask(with: req) { data, _, error in
+        session.dataTask(with: signedGalleryRequest(from: req)) { data, _, error in
             if let error = error {
                 DispatchQueue.main.async { completion(.failure(error)) }
                 return
@@ -2270,7 +2344,7 @@ public final class OnlineGalleryClient {
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         let sem = DispatchSemaphore(value: 0)
         var mp4Out: Data?
-        fullImageSession.dataTask(with: req) { data, _, _ in
+        fullImageSession.dataTask(with: signedGalleryRequest(from: req)) { data, _, _ in
             defer { sem.signal() }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2297,7 +2371,7 @@ public final class OnlineGalleryClient {
             "objects": max(0, objects)
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        session.dataTask(with: req) { _, _, _ in }.resume()
+        session.dataTask(with: signedGalleryRequest(from: req)) { _, _, _ in }.resume()
     }
 
     public func fetchPcTransferStats(completion: @escaping ([String: Any]?) -> Void) {
@@ -2308,7 +2382,7 @@ public final class OnlineGalleryClient {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 6
-        session.dataTask(with: req) { data, _, _ in
+        session.dataTask(with: signedGalleryRequest(from: req)) { data, _, _ in
             guard let data = data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async { completion(nil) }

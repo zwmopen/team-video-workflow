@@ -117,7 +117,7 @@ public final class MainActivity extends Activity {
     private int onlineThumbBurst = ONLINE_THUMB_BURST_BUDGET;
     private boolean onlineThumbDraining = false;
     private final Set<String> pendingTrashIds = Collections.synchronizedSet(new HashSet<>());
-    private static final String PREFS = "device_share";
+    static final String PREFS = "device_share";
     private static final String PREF_TREE_URI = "libraryTreeUri";
     private static final String PREF_TREE_NAME = "libraryTreeName";
     private static final String PREF_IS_ONLINE_MODE = "is_online_mode";
@@ -4844,7 +4844,7 @@ public final class MainActivity extends Activity {
                 String f = (work.flowType != null && !work.flowType.isEmpty()) ? work.flowType : inferWorkFlowType(work.title + " " + work.destination);
                 if (!selectedFlowTypes.contains(f)) continue;
             }
-            if (tokens.length > 0 && !matchesSearchTokens(work.title, work.destination, tokens)) {
+            if (!work.matchesSearch(tokens)) {
                 continue;
             }
             currentOnlineFilteredEntries.add(work);
@@ -5268,6 +5268,12 @@ public final class MainActivity extends Activity {
             String compact = formatCompactDispatchedRecords(work.dispatchedTo);
             if (!compact.isEmpty()) {
                 detail.append("\n记录：").append(compact);
+            }
+        }
+        for (String tag : work.tags) {
+            if (tag.startsWith("出图模式：") || tag.startsWith("出图引擎：")
+                    || tag.startsWith("出图时间：") || tag.startsWith("EXIF：")) {
+                detail.append("\n").append(tag);
             }
         }
         TextView meta = text(detail.toString(), 12, false);

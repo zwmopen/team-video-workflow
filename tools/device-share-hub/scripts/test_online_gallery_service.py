@@ -1747,7 +1747,9 @@ class TestBackgroundListRefresh(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_expired_list_returns_snapshot_without_waiting_for_scan(self):
-        cached = [{"id": "cached-work"}]
+        cached_path = os.path.join(self.temp_dir, "cached-work")
+        os.makedirs(cached_path, exist_ok=True)
+        cached = [{"id": "cached-work", "path": cached_path}]
         self.scanner._cached_works = cached
         self.scanner._last_scan_time = time.time() - _svc_mod.SCAN_CACHE_TTL - 1
         scan_started = threading.Event()

@@ -240,15 +240,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             base = base.filter { selectedFlowTypes.contains($0.flowType) }
         }
         guard !searchQuery.isEmpty else { return base }
-        // ⚠️ OnlineWorkEntry 没有 `name` 成员（只有 title / destination）——
-        // 上一版写成 entry.name，CI 直接编译失败。destination 对应本地的「合集名」。
-        return base.filter { entry in
-            entry.title.localizedCaseInsensitiveContains(searchQuery)
-                || entry.destination.localizedCaseInsensitiveContains(searchQuery)
-                || entry.season.localizedCaseInsensitiveContains(searchQuery)
-                || entry.flowType.localizedCaseInsensitiveContains(searchQuery)
-                || entry.tags.contains(where: { $0.localizedCaseInsensitiveContains(searchQuery) })
-        }
+        return base.filter { $0.matchesSearch(searchQuery) }
     }
 
     /// 实际喂给 collectionView 的在线数据 = 过滤结果的前 `onlinePageLimit` 条。
@@ -3889,6 +3881,7 @@ private final class WorkCell: UICollectionViewCell {
 
         // DSH-170: 纯文字 3 标签（产线 · 图数 · 时间），绝对无 Emoji，单行排布不折行
         var onlineDetail = "\(entry.pipelineBadge) · \(entry.imageCountText) · \(entry.formattedDate)"
+        let productionPrefixes = ["出图模式：", "出图引擎：", "出图时间：", "EXIF："]
 
         if viewMode == .compare {
             if entry.maxSimilarity > 0 {
@@ -3912,6 +3905,9 @@ private final class WorkCell: UICollectionViewCell {
         // DSH-093 C11：垃圾备注。称呼统一叫「垃圾备注：」
         if entry.garbage {
             onlineDetail += " · 🗑️ 垃圾样本\n垃圾备注：" + (entry.garbageRemark.isEmpty ? "（未填写）" : entry.garbageRemark)
+        }
+        for tag in entry.tags where productionPrefixes.contains(where: { tag.hasPrefix($0) }) {
+            onlineDetail += "\n" + tag
         }
         detail.text = onlineDetail
         detail.textColor = usedCount > 0

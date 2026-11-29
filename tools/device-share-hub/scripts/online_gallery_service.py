@@ -16,8 +16,11 @@ Online Gallery LAN Service for Device Share Hub & Mobile Gallery
 
 import os
 import sys
+import io
 import threading
 import time
+import html
+import secrets
 
 # ------------------------------ 日志轮转（DSH-126） ------------------------------
 #
@@ -2200,7 +2203,7 @@ def is_shelf_folder(name: str) -> bool:
             return False
     if name.endswith(("成品", "作品", "合集", "制作")):
         return True
-    if name in ("GPT API", "大合集素人号", "综合与其它城市", "已发送0次（抖音小红书可发）") or name.startswith("已发送0次"):
+    if name in ("Magpie 复刻", "GPT API", "大合集素人号", "综合与其它城市", "已发送0次（抖音小红书可发）") or name.startswith("已发送0次"):
         return True
     extra = os.environ.get("DSH_EXTRA_SHELVES", "")
     if extra:
@@ -3203,6 +3206,9 @@ class WorkScanner:
             priority_topics = ["中秋", "国庆", "中秋国庆", "团建游戏"]
             categories = []
             seen_cats = set()
+            if os.path.isdir(os.path.join(self.root, "Magpie 复刻")):
+                categories.append({"name": "Magpie 复刻", "count": counts.get("Magpie 复刻", 0)})
+                seen_cats.add("Magpie 复刻")
             if os.path.isdir(os.path.join(self.root, "GPT API")):
                 categories.append({"name": "GPT API", "count": counts.get("GPT API", 0)})
                 seen_cats.add("GPT API")
@@ -4074,6 +4080,7 @@ class WorkScanner:
         # 来源迁移后的旁车文件是非破坏性的溯源补充：不改写原 manifest，
         # 但让手机端读取到统一的原素材地址和逐页对照。metadata.json 作为旧包兜底。
         provenance_data: Dict[str, Any] = {}
+        work_metadata: Dict[str, Any] = {}
         finished_package_work_id = ""
         for aux_name in ("source-provenance.json", "metadata.json"):
             aux_file = os.path.join(dir_path, aux_name)
@@ -4086,6 +4093,8 @@ class WorkScanner:
                     continue
                 if aux_name == "source-provenance.json":
                     provenance_data = aux
+                elif aux_name == "metadata.json":
+                    work_metadata = aux
                 if aux_name == "metadata.json" and aux.get("metadataContract", {}).get("name") == "jianghu-finished-product":
                     canonical = aux.get("canonical", {})
                     finished_package_work_id = str(canonical.get("identity", {}).get("workId") or "")
@@ -4117,7 +4126,33 @@ class WorkScanner:
                                         page_map.append({"page": f"P{int(number)}", "sourcePath": source_ref})
                                 if page_map:
                                     manifest_data["pageMap"] = page_map
-                # 仅补来源相关字段；原 manifest 的其他字段保持原样。
+                # 兼容大合集复刻的既有侧车；仅投影已明确记录的生产字段。
+                if aux_name == "metadata.json" and aux.get("metadataContract", {}).get("entity") == "work":
+                    production = aux.get("canonical", {}).get("production", {})
+                    engine = str(production.get("generationEngine") or production.get("engineId") or "")
+                    mode = str(production.get("mode") or "")
+                    known = (
+                        production.get("skillId") == "codex-teambuilding-amateur-bundle-replication"
+                        and production.get("engineId") == "magpie-http" and mode == "direct_replication"
+                    ) or (
+                        production.get("skillId") == "image-text-replication"
+                        and engine == "magpie-http" and mode == "source_replication"
+                    )
+                    if known:
+                        manifest_data.setdefault("generationEngine", "magpie-http")
+                        manifest_data.setdefault("productionMode", mode or "source_replication")
+                        manifest_data.setdefault("productionModeName", "原素材复刻")
+                        tags = list(manifest_data.get("tags") or aux.get("tags") or [])
+                        labels = ["出图模式：原素材复刻", "出图引擎：Magpie 免费 GPT"]
+                        generated_at = production.get("generatedAt")
+                        labels.append(f"出图时间：{generated_at}" if generated_at else "出图时间：未记录")
+                        if production.get("exifCheckedPageCount") and production.get("exifPageCount") == 0:
+                            labels.append("EXIF：未嵌入")
+                        # 侧车里已写好的 EXIF 实读标签优先，不重复追加同义项。
+                        if any(str(t).startswith("EXIF：") for t in tags):
+                            labels = [x for x in labels if not x.startswith("EXIF：")]
+                        manifest_data["tags"] = list(dict.fromkeys(tags + labels))
+                # 其余兼容字段仅用于补充来源。
                 for key in (
                     "sourcePath", "sourceMaterialPath", "sourceMaterialPaths",
                     "rawMaterialPath", "sourceCurrentPath", "sourceOriginalPath",
@@ -4527,8 +4562,11 @@ class WorkScanner:
             "season": manifest_data.get("season") or ("秋季" if any(k in folder_name for k in ["秋", "中秋", "国庆"]) else ("夏季" if any(k in folder_name for k in ["夏", "避暑", "溯溪"]) else ("冬季" if any(k in folder_name for k in ["冬", "年会", "滑雪", "温泉"]) else "四季通用"))),
             "flowType": manifest_data.get("flowType") or ("泛流量游戏攻略" if any(k in folder_name for k in ["游戏", "桌游", "破冰", "冷场"]) else "精准流量团建"),
             "tags": manifest_data.get("tags") or [],
+            "workLabels": project_work_labels(work_metadata, manifest_data, tag_data, provenance_data),
             "pipeline": manifest_data.get("pipeline") or ("CDP双浏览器产线" if "CDP" in folder_name else ("Codex-API产线" if "Codex" in folder_name else "GPT扩展+本地脚本产线")),
-            "pipelineBadge": _format_pipeline_badge(folder_name, manifest_data),
+            "pipelineBadge": _format_pipeline_badge(
+                folder_name, manifest_data, provenance_data.get("generationEngine"),
+            ),
             "formattedDate": _format_work_date(created_at_ms),
             "imageCountText": f"{len(images)}图({len(live_photos)}实况)" if live_photos else f"{len(images)}图",
             "workflowVersion": manifest_data.get("workflowVersion") or manifest_data.get("packagerVersion") or ("gpt-ext-v2.0" if manifest_data.get("recordType") == "gpt_work_package" else "v2.0"),
@@ -4543,6 +4581,73 @@ class WorkScanner:
         }
         self._inspect_cache[cache_key] = (dir_stamp, work_result, slot_diag)
         return dict(work_result)
+
+
+# V1 compact album: a read-only projection of recorded production/classification metadata.
+def project_work_labels(*documents: Any) -> Dict[str, Any]:
+    def obj(value: Any) -> Dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
+    def values(value: Any) -> List[str]:
+        items = value if isinstance(value, list) else [value]
+        return list(dict.fromkeys(
+            item.strip() for item in items if isinstance(item, str)
+            and 0 < len(item.strip()) <= 80
+            and not re.search(r"[:][/][/]|[\r\n=]|(?:sk-|Bearer\s)", item, re.I)
+        ))
+
+    output: Dict[str, Any] = {}
+    for raw in documents:
+        doc = obj(raw)
+        canonical = obj(doc.get("canonical"))
+        production = obj(canonical.get("production"))
+        classification = obj(canonical.get("classification"))
+        candidates = {
+            "generationEngine": (production.get("engineId"), production.get("generationEngine"),
+                                 doc.get("generationEngine")),
+            "productionChannel": (production.get("channelId"), production.get("productionChannel"),
+                                  doc.get("productionChannel")),
+            "seasons": (classification.get("seasons"), classification.get("season"),
+                        doc.get("seasons"), doc.get("season")),
+            "applicableMonths": (classification.get("applicableMonths"), doc.get("applicableMonths")),
+            "flowType": (classification.get("flowType"), doc.get("flowType")),
+            "contentType": (classification.get("contentType"), doc.get("contentType")),
+            "producedAt": (production.get("generatedAt"), production.get("producedAt"),
+                           doc.get("producedAt"), doc.get("completedAt"), doc.get("completedAtUtc")),
+        }
+        for dimension, alternatives in candidates.items():
+            if dimension in output:
+                continue
+            for value in alternatives:
+                if dimension == "applicableMonths":
+                    items = value if isinstance(value, list) else [value]
+                    months = set()
+                    for item in items:
+                        raw_month = str(item).removesuffix("月")
+                        if re.fullmatch(r"0?[1-9]|1[0-2]", raw_month):
+                            months.add(int(raw_month))
+                    if months:
+                        output[dimension] = sorted(months)
+                        break
+                    continue
+                labels = values(value)
+                if not labels:
+                    continue
+                aliases = {
+                    "generationEngine": {"magpie-http": "Magpie", "trueapi-image-direct": "True API",
+                                         "codex-native-imagegen": "Codex 原生"},
+                    "productionChannel": {"Codex native": "Codex"},
+                    "flowType": {"精准流量团建": "精准流量", "泛流量游戏攻略": "泛流量"},
+                }.get(dimension, {})
+                if dimension == "producedAt":
+                    date = next((label for label in labels if re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[T ])", label)), None)
+                    if not date:
+                        continue
+                    output[dimension] = date
+                else:
+                    output[dimension] = list(dict.fromkeys(aliases.get(label, label) for label in labels))
+                break
+    return output
 
 
 # DSH-109：在线相册列表排序键（服务端 /api/online/works?sort=）
@@ -4599,8 +4704,18 @@ def _parse_manifest_timestamp(value: Any, field_name: str = "") -> Optional[floa
         return None
 
 
-def _format_pipeline_badge(folder_name: str, manifest_data: Dict[str, Any]) -> str:
-    """标准产线来源展示标签（纯文字）：网页GPT-A、网页GPT-B、Codex-API、网页GPT"""
+def _format_pipeline_badge(
+    folder_name: str, manifest_data: Dict[str, Any], generation_engine: Any = None,
+) -> str:
+    """Use the recorded generation engine, with the legacy badge as fallback."""
+    labels = {
+        "codex-native-imagegen": "Codex 原生",
+        "trueapi-image-direct": "TrueAPI",
+        "magpie-http": "Magpie API",
+    }
+    for engine in (generation_engine, manifest_data.get("generationEngine"), manifest_data.get("engine")):
+        if isinstance(engine, str) and engine in labels:
+            return labels[engine]
     f_upper = folder_name.upper()
     acc = str(manifest_data.get("accountName") or manifest_data.get("account") or "")
     pl = str(manifest_data.get("pipeline") or "")
@@ -4848,6 +4963,242 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     _phone_sync_lock = threading.Lock()
     _phone_sync_last: Dict[str, float] = {}
     PHONE_SYNC_COOLDOWN = 300.0
+    pairing_csrf = secrets.token_urlsafe(32)
+    lan_read_routes = frozenset({
+        "/api/online/works", "/api/online/categories", "/api/online/filter-options",
+        "/api/online/image", "/api/online/video", "/api/online/live-video",
+        "/api/online/recycle", "/api/online/view-state", "/api/online/clipboard",
+        "/api/online/transfer-stats", "/api/online/live-config",
+        "/api/online/live-engine-status",
+    })
+    lan_signed_post_routes = frozenset({
+        "/api/online/clipboard", "/api/online/send-clipboard", "/api/online/use-work",
+        "/api/online/update-copy", "/api/online/restore", "/api/online/remark-garbage",
+        "/api/online/delete-work", "/api/online/delete", "/api/online/delete-image",
+        "/api/online/delete-single-image", "/api/online/live-config",
+        "/api/online/live-engine-config", "/api/online/live-generate",
+        "/api/online/live-process", "/api/online/live-open-dir",
+        "/api/online/transfer-stats/report", "/api/online/star-work",
+    })
+    lan_permissions_lock = threading.Lock()
+    lan_members_expires = 0
+    lan_members = {}
+    lan_cloud_device_ids = None
+    lan_nonces = {}
+
+    def _approved_lan_request(self, method, body=None):
+        # Authenticate the specific request without sending a reusable relay token over HTTP.
+        from remote_catalog_bridge import verify_es256_p1363
+        device_id = self.headers.get("X-Album-Device", "")
+        nonce = self.headers.get("X-Album-Nonce", "")
+        signature = self.headers.get("X-Album-Signature", "")
+        timestamp = self.headers.get("X-Album-Time", "")
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id)
+                or not re.fullmatch(r"[A-Fa-f0-9-]{36}", nonce)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{86}", signature)
+                or not re.fullmatch(r"[0-9]{13}", timestamp)):
+            return False
+        now = int(time.time() * 1000)
+        if abs(int(timestamp) - now) > 30000:
+            return False
+        cls = type(self)
+        key = (device_id, nonce)
+        with cls.lan_permissions_lock:
+            if cls.lan_members_expires <= now:
+                cls.lan_members = {}
+                cls.lan_cloud_device_ids = None
+                cls.lan_members_expires = now + 2000
+                if self.bridge:
+                    try:
+                        status, _, raw = self.bridge._http("/v1/devices",
+                            token=self.bridge.ensure_session(), timeout=4)
+                        if status == 200:
+                            cloud_devices = json.loads(raw)["devices"]
+                            cls.lan_cloud_device_ids = {d.get("deviceId") for d in cloud_devices if d.get("deviceId")}
+                            cls.lan_members = {d["deviceId"]: d["signingPublicKey"] for d in cloud_devices
+                                if d.get("role") == "member" and d.get("remoteAllowed")
+                                and not d.get("revoked") and d.get("signingPublicKey")}
+                            cls.lan_members_expires = now + 15000
+                    except (OSError, ValueError, KeyError, RuntimeError):
+                        pass
+            pub = cls.lan_members.get(device_id)
+            # A PC-approved device must also work on the local network when it has
+            # not completed Cloudflare enrollment yet. Keep this fallback bound to
+            # the approved key fingerprint; a known but remotely-disabled/revoked
+            # cloud device never falls through to local approval.
+            if not pub and (cls.lan_cloud_device_ids is None or device_id not in cls.lan_cloud_device_ids):
+                with AUTHORIZED_DEVICES_LOCK:
+                    local_device = load_authorized_devices().get(device_id, {})
+                local_pub = local_device.get("signing_public_key")
+                approval_key = str(local_device.get("approval_key") or "")
+                if local_device.get("approved_at") and isinstance(local_pub, dict) and approval_key:
+                    fingerprint = hashlib.sha256(json.dumps(
+                        local_pub, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                    if secrets.compare_digest(approval_key, fingerprint):
+                        pub = local_pub
+            if not pub or key in cls.lan_nonces:
+                return False
+            payload = {"method": method, "targetHash": hashlib.sha256(self.path.encode("utf-8")).hexdigest(), "deviceId": device_id,
+                       "time": int(timestamp), "nonce": nonce}
+            if body is not None:
+                payload["bodyHash"] = hashlib.sha256(body).hexdigest()
+            if not verify_es256_p1363(pub, payload, signature):
+                return False
+            if len(cls.lan_nonces) >= 1024:
+                cls.lan_nonces = {k: expiry for k, expiry in cls.lan_nonces.items() if expiry > now}
+                if len(cls.lan_nonces) >= 4096:
+                    return False
+            cls.lan_nonces[key] = now + 65000
+            return True
+
+    def _local_admin_request(self):
+        from ipaddress import ip_address
+        host = self.headers.get("Host", "").lower()
+        port = getattr(self.server, "server_port", DEFAULT_PORT)
+        origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", f"http://[::1]:{port}"}
+        return (ip_address(self.client_address[0]).is_loopback
+                and "http://" + host in origins
+                and self.headers.get("Origin", "http://" + host) in origins
+                and self.headers.get("Sec-Fetch-Site", "") not in ("cross-site", "same-site"))
+
+    def _allow_gallery_request(self, path, method):
+        if method == "GET" and path == "/api/online/ping":
+            return True
+        if (method == "POST" and path == "/api/online/remote-enroll"
+                and self._is_trusted_lan_client()):
+            return True
+        if self._local_admin_request():
+            return True
+        if (method == "GET" and path in self.lan_read_routes and self._is_trusted_lan_client()
+                and self._approved_lan_request("GET")):
+            return True
+        if (method == "POST" and path in self.lan_signed_post_routes
+                and self._is_trusted_lan_client()):
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                content_length = -1
+            max_content_length = 64 * 1024 * 1024 if path == "/api/online/live-generate" else 8 * 1024 * 1024
+            if not 0 <= content_length <= max_content_length:
+                self.send_json(413 if content_length > max_content_length else 400,
+                               {"ok": False, "code": "invalid_request_size"})
+                return False
+            body = self.rfile.read(content_length) if content_length else None
+            if body is not None and len(body) != content_length:
+                self.send_json(400, {"ok": False, "code": "incomplete_request_body"})
+                return False
+            if not self._approved_lan_request("POST", body):
+                self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                     "message": "请先在电脑批准这台手机，再操作作品"})
+                return False
+            self.rfile = io.BytesIO(body or b"")
+            return True
+        # Reset must additionally authenticate its body before reading or modifying work state.
+        if (method == "POST" and path in ("/api/online/reset-work", "/api/online/view-state")
+                and self._is_trusted_lan_client()):
+            return True
+        if method == "GET" and path in ("/", "/api/online/status"):
+            self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery", "approvalRequired": True})
+        else:
+            self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                 "message": "此设备需经电脑批准，通过远程相册访问作品"})
+        return False
+
+    def _pairing_page(self):
+        with AUTHORIZED_DEVICES_LOCK:
+            devices = load_authorized_devices()
+        cloud_status = ""
+        cloud_devices = {}
+        if self.bridge:
+            try:
+                status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
+                if status != 200:
+                    raise OSError(f"HTTP {status}")
+                cloud_devices = {item["deviceId"]: item for item in json.loads(raw)["devices"]
+                                 if item.get("role") == "member" and not item.get("revoked")}
+            except (OSError, ValueError, KeyError, RuntimeError):
+                cloud_status = '<p role="status">暂时无法读取云端授权，请刷新重试。</p>'
+        rows = []
+        for device_id in dict.fromkeys((*cloud_devices, *devices)):
+            item = devices.get(device_id, {})
+            cloud = cloud_devices.get(device_id)
+            key = item.get("approval_key")
+            if not key and cloud is None:
+                continue
+            checked = bool(cloud.get("remoteAllowed")) if cloud is not None else bool(item.get("approved_at"))
+            button = ("暂停远程授权" if checked else "批准远程访问") if cloud is not None else (
+                "暂停本机授权" if checked else "批准本机访问")
+            action = "disable" if checked else "approve"
+            name = html.escape(str((cloud or {}).get("name") or item.get("device_name", "手机相册")))
+            fingerprint = html.escape(key[:12]) if key else "历史配对"
+            state = (("远程已授权" if checked else "远程未授权") if cloud is not None else
+                     ("本机已批准 · 尚未远程登记" if checked else "等待本机批准"))
+            kind = "cloud" if cloud is not None else "local"
+            form = (
+                '<form method="post" action="/device-permissions">'
+                f'<input type="hidden" name="csrf" value="{self.pairing_csrf}">'
+                f'<input type="hidden" name="device" value="{html.escape(device_id, quote=True)}">'
+                f'<input type="hidden" name="kind" value="{kind}">'
+                f'<input type="hidden" name="action" value="{action}"><button>{button}</button></form>'
+            )
+            rows.append(f"<tr><td>{name}</td><td>{fingerprint}</td>"
+                        f"<td>{state}</td><td>{form}</td></tr>")
+        body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                '<title>团队工作相册 · 设备权限</title><style>body{font:16px system-ui;margin:3rem auto;'
+                'max-width:48rem;padding:0 1rem;color:#202723}table{width:100%;border-collapse:collapse}'
+                'th,td{padding:.8rem;text-align:left;border-bottom:1px solid #e3e8e5}button{padding:.45rem .8rem}'
+                '</style><h1>设备权限</h1><p>请核对本人设备再批准。已配对设备可暂停或恢复远程访问。</p>'
+                + cloud_status +
+                '<table><thead><tr><th>设备</th><th>公钥指纹</th><th>状态</th><th>操作</th></tr></thead>'
+                '<tbody>' + ("".join(rows) or '<tr><td colspan="4">暂无配对申请</td></tr>') + '</tbody></table>')
+        data = body.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _pairing_change(self):
+        try:
+            count = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            return self.send_json(400, {"ok": False})
+        if not 0 < count <= 2048:
+            return self.send_json(400, {"ok": False})
+        form = urllib.parse.parse_qs(self.rfile.read(count).decode("utf-8", "replace"))
+        if not secrets.compare_digest(form.get("csrf", [""])[0], self.pairing_csrf):
+            return self.send_json(403, {"ok": False})
+        device_id = form.get("device", [""])[0]
+        is_cloud_device = form.get("kind", [""])[0] == "cloud"
+        action = form.get("action", [""])[0]
+        if action not in ("approve", "disable"):
+            return self.send_json(400, {"ok": False})
+        with AUTHORIZED_DEVICES_LOCK:
+            devices = load_authorized_devices()
+            device = devices.get(device_id)
+            if not is_cloud_device and (not device or not device.get("approval_key")):
+                return self.send_json(404, {"ok": False})
+            if self.bridge:
+                quote = urllib.parse.quote(device_id, safe="")
+                try:
+                    status, _, _ = self.bridge._http(f"/v1/devices/{quote}/remote", "POST",
+                        json_body={"allowed": action == "approve"}, token=self.bridge.ensure_session(), timeout=5)
+                except (OSError, RuntimeError):
+                    status = 0
+                if status != 200 and (is_cloud_device or status != 404):
+                    return self.send_json(502, {"ok": False, "message": "暂时无法更新云端授权，请重试"})
+            elif is_cloud_device:
+                return self.send_json(503, {"ok": False, "message": "云端授权服务不可用"})
+            if device and device.get("approval_key"):
+                device["approved_at"] = int(time.time()) if action == "approve" else 0
+                save_authorized_devices(devices)
+        with type(self).lan_permissions_lock:
+            type(self).lan_members_expires = 0
+        self.send_response(303)
+        self.send_header("Location", "/device-permissions")
+        self.end_headers()
 
     def address_string(self):
         # 彻底消除内网 DNS 反解造成的 9.5 秒网络雪崩与假死！
@@ -5203,6 +5554,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+        if not self._allow_gallery_request(path, "GET"):
+            return
+        if path == "/device-permissions":
+            return self._pairing_page()
 
         if path == "/api/online/ping":
             # 极速轻量探活端点：纯内存响应，完全与耗时图片 I/O 与全盘扫描隔离
@@ -5256,7 +5611,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             data = {
                 "ok": True,
                 "server": "DeviceShareHub-OnlineGallery",
-                "version": "1.2.8",
+                "version": "1.2.17",
                 "ip": ip,
                 "port": self.server.server_port,
                 "totalWorks": total_works,
@@ -5492,6 +5847,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             priority_topics = ["中秋", "国庆", "中秋国庆", "团建游戏"]
             categories = []
             seen_cats = set()
+            if os.path.isdir(os.path.join(self.scanner.root, "Magpie 复刻")):
+                categories.append({"name": "Magpie 复刻", "count": counts.get("Magpie 复刻", 0)})
+                seen_cats.add("Magpie 复刻")
             if os.path.isdir(os.path.join(self.scanner.root, "GPT API")):
                 categories.append({"name": "GPT API", "count": counts.get("GPT API", 0)})
                 seen_cats.add("GPT API")
@@ -5671,15 +6029,19 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         continue
 
                 # 自定义标签多选过滤
+                badge = w.get("pipelineBadge") or ""
                 if target_tags:
                     w_tags = set(w.get("tags") or [])
+                    if badge:
+                        w_tags.add(badge)
                     if not target_tags.intersection(w_tags):
                         continue
 
                 # 搜索关键词过滤（含标题、路径、ID、季节、流量类型、标签与正文）
                 if tokens:
                     extra_meta = f"{w.get('title', '')} {w.get('rawTitle', '')} {w.get('path', '')} {w.get('id', '')} {w.get('season', '')} {w.get('flowType', '')} {' '.join(w.get('tags') or [])}".lower()
-                    text_blob = (extra_meta + " " + work_text_blob(w, with_title=False).lower())
+                    source_terms = f"{badge} {''.join(badge.split())}".lower()
+                    text_blob = f"{extra_meta} {source_terms} {work_text_blob(w, with_title=False).lower()}"
                     if not all(token in text_blob for token in tokens):
                         continue
 
@@ -6751,20 +7113,67 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if not self._allow_gallery_request(path, "POST"):
+            return
+        if path == "/device-permissions":
+            return self._pairing_change()
 
         if path == "/api/online/remote-enroll":
             if OnlineGalleryHandler.bridge is None:
                 self.send_json(503, {"ok": False, "error": "远程中继桥接未启动"})
                 return
             content_length = int(self.headers.get("Content-Length", 0))
+            if not 0 < content_length <= 8192:
+                return self.send_json(400, {"ok": False, "error": "申请格式无效"})
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
                 req = json.loads(raw_body) if raw_body.strip() else {}
+                device_id = str(req.get("deviceId") or "").strip()
+                device_name = str(req.get("deviceName") or "手机相册").strip()[:48]
+                signing_key = req.get("signingPublicKey")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id) or not isinstance(signing_key, dict):
+                    return self.send_json(400, {"ok": False, "error": "设备身份无效"})
+                if (set(signing_key) != {"kty", "crv", "x", "y"} or signing_key.get("kty") != "EC"
+                        or signing_key.get("crv") != "P-256" or any(not isinstance(signing_key.get(k), str)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{43}", signing_key[k]) for k in ("x", "y"))):
+                    return self.send_json(400, {"ok": False, "error": "设备公钥无效"})
+                agreement_key = req.get("agreementPublicKey") or signing_key
+                if (not isinstance(agreement_key, dict) or set(agreement_key) != {"kty", "crv", "x", "y"}
+                        or agreement_key.get("kty") != "EC" or agreement_key.get("crv") != "P-256"
+                        or any(not isinstance(agreement_key.get(k), str)
+                               or not re.fullmatch(r"[A-Za-z0-9_-]{43}", agreement_key[k])
+                               for k in ("x", "y"))):
+                    return self.send_json(400, {"ok": False, "error": "设备加密公钥无效"})
+                key = hashlib.sha256(json.dumps(signing_key, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                with AUTHORIZED_DEVICES_LOCK:
+                    devices = load_authorized_devices()
+                    item = devices.get(device_id, {})
+                    if item.get("approval_key") and item["approval_key"] != key:
+                        return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
+                    if not item.get("approval_key"):
+                        cutoff = int(time.time()) - 24 * 60 * 60
+                        devices = {did: device for did, device in devices.items()
+                                   if not device.get("approval_key") or device.get("approved_at")
+                                   or device.get("requested_at", 0) >= cutoff}
+                        if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
+                            return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
+                        item = dict(item)
+                        item.update({"device_name": item.get("device_name") or device_name,
+                                     "approval_key": key, "approved_at": 0,
+                                     "requested_at": int(time.time())})
+                    item["signing_public_key"] = signing_key
+                    item["agreement_public_key"] = agreement_key
+                    item["last_remote_enroll_at"] = int(time.time())
+                    devices[device_id] = item
+                    save_authorized_devices(devices)
+                    if not item.get("approved_at"):
+                        return self.send_json(403, {"ok": False, "code": "approval_pending",
+                                                    "message": "请在电脑的设备权限页面批准"})
                 enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
-                    device_id=str(req.get("deviceId") or "").strip(),
-                    device_name=str(req.get("deviceName") or "手机相册").strip(),
-                    signing_pub_jwk=req.get("signingPublicKey"),
-                    agreement_pub_jwk=req.get("agreementPublicKey"),
+                    device_id=device_id,
+                    device_name=device_name,
+                    signing_pub_jwk=signing_key,
+                    agreement_pub_jwk=agreement_key,
                 )
                 self.send_json(200, enrolled)
             except ValueError as ve:
@@ -6983,7 +7392,13 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         if path == "/api/online/view-state":
             content_length = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            if not 0 < content_length <= 8192:
+                return self.send_json(400, {"ok": False, "message": "视图同步请求格式无效"})
+            body = self.rfile.read(content_length)
+            if not self._local_admin_request() and not self._approved_lan_request("POST", body):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑相册批准这台手机，再同步浏览模式"})
+            raw_body = body.decode("utf-8", "replace")
             try:
                 req = json.loads(raw_body) if raw_body else {}
             except Exception:
@@ -7174,13 +7589,22 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/online/reset-work":
-            content_length = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
-                req = json.loads(raw_body)
-            except Exception:
-                self.send_error(400, "Invalid JSON")
-                return
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                content_length = 0
+            if not 0 < content_length <= 8192:
+                return self.send_json(400, {"ok": False, "message": "重置请求格式无效"})
+            body = self.rfile.read(content_length)
+            if not self._local_admin_request() and not self._approved_lan_request("POST", body):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑相册批准这台手机，再重置作品状态"})
+            try:
+                req = json.loads(body)
+            except (ValueError, UnicodeError):
+                req = None
+            if not isinstance(req, dict) or not isinstance(req.get("workId"), str):
+                return self.send_json(400, {"ok": False, "message": "重置请求缺少作品编号"})
 
             work_id = req.get("workId", "").strip()
             if not work_id:
@@ -8520,7 +8944,8 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     serve_thread.start()
 
     # 启动纯静默 ADB 隧道守护（0 弹窗 0 黑框）
-    start_adb_reverse_daemon(port)
+    if enable_adb:
+        start_adb_reverse_daemon(port)
 
     # 启动局域网信标广播：手机端零扫描、秒级发现，IP 变化自动跟随
     start_lan_beacon(port)
@@ -8542,11 +8967,14 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                 cur = scanner.scan(force=False)
                 return rev, cur, scanner.root
 
-            def _bridge_get_thumb(work_id: str, image_name: str):
+            def _bridge_get_image_path(work_id: str, image_name: str):
                 w_item = scanner.get_work(work_id)
                 if not w_item:
                     return None
-                img_path = scanner.resolve_image_for_work(w_item, image_name)
+                return scanner.resolve_image_for_work(w_item, image_name)
+
+            def _bridge_get_thumb(work_id: str, image_name: str):
+                img_path = _bridge_get_image_path(work_id, image_name)
                 if not img_path or not os.path.isfile(img_path):
                     return None
                 return build_thumbnail_bytes(img_path, os.path.getmtime(img_path))
@@ -8560,6 +8988,10 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                 get_works_fn=_bridge_get_works,
                 get_thumb_fn=_bridge_get_thumb,
                 mark_work_used_fn=_bridge_mark_used,
+                get_source_file_fn=_bridge_get_image_path,
+            )
+            bridge.catalog_direct_allowed = lambda device_id: bool(
+                load_authorized_devices().get(device_id, {}).get("approved_at")
             )
             OnlineGalleryHandler.bridge = bridge
             bridge.start()

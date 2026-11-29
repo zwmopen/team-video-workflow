@@ -7,12 +7,24 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * Represents a work item residing on the PC workspace (Online Mode).
  */
 public final class OnlineWorkEntry {
+    boolean matchesSearch(String[] tokens) {
+        if (tokens.length == 0) return true;
+        String badge = pipelineBadge == null ? "" : pipelineBadge;
+        String text = String.join(" ", title, destination, season, flowType, copyText, badge,
+                badge.replaceAll("\\s+", ""), String.join(" ", tags)).toLowerCase(Locale.ROOT);
+        for (String token : tokens) {
+            if (!text.contains(token.toLowerCase(Locale.ROOT))) return false;
+        }
+        return true;
+    }
+
     public final String id;
     public final String title;
     public final String destination;

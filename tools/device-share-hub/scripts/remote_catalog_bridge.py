@@ -17,10 +17,14 @@ import base64
 import hashlib
 import json
 import os
+import queue
+import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -31,10 +35,39 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
     encode_dss_signature,
 )
 
+try:
+    import websocket
+except ImportError:
+    websocket = None
+
 DEFAULT_RELAY_ENDPOINT = os.environ.get(
     "ALBUM_RELAY_ENDPOINT",
     "https://zwm-device-share-relay.zwmrpg.workers.dev",
 ).rstrip("/")
+SOURCE_TOKEN_PREFIX = "__src__:"
+SOURCE_PREVIEW_PREFIX = "__preview__:"
+
+
+def catalog_source_images(work: Dict[str, Any]) -> List[str]:
+    result = []
+    source_images = work.get("sourceImages") or []
+    for index, image in enumerate(work.get("images") or []):
+        token = SOURCE_TOKEN_PREFIX + str(image).replace("\\", "/").rsplit("/", 1)[-1]
+        result.append(token if len(token) <= 248 and ".." not in token and index < len(source_images)
+                      and source_images[index] == token else "")
+    return result
+
+
+def normalize_backup_endpoint(raw: str) -> str:
+    if not raw.strip():
+        return ""
+    endpoint = urllib.parse.urlsplit(raw.strip().rstrip("/"))
+    if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
+            or endpoint.password is not None or endpoint.path or endpoint.query or endpoint.fragment
+            or any(char.isspace() for char in endpoint.netloc)):
+        raise ValueError("备用中继入口必须是 HTTPS 源站地址")
+    endpoint.port  # Validate the port if explicitly present.
+    return endpoint.geturl()
 
 
 def canonical_json_bytes(value: Any) -> bytes:
@@ -215,27 +248,39 @@ class RemoteCatalogBridge:
         get_works_fn: Optional[Callable[[], Tuple[int, List[Dict[str, Any]], str]]] = None,
         get_thumb_fn: Optional[Callable[[str, str], Optional[bytes]]] = None,
         mark_work_used_fn: Optional[Callable[[str, str], None]] = None,
+        get_source_file_fn: Optional[Callable[[str, str], Optional[str]]] = None,
     ):
         self.state_dir = state_dir
         self.endpoint = endpoint.rstrip("/")
+        self.backup_endpoint = normalize_backup_endpoint(os.environ.get("ALBUM_RELAY_BACKUP_ENDPOINT", ""))
         self.admin_path = state_dir / "remote_catalog_admin.json"
         self.stats_store = LocalTransferStatsStore(state_dir / "transfer_stats.json")
         self.get_works_fn = get_works_fn
         self.get_thumb_fn = get_thumb_fn
         self.mark_work_used_fn = mark_work_used_fn
+        self.get_source_file_fn = get_source_file_fn
 
         self._lock = threading.Lock()
         self._priv, self._pub_jwk, self._device_id, self._workspace_id, self._next_serial = self._load_or_init_identity()
+        self._session_lock = threading.Lock()
         self._registered = False
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0
         self._last_synced_revision: int = -1
         self._uploaded_thumbs: set[str] = set()
+        self._thumb_retry_after: Dict[str, float] = {}
         self._cached_cloud_stats: Optional[Dict[str, Any]] = None
         self._cached_cloud_stats_at: float = 0.0
         self._last_error: str = ""
         self._stop_event = threading.Event()
+        self._pull_event = threading.Event()
+        self._notified_pulls = queue.Queue(maxsize=64)
+        self._served_pulls: Dict[str, float] = {}
         self._thread: Optional[threading.Thread] = None
+        self._pull_thread: Optional[threading.Thread] = None
+        self._socket_thread: Optional[threading.Thread] = None
+        self._catalog_direct = None
+        self.catalog_direct_allowed = lambda device_id: False
 
     def _load_or_init_identity(self) -> Tuple[ec.EllipticCurvePrivateKey, Dict[str, str], str, str, int]:
         if self.admin_path.is_file():
@@ -348,13 +393,23 @@ class RemoteCatalogBridge:
             self.ensure_session()
         except Exception:
             pass
-        return {
+        profile = {
             "ok": True,
             "endpoint": self.endpoint,
             "workspaceId": self._workspace_id,
             "certificate": cert,
             "certificateSignature": cert_sig,
         }
+        if self.backup_endpoint and self.backup_endpoint != self.endpoint:
+            routes = {
+                "workspaceId": self._workspace_id,
+                "primaryAuthority": urllib.parse.urlsplit(self.endpoint).netloc,
+                "backupAuthority": urllib.parse.urlsplit(self.backup_endpoint).netloc,
+            }
+            profile["relayRoutes"] = routes
+            profile["relayRoutesSignature"] = sign_es256_p1363(self._priv, routes)
+            profile["relayRoutesIssuerKey"] = self._pub_jwk
+        return profile
 
     def _http(
         self,
@@ -392,6 +447,10 @@ class RemoteCatalogBridge:
             return he.code, dict(he.headers), he.read()
 
     def ensure_session(self) -> str:
+        with self._session_lock:
+            return self._ensure_session_locked()
+
+    def _ensure_session_locked(self) -> str:
         now = time.time()
         if self._token and now < self._token_expires_at - 120:
             return self._token
@@ -446,7 +505,20 @@ class RemoteCatalogBridge:
         p = Path(cand)
         return p if p.is_file() else None
 
-    def sync_once(self) -> None:
+    def resolve_catalog_pull(self, library_root: str, work: Dict[str, Any], filename: str) -> Optional[Path]:
+        if not filename or (filename not in (work.get("images") or []) and filename != work.get("videoFilename")):
+            return None
+        folder = work.get("path") or work.get("relativePath") or work.get("folderName")
+        if not folder:
+            return None
+        work_dir = Path(library_root, folder).resolve()
+        candidate = self.resolve_safe_work_file(library_root, "", filename)
+        if candidate is not None and candidate.is_relative_to(work_dir):
+            return candidate
+        candidate = self.resolve_safe_work_file(library_root, folder, filename)
+        return candidate if candidate is not None and candidate.is_relative_to(work_dir) else None
+
+    def sync_once(self, *, serve_pulls: bool = True) -> None:
         if not self.get_works_fn:
             return
         token = self.ensure_session()
@@ -459,15 +531,22 @@ class RemoteCatalogBridge:
                 wid = w.get("id", "")
                 imgs = w.get("images") or []
                 cover = imgs[0] if imgs else ""
+                sources = catalog_source_images(w)
                 compact_works.append({
                     "id": wid,
-                    "name": w.get("name", ""),
-                    "folderName": w.get("folderName", ""),
-                    "category": w.get("category", ""),
+                    "name": w.get("title") or w.get("name") or wid,
+                    "category": w.get("shelf") or w.get("destination") or w.get("category") or "其他",
+                    "pipelineBadge": w.get("pipelineBadge") or "",
+                    "tags": w.get("tags") or [],
                     "workType": w.get("workType", "image"),
                     "videoFilename": w.get("videoFilename", ""),
                     "copyText": w.get("copyText", ""),
+                    "workLabels": w.get("workLabels") or {},
+                    "dispatchedVersions": w.get("dispatchedVersions") or [],
+                    "dispatchedTo": w.get("dispatchedTo") or [],
                     "images": imgs,
+                    "sourceImages": sources,
+                    "hasSourceCompare": any(sources),
                     "livePhotos": w.get("livePhotos") or [],
                     "useCount": int(w.get("useCount", 0)),
                     "updatedAt": int(w.get("updatedAt", 0)),
@@ -479,8 +558,10 @@ class RemoteCatalogBridge:
                 "updatedAt": int(time.time() * 1000),
                 "works": compact_works,
             }
+            if self._catalog_direct is not None:
+                manifest["catalogDirectDeviceId"] = self._device_id
             payload = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
-            st, _, resp = self._http(
+            st, _, _ = self._http(
                 "/v1/catalog",
                 method="PUT",
                 raw_body=payload,
@@ -494,51 +575,112 @@ class RemoteCatalogBridge:
             )
             if st in (200, 201):
                 self._last_synced_revision = rev
+            else:
+                raise RuntimeError(f"Remote catalog upload failed (HTTP {st})")
 
-        # 2. Lazily upload up to 4 missing cover thumbnails per tick (non-blocking)
+        if serve_pulls:
+            self._fulfill_catalog_pulls(token, works, library_root)
+
         if self.get_thumb_fn:
-            uploaded_this_tick = 0
-            for w in works:
-                if uploaded_this_tick >= 4:
-                    break
-                imgs = w.get("images") or []
-                if not imgs:
-                    continue
-                wid = w.get("id", "")
-                tkey = catalog_thumb_key(wid, imgs[0])
-                if tkey in self._uploaded_thumbs:
-                    continue
-                jpg = self.get_thumb_fn(wid, imgs[0])
-                if jpg:
-                    st, _, _ = self._http(
-                        f"/v1/catalog/thumbs/{tkey}",
-                        method="PUT",
-                        raw_body=jpg,
-                        headers={"Content-Type": "image/jpeg"},
-                        token=token,
-                        timeout=15,
-                    )
-                    if st in (200, 201):
-                        self._uploaded_thumbs.add(tkey)
-                        uploaded_this_tick += 1
+            self._prewarm_catalog_covers(token, works)
 
-        # 3. Fulfill pending on-demand original HD file pulls
+        if self.mark_work_used_fn:
+            st, _, ev_raw = self._http("/v1/catalog/events", method="GET", token=token)
+            if st == 200:
+                events = json.loads(ev_raw.decode("utf-8")).get("events") or []
+                for ev in events:
+                    if ev.get("workId"):
+                        try:
+                            self.mark_work_used_fn(str(ev["workId"]), str(ev.get("platform", "remote")))
+                        except Exception:
+                            pass
+
+    def _prewarm_catalog_covers(self, token: str, works: List[Dict[str, Any]]) -> None:
+        batch = []
+        seen = set()
+        now = time.monotonic()
+        for work in works:
+            images = work.get("images") or []
+            if not images:
+                continue
+            work_id = work.get("id", "")
+            sources = catalog_source_images(work)
+            for image in (sources[0], images[0]):
+                if not image:
+                    continue
+                key = catalog_thumb_key(work_id, image)
+                if (key not in self._uploaded_thumbs and key not in seen
+                        and self._thumb_retry_after.get(key, 0) <= now):
+                    batch.append((work_id, image, key))
+                    seen.add(key)
+            if len(batch) >= 8:
+                break
+        if not batch:
+            return
+
+        def upload(item):
+            work_id, image, key = item
+            try:
+                jpg = self.get_thumb_fn(work_id, image)
+                if jpg:
+                    status, _, _ = self._http(f"/v1/catalog/thumbs/{key}", method="PUT",
+                                              raw_body=jpg, headers={"Content-Type": "image/jpeg"},
+                                              token=token, timeout=15)
+                    return key, status in (200, 201)
+            except (OSError, ValueError):
+                pass
+            return key, False
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for key, success in pool.map(upload, batch):
+                if success:
+                    self._uploaded_thumbs.add(key)
+                    self._thumb_retry_after.pop(key, None)
+                else:
+                    self._thumb_retry_after[key] = now + 60
+
+    def _fulfill_catalog_pulls(self, token: str, works: List[Dict[str, Any]], library_root: str) -> None:
         st, _, p_raw = self._http("/v1/catalog/pulls/pending", method="GET", token=token)
         if st == 200:
             pulls = json.loads(p_raw.decode("utf-8")).get("pulls") or []
-            work_by_id = {w.get("id"): w for w in works}
-            for p in pulls:
+            self._serve_catalog_pulls(token, works, library_root, pulls)
+
+    def _serve_catalog_pulls(self, token: str, works: List[Dict[str, Any]],
+                             library_root: str, pulls: List[Dict[str, Any]]) -> None:
+        work_by_id = {work.get("id"): work for work in works}
+        now = time.monotonic()
+        self._served_pulls = {key: expiry for key, expiry in self._served_pulls.items() if expiry > now}
+        for p in pulls:
+            try:
                 pull_id = p.get("pullId", "")
+                if not isinstance(pull_id, str) or not pull_id or not all(
+                        char.isascii() and (char.isalnum() or char in "_-") for char in pull_id):
+                    continue
+                if pull_id in self._served_pulls:
+                    continue
                 wid = p.get("workId", "")
                 fname = p.get("fileName") or p.get("filename") or ""
                 w_item = work_by_id.get(wid)
-                target: Optional[Path] = None
-                if w_item:
-                    rel_dir = w_item.get("relativePath") or w_item.get("folderName") or ""
-                    target = self.resolve_safe_work_file(library_root, rel_dir, fname)
-                if not target:
+                preview = fname.startswith(SOURCE_PREVIEW_PREFIX)
+                selector = fname[len(SOURCE_PREVIEW_PREFIX):] if preview else fname
+                if w_item and selector.startswith(SOURCE_TOKEN_PREFIX):
+                    if selector not in catalog_source_images(w_item):
+                        continue
+                    if preview and self.get_thumb_fn:
+                        file_bytes = self.get_thumb_fn(wid, selector)
+                    elif not preview and self.get_source_file_fn:
+                        source = self.get_source_file_fn(wid, selector)
+                        target = Path(source) if source else None
+                        file_bytes = target.read_bytes() if target and target.is_file() else None
+                    else:
+                        file_bytes = None
+                elif w_item and not preview:
+                    target = self.resolve_catalog_pull(library_root, w_item, fname)
+                    file_bytes = target.read_bytes() if target else None
+                else:
+                    file_bytes = None
+                if not file_bytes:
                     continue
-                file_bytes = target.read_bytes()
                 sha = hashlib.sha256(file_bytes).hexdigest()
                 t_start = time.time()
                 ust, _, _ = self._http(
@@ -553,24 +695,15 @@ class RemoteCatalogBridge:
                     timeout=60,
                 )
                 if ust in (200, 201):
+                    self._served_pulls[pull_id] = time.monotonic() + 90
                     self.stats_store.record(
                         "r2",
                         bytes_count=len(file_bytes),
                         objects=1,
                         duration_ms=int((time.time() - t_start) * 1000),
                     )
-
-        # 4. Consume remote work usage events
-        if self.mark_work_used_fn:
-            st, _, ev_raw = self._http("/v1/catalog/events", method="GET", token=token)
-            if st == 200:
-                events = json.loads(ev_raw.decode("utf-8")).get("events") or []
-                for ev in events:
-                    if ev.get("workId"):
-                        try:
-                            self.mark_work_used_fn(str(ev["workId"]), str(ev.get("platform", "remote")))
-                        except Exception:
-                            pass
+            except (OSError, ValueError):
+                continue
 
     def fetch_cloud_stats(self, max_age_sec: float = 20.0) -> Optional[Dict[str, Any]]:
         now = time.time()
@@ -634,17 +767,93 @@ class RemoteCatalogBridge:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        try:
+            # Keep native media dependencies isolated from the system Python environment.
+            direct_packages = self.state_dir / "webrtc"
+            if direct_packages.is_dir() and str(direct_packages) not in sys.path:
+                sys.path.append(str(direct_packages))
+            from catalog_direct import CatalogDirect
+            if websocket is not None:
+                self._catalog_direct = CatalogDirect(self)
+        except ImportError:
+            pass  # WebRTC is optional; the catalog still uses HTTPS.
         self._thread = threading.Thread(target=self._run_loop, name="RemoteCatalogBridge", daemon=True)
+        self._pull_thread = threading.Thread(target=self._run_pulls, name="RemoteCatalogPulls", daemon=True)
         self._thread.start()
+        self._pull_thread.start()
+        if websocket is not None:
+            self._socket_thread = threading.Thread(target=self._listen_for_pulls,
+                                                   name="RemoteCatalogEvents", daemon=True)
+            self._socket_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._pull_event.set()
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                self.sync_once()
+                self.sync_once(serve_pulls=False)
                 self._last_error = ""
             except Exception as exc:
                 self._last_error = str(exc)
             self._stop_event.wait(4.0)
+
+    def _run_pulls(self) -> None:
+        next_poll = 0.0
+        while not self._stop_event.is_set():
+            self._pull_event.clear()
+            pending = []
+            while True:
+                try:
+                    pending.append(self._notified_pulls.get_nowait())
+                except queue.Empty:
+                    break
+            try:
+                token = self.ensure_session()
+                _, works, root = self.get_works_fn()
+                if pending:
+                    self._serve_catalog_pulls(token, works, root, pending)
+                if time.monotonic() >= next_poll:
+                    next_poll = time.monotonic() + 3.0
+                    self._fulfill_catalog_pulls(token, works, root)
+            except Exception:
+                pass  # The fallback poll picks up requests left pending during a disconnect.
+            self._pull_event.wait(max(0.1, min(3.0, next_poll - time.monotonic())) if next_poll else 3.0)
+
+    def _listen_for_pulls(self) -> None:
+        while not self._stop_event.is_set():
+            connection = None
+            try:
+                token = self.ensure_session()
+                url = "wss://" + self.endpoint.removeprefix("https://") + "/v1/socket"
+                connection = websocket.create_connection(
+                    url, timeout=8, redirect_limit=0,
+                    header={"Authorization": "Bearer " + token, "X-Workspace-Id": self.workspace_id},
+                )
+                self._pull_event.set()
+                expires_at = self._token_expires_at - 120
+                while not self._stop_event.is_set() and time.time() < expires_at:
+                    try:
+                        raw = connection.recv()
+                    except websocket.WebSocketTimeoutException:
+                        connection.ping()
+                        continue
+                    if not raw:
+                        break
+                    event = json.loads(raw)
+                    if self._catalog_direct is not None and event.get("type") == "p2p-signal":
+                        self._catalog_direct.receive_offer(event)
+                    pull = event.get("pull")
+                    if event.get("type") == "catalog-pull-requested" and isinstance(pull, dict):
+                        try:
+                            self._notified_pulls.put_nowait(pull)
+                        except queue.Full:
+                            pass  # The HTTPS poll will recover outstanding requests.
+                        self._pull_event.set()
+            except Exception:
+                pass  # Socket availability is independent of the HTTPS fallback.
+            finally:
+                if connection is not None:
+                    connection.close(timeout=0)
+            self._stop_event.wait(3.0)

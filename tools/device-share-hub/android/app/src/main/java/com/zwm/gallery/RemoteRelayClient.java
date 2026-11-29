@@ -31,7 +31,6 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class RemoteRelayClient {
     private static final String TAG = "RemoteRelayClient";
-    private static final String PREFS = "album_prefs";
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 25_000;
     private static final int OBJECT_READ_TIMEOUT_MS = 90_000;
@@ -124,7 +123,7 @@ public final class RemoteRelayClient {
             try {
                 RemoteIdentity identity = RemoteIdentity.loadOrCreate(context);
                 SharedPreferences prefs = context.getApplicationContext()
-                        .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                        .getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
                 String deviceId = prefs.getString("deviceId", "").trim();
                 if (deviceId.isEmpty()) return;
                 String deviceName = prefs.getString("deviceName", Build.MANUFACTURER + " " + Build.MODEL).trim();

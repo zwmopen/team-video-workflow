@@ -106,6 +106,7 @@ public final class OnlineGalleryClient {
     private static final long THUMB_RETRY_DELAY_MS = 900L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile String cachedBaseUrl = null;
+    private volatile RemoteIdentity lanRequestIdentity;
 
     public interface Callback<T> {
         void onSuccess(T result);
@@ -274,15 +275,11 @@ public final class OnlineGalleryClient {
         boolean hasCat = category != null && !category.trim().isEmpty();
         boolean hasQuery = query != null && !query.trim().isEmpty();
         if (!hasCat && !hasQuery) return works;
-        String qLower = hasQuery ? query.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        String[] tokens = hasQuery ? query.trim().split("\\s+") : new String[0];
         List<OnlineWorkEntry> out = new ArrayList<>();
         for (OnlineWorkEntry w : works) {
             if (hasCat && !category.equals(w.destination)) continue;
-            if (hasQuery) {
-                String haystack = ((w.title == null ? "" : w.title) + " " + (w.copyText == null ? "" : w.copyText) + " " + (w.destination == null ? "" : w.destination))
-                        .toLowerCase(java.util.Locale.ROOT);
-                if (!haystack.contains(qLower)) continue;
-            }
+            if (!w.matchesSearch(tokens)) continue;
             out.add(w);
         }
         return out;
@@ -310,34 +307,6 @@ public final class OnlineGalleryClient {
         if (baseUrl == null || baseUrl.isEmpty()) return;
         context.getSharedPreferences("device_share", Context.MODE_PRIVATE).edit()
                 .putString("lastGoodPcServerUrl", baseUrl).apply();
-        // 顺手把本机登记到 PC 端白名单：首次连接 → 直接放行 + 记 last_seen；
-        // 后续每次成功 ping 都续期一次。Server 端幂等，无任何阻拦（满足"下载即用"铁律）。
-        ensureDeviceRegistered(baseUrl);
-    }
-
-    /**
-     * 向 PC 端登记本机（device_id + device_name）→ 直接进入白名单。
-     * 用 Settings.Secure.ANDROID_ID 作为稳定 device_id（卸载/重装后会变，但同一次安装永远一致）。
-     * Server 端行为：新设备直接白名单 + 返回 ok；已知设备只更新 last_seen，无任何 UI/弹框。
-     */
-    private void ensureDeviceRegistered(String baseUrl) {
-        executor.execute(() -> {
-            try {
-                String deviceId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (deviceId == null || deviceId.isEmpty()) {
-                    deviceId = "android-" + UUID.randomUUID().toString();
-                }
-                String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.isEmpty()
-                        ? android.os.Build.MODEL : "Android 设备";
-                JSONObject body = new JSONObject();
-                body.put("device_id", deviceId);
-                body.put("device_name", deviceName);
-                URL url = new URL(baseUrl + "/api/online/device-register");
-                rawHttpPost(url, body.toString());
-            } catch (Exception ignored) {
-                // 注册失败不影响主流程：白名单是辅助能力，断网/PС未启动时跳过即可。
-            }
-        });
     }
 
     /** 当前地址已失效：清空内存缓存，强制下一次重新选路 */
@@ -1007,7 +976,7 @@ public final class OnlineGalleryClient {
             } catch (Exception e) {
                 if (RemoteRelayProfile.isEnrolled(context)) {
                     try {
-                        List<OnlineWorkEntry> remoteList = fetchRemoteCatalogSnapshot();
+                        List<OnlineWorkEntry> remoteList = filterRemoteWorks(fetchRemoteCatalogSnapshot(), category, query);
                         if (remoteList != null) {
                             remoteCatalogActive = true;
                             mainHandler.post(() -> callback.onSuccess(remoteList));
@@ -1194,7 +1163,7 @@ public final class OnlineGalleryClient {
             String baseUrl = resolveBaseUrl();
             String uStr = baseUrl + "/api/online/image?id=" + URLEncoder.encode(workId, "UTF-8")
                     + "&file=" + URLEncoder.encode(fileName, "UTF-8") + "&thumb=1&w=" + thumbDisplayPx;
-            conn = (HttpURLConnection) new URL(uStr).openConnection();
+            conn = openGalleryConnection(new URL(uStr), "GET", null);
             conn.setRequestProperty("Connection", "close");
             conn.setConnectTimeout(THUMB_CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(THUMB_READ_TIMEOUT_MS);
@@ -1403,7 +1372,7 @@ public final class OnlineGalleryClient {
                         // 2.7MB 原图只留给「下载到相册/分享」链路（downloadOneImageToFile）。
                         + "&w=1600";
                 URL url = new URL(uStr);
-                conn = (HttpURLConnection) url.openConnection();
+                conn = openGalleryConnection(url, "GET", null);
                 conn.setRequestProperty("Connection", "close");
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(20000);
@@ -1932,7 +1901,7 @@ public final class OnlineGalleryClient {
                     throw new java.io.IOException("无法创建视频缓存目录");
                 }
                 URL url = new URL(resolveBaseUrl() + "/api/online/video?id=" + URLEncoder.encode(workId, "UTF-8"));
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                HttpURLConnection conn = openGalleryConnection(url, "GET", null);
                 conn.setConnectTimeout(TIMEOUT_MS);
                 conn.setReadTimeout(TIMEOUT_MS * 3);
                 java.io.File temporary = null;
@@ -2061,7 +2030,7 @@ public final class OnlineGalleryClient {
                 + (isLive ? "&live=motion" : "");
         try {
             URL url = new URL(uStr);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            HttpURLConnection conn = openGalleryConnection(url, "GET", null);
             conn.setConnectTimeout(TIMEOUT_MS);
             conn.setReadTimeout(TIMEOUT_MS * 3);
             if (isLive) {
@@ -2158,6 +2127,8 @@ public final class OnlineGalleryClient {
                 item.put("id", id);
                 item.put("title", w.optString("name", id));
                 item.put("destination", cat);
+                item.put("pipelineBadge", w.optString("pipelineBadge", ""));
+                if (w.optJSONArray("tags") != null) item.put("tags", w.optJSONArray("tags"));
                 item.put("stage", "已发送0次（云端浏览）");
                 item.put("useCount", w.optInt("useCount", 0));
                 item.put("maxUses", 2);
@@ -2209,7 +2180,54 @@ public final class OnlineGalleryClient {
         }
     }
 
-    private static String rawHttpGet(URL url) throws Exception {
+    /** Adds a per-install ES256 signature to native gallery API requests. */
+    private HttpURLConnection openGalleryConnection(URL url, String method, byte[] body) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod(method);
+        if (!url.getPath().startsWith("/api/online/")) return conn;
+
+        SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+        String deviceId = prefs.getString("deviceId", "").trim();
+        if (deviceId.isEmpty()) {
+            String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (androidId == null || androidId.trim().isEmpty()) {
+                throw new IllegalStateException("设备身份尚未初始化");
+            }
+            deviceId = "android-" + androidId.trim();
+            prefs.edit().putString("deviceId", deviceId).apply();
+        }
+
+        RemoteIdentity identity = lanRequestIdentity;
+        if (identity == null) {
+            synchronized (this) {
+                identity = lanRequestIdentity;
+                if (identity == null) {
+                    identity = RemoteIdentity.loadOrCreate(context.getApplicationContext());
+                    lanRequestIdentity = identity;
+                }
+            }
+        }
+        long requestTime = System.currentTimeMillis();
+        String nonce = UUID.randomUUID().toString().toLowerCase(java.util.Locale.ROOT);
+        String target = url.getFile();
+        if (target == null || target.isEmpty()) target = "/";
+        JSONObject signed = new JSONObject();
+        signed.put("method", method);
+        signed.put("targetHash", RemoteProtocol.sha256Hex(target.getBytes(StandardCharsets.UTF_8)));
+        signed.put("deviceId", deviceId);
+        signed.put("time", requestTime);
+        signed.put("nonce", nonce);
+        if (body != null) signed.put("bodyHash", RemoteProtocol.sha256Hex(body));
+        String signature = RemoteProtocol.signEs256P1363(identity.signingPrivateKey, signed);
+        conn.setRequestProperty("X-Album-Device", deviceId);
+        conn.setRequestProperty("X-Album-Nonce", nonce);
+        conn.setRequestProperty("X-Album-Time", String.valueOf(requestTime));
+        conn.setRequestProperty("X-Album-Signature", signature);
+        return conn;
+    }
+
+    private String rawHttpGet(URL url) throws Exception {
         return rawHttpGet(url, TIMEOUT_MS, TIMEOUT_MS);
     }
 
@@ -2217,7 +2235,7 @@ public final class OnlineGalleryClient {
      * 带超时参数的 GET。列表/分类走 {@link #LIST_CONNECT_TIMEOUT_MS} 等更短的值，
      * 其余调用沿用原来的 {@link #TIMEOUT_MS}，行为不变。
      */
-    private static String rawHttpGet(URL url, int connectTimeoutMs, int readTimeoutMs) throws Exception {
+    private String rawHttpGet(URL url, int connectTimeoutMs, int readTimeoutMs) throws Exception {
         final String path = url.getPath();
         final boolean listEndpoint = "/api/online/works".equals(path)
                 || "/api/online/categories".equals(path);
@@ -2226,7 +2244,7 @@ public final class OnlineGalleryClient {
         int code = -1;
         long responseBytes = 0L;
         try {
-            conn = (HttpURLConnection) url.openConnection();
+            conn = openGalleryConnection(url, "GET", null);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
@@ -2316,34 +2334,8 @@ public final class OnlineGalleryClient {
         }
     }
 
-    private static String rawHttpPost(URL url, String jsonBody) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(TIMEOUT_MS);
-        conn.setReadTimeout(TIMEOUT_MS);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        byte[] data = jsonBody.getBytes(StandardCharsets.UTF_8);
-        conn.setFixedLengthStreamingMode(data.length);
-        OutputStream out = conn.getOutputStream();
-        out.write(data);
-        out.flush();
-        out.close();
-
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            throw new Exception("HTTP " + code + " " + conn.getResponseMessage());
-        }
-        InputStream in = new BufferedInputStream(conn.getInputStream());
-        ByteArrayOutputStream respOut = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int len;
-        while ((len = in.read(buf)) != -1) {
-            respOut.write(buf, 0, len);
-        }
-        in.close();
-        conn.disconnect();
-        return respOut.toString(StandardCharsets.UTF_8.name());
+    private String rawHttpPost(URL url, String jsonBody) throws Exception {
+        return rawHttpPostWithTimeout(url, jsonBody, TIMEOUT_MS, TIMEOUT_MS);
     }
 
     public static final class ViewStateResult {
@@ -2630,14 +2622,13 @@ public final class OnlineGalleryClient {
         }
     }
 
-    private static String rawHttpPostWithTimeout(URL url, String jsonBody, int connectTimeoutMs, int readTimeoutMs) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("POST");
+    private String rawHttpPostWithTimeout(URL url, String jsonBody, int connectTimeoutMs, int readTimeoutMs) throws Exception {
+        byte[] data = jsonBody.getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection conn = openGalleryConnection(url, "POST", data);
         conn.setConnectTimeout(connectTimeoutMs);
         conn.setReadTimeout(readTimeoutMs);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        byte[] data = jsonBody.getBytes(StandardCharsets.UTF_8);
         conn.setFixedLengthStreamingMode(data.length);
         try (OutputStream out = conn.getOutputStream()) {
             out.write(data);

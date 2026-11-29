@@ -41,6 +41,19 @@ struct RemoteRelayProfile {
     private static let strategyKey = "album.transportStrategy.v1"
     private static var lastEnrollAttemptAt: Date?
     private static let enrollLock = NSLock()
+    private static var enrollmentInProgress = false
+    private static var lastEnrollResult: Bool?
+    private static var enrollmentWaiters: [(Bool) -> Void] = []
+
+    private static func finishEnrollment(_ succeeded: Bool) {
+        enrollLock.lock()
+        enrollmentInProgress = false
+        lastEnrollResult = succeeded
+        let waiters = enrollmentWaiters
+        enrollmentWaiters.removeAll()
+        enrollLock.unlock()
+        waiters.forEach { $0(succeeded) }
+    }
 
     static var transportStrategy: RemoteTransportStrategy {
         get {
@@ -52,28 +65,54 @@ struct RemoteRelayProfile {
         }
     }
 
-    static func enrollViaLanBestEffort(pcBaseURL: String) {
+    static func enrollViaLanBestEffort(pcBaseURL: String, completion: ((Bool) -> Void)? = nil) {
         guard pcBaseURL.hasPrefix("http"),
-              let url = URL(string: "\(pcBaseURL)/api/online/remote-enroll") else { return }
-        enrollLock.lock()
-        if let prev = lastEnrollAttemptAt, load() != nil, Date().timeIntervalSince(prev) < 600 {
-            enrollLock.unlock()
+              let url = URL(string: "\(pcBaseURL)/api/online/remote-enroll") else {
+            completion?(false)
             return
         }
+        enrollLock.lock()
+        if let prev = lastEnrollAttemptAt {
+            let age = Date().timeIntervalSince(prev)
+            if load() != nil && age < 600 {
+                enrollLock.unlock()
+                completion?(true)
+                return
+            }
+            if enrollmentInProgress {
+                if let completion { enrollmentWaiters.append(completion) }
+                enrollLock.unlock()
+                return
+            }
+            if age < 10, let lastEnrollResult {
+                enrollLock.unlock()
+                completion?(lastEnrollResult)
+                return
+            }
+        }
+        enrollmentInProgress = true
+        lastEnrollResult = nil
+        if let completion { enrollmentWaiters.append(completion) }
         lastEnrollAttemptAt = Date()
         enrollLock.unlock()
 
         DispatchQueue.global(qos: .utility).async {
             guard let keys = try? RemoteIdentity.publicKeys(),
                   let signingKey = keys["signingPublicKey"],
-                  let agreementKey = keys["agreementPublicKey"] else { return }
+                  let agreementKey = keys["agreementPublicKey"] else {
+                finishEnrollment(false)
+                return
+            }
             let body: [String: Any] = [
                 "deviceId": DeviceIdentity.id,
                 "deviceName": DeviceIdentity.name,
                 "signingPublicKey": signingKey,
                 "agreementPublicKey": agreementKey
             ]
-            guard let bodyData = try? JSONSerialization.data(withJSONObject: body, options: []) else { return }
+            guard let bodyData = try? JSONSerialization.data(withJSONObject: body, options: []) else {
+                finishEnrollment(false)
+                return
+            }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 10
@@ -87,9 +126,17 @@ struct RemoteRelayProfile {
                       (obj["ok"] as? Bool) == true,
                       let endpoint = obj["endpoint"] as? String,
                       let cert = obj["certificate"] as? [String: Any],
-                      let sig = obj["certificateSignature"] as? String else { return }
-                try? save(endpoint: endpoint, certificate: cert, certificateSignature: sig)
-                RemoteRelayClient.invalidateCachedSession()
+                      let sig = obj["certificateSignature"] as? String else {
+                    finishEnrollment(false)
+                    return
+                }
+                do {
+                    try save(endpoint: endpoint, certificate: cert, certificateSignature: sig)
+                    RemoteRelayClient.invalidateCachedSession()
+                    finishEnrollment(true)
+                } catch {
+                    finishEnrollment(false)
+                }
             }.resume()
         }
     }

@@ -1,3 +1,11 @@
+# 2026-11-29 局域网设备审批签名闭环（源码候选）
+
+- Android 和 iOS 在线相册请求现在使用安装级 ES256 身份签名，绑定 HTTP 方法、完整请求路径、请求体哈希、时间戳及一次性随机数；电脑端验证已批准的设备密钥、有效期和防重放状态。
+- 电脑服务只对列明的相册读取与作品操作接口开放已批准手机；单纯发现设备或旧版静默登记不会自动授予访问权。批准仍由电脑设备权限页完成。
+- LIVE 请求保留较大的图片载荷上限；其他手机相册 POST 请求限长。补充签名、防重放和 POST 正文读取回归。
+- 影响文档：`docs/REMOTE_PROTOCOL_V1.md`、`docs/MAINTAINER_HANDOFF.md`、`docs/BUG_LEDGER.md`。
+- 验证状态：服务端定向测试 86/86、Android `:app:testDebugUnitTest` 110/110、iOS/Android 对等契约 52/52、Python 编译和 `git diff --check` 均通过；Android Java 编译通过。Windows 本机不能编译 iOS；三端 GitHub CI 待本条提交后验证。
+
 # 2026-11-27 LIVE 快捷设置与处理引擎偏好（源码候选）
 
 - 两个 App 的主要效果选择入口改为共享轻量原生菜单；团队相册第三位几乎静止保持原顺序，关闭项单列末尾，设置页同步轻量选择器。独立工坊设置主菜单也复用，次级幅度/画质等系统弹层待后续统一。
@@ -4312,3 +4320,16 @@ IHDR CRC 与 IDAT 长度都不对，Pillow 会报 `cannot identify image file`�
 - 隔离端口 4549 绑定 192.168.10.225 通过：/health 与 /latest.json 均可读，脚本返回 0；精确端口进程已停止，4549 回读无监听。
 - 影响设计文档：无（不改变手机协议、版本或生产端口）；真实 4348/45835 未重启。
 - 验证状态：PowerShell 解析错误 0；PYTHONNOUSERSITE=1 python -m pytest tests/test_lan_update_server.py -q 8/8 通过。隔离证据：lan-update-host-separation-runtime-20261117.json，SHA-256 C6B63B0D3F109941809ACBB66D8E73B9B8C9F55251B7DC836CE045849C386A6A。
+# 2026-11-28 相册来源标签（局域网服务 1.2.9）
+
+- 作品卡片优先展示入库时记录的生图引擎。旧作品仍可使用已有来源标签。复用现有卡片字段，无需新控件、手机安装包或接口请求。
+- 影响文档：ALBUM_WORKFLOW_DESIGN.md、MAINTAINER_HANDOFF.md。
+
+# 2026-11-28 团队工作相册跨网修复（电脑服务 1.2.9）
+
+- 云端目录使用相册扫描结果中的标题和分类。原图按作品实际目录解析，并校验文件在该作品的可见列表内。目录上传失败在电脑状态接口显示。
+- 影响文档：REMOTE_PROTOCOL_V1.md、MAINTAINER_HANDOFF.md。
+# 2026-11-28 作品来源标签搜索
+
+- 局域网服务 1.2.10 支持关键词和 `tags` 按来源查询，Android / iOS 0.8.141 复用现有在线搜索框。搜索保留旧字段，局域网失败改用云端时保留查询条件。
+- 影响文档：ALBUM_WORKFLOW_DESIGN.md、MAINTAINER_HANDOFF.md。
