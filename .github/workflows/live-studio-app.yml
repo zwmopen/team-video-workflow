@@ -225,7 +225,7 @@ jobs:
           checksums="release/SHA256SUMS.txt"
           (
             cd release
-            sha256sum "android/${apk_name}" "ios/${ipa_name}" "${ipa_name}.sha256" "live-studio-source-${ANDROID_VERSION}.zip" > SHA256SUMS.txt
+            sha256sum "android/${apk_name}" "ios/${ipa_name}" "ios/${ipa_name}.sha256" "live-studio-source-${ANDROID_VERSION}.zip" > SHA256SUMS.txt
           )
           echo "version=${ANDROID_VERSION}" >> "$GITHUB_ENV"
       - name: Publish LiveStudio release
