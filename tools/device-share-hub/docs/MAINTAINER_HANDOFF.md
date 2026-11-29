@@ -1,3 +1,7 @@
+# 2026-11-29 Cloudflare 生产回滚与 Analytics 对账
+
+Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。详见 [生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。
+
 > Android / iOS 0.9.3 (270) 是签名安全更新：Android 9+ 使用新证书及 APK v3 lineage 原位升级；Android 8.0/8.1 继续使用历史证书以兼容 minSdk 26。签名库不再入库，CI 从 GitHub Actions Secrets 读取，签名 lineage 文件是公开校验数据。LiveStudio 1.1.1 (5) 同步轮换独立证书。
 
 > 0.9.2 候选为 iPhone 新增本机接收记录。从第一个可记录的成功接收开始累计，历史缺项显示未知。
