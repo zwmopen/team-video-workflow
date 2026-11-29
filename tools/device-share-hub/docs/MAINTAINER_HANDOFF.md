@@ -1,3 +1,9 @@
+## 2026-11-29 · P0 Durable Objects 读取放大修复候选（#43）
+
+Cloudflare GraphQL 观测 WorkspaceRelay 5,148,394 读取行、AI Gateway 40 行。候选 relay 0.1.2 对 pull/p2p 高频列表仅缓存活跃投影 15 秒（每次相关持久写入前后失效，最多 512 活跃项；权限与过期校验不变），Android 原图等待改为 650/1300/2600/4000ms 退避，保留 45 秒窗口和接收确认。未修改稳定版本、生产 Worker 或数据。新增实际核心方法回归测试，验证历史记录重复查询减少、写入/删除失效和权限过滤；CI/线上实际读取行数待验。冷启动、定时清理全量扫描及客户端重复发起任务仍需单独量化，不能宣称已彻底根治。
+
+影响文档：README、CHANGELOG、MAINTAINER_HANDOFF、BUG_LEDGER、TEST_PLAYBOOK。协议、原图内容及确认语义不变。
+
 # 2026-11-29 Cloudflare 生产回滚与 Analytics 对账
 
 Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。Telemetry dry query 的路由聚合主要指向 `/v1/catalog/pulls/{id}/file`；当前 Android 对 404/409 每 650ms 重试、最长 45 秒，Worker 在 pull 未 ready 时返回 404，这构成证据支持的候选请求放大机制，但尚不能证明 v9 精确源码或逐条客户端版本。详见[路由级根因核查增补](CLOUDFLARE_V9_404_ROUTE_ROOT_CAUSE_ADDENDUM_2026-11-29.md)和[生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。

@@ -1,5 +1,8 @@
 # 文件收发中控（最新正式发布：Windows V4.3.33 / Android 0.8.109 / iPhone 0.8.109）
 
+> 2026-11-29 · P0 Durable Objects 读取放大修复候选（#43）：Cloudflare GraphQL 观测 WorkspaceRelay 5,148,394 读取行、AI Gateway 40 行。候选 relay 0.1.2 对 pull/p2p 高频列表仅缓存活跃投影 15 秒（每次相关持久写入前后失效，最多 512 活跃项；权限与过期校验不变），Android 原图等待改为 650/1300/2600/4000ms 退避，保留 45 秒窗口和接收确认。未修改稳定版本、生产 Worker 或数据。新增实际核心方法回归测试，验证历史记录重复查询减少、写入/删除失效和权限过滤；CI/线上实际读取行数待验。冷启动、定时清理全量扫描及客户端重复发起任务仍需单独量化，不能宣称已彻底根治。
+
+
 > 团队工作相册紧凑化 UI 精修 V1.0 候选源码为 Android/iOS 0.8.142 (253)。界面沿用原有大图对比、LIVE、文案和卡片操作；标签按制作来源与作品定位分维度展示。
 > 当前维护交接以 `docs/MAINTAINER_HANDOFF.md` 为准。
 > LIVE 菜单及引擎偏好候选设计：[LIVE_QUICK_MENU_ENGINE_DESIGN.md](docs/LIVE_QUICK_MENU_ENGINE_DESIGN.md)，当前仅本地处理，未发布。

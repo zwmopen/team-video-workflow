@@ -1,3 +1,9 @@
+## 2026-11-29 · P0 Durable Objects 读取放大修复候选（#43）
+
+Cloudflare GraphQL 观测 WorkspaceRelay 5,148,394 读取行、AI Gateway 40 行。候选 relay 0.1.2 对 pull/p2p 高频列表仅缓存活跃投影 15 秒（每次相关持久写入前后失效，最多 512 活跃项；权限与过期校验不变），Android 原图等待改为 650/1300/2600/4000ms 退避，保留 45 秒窗口和接收确认。未修改稳定版本、生产 Worker 或数据。新增实际核心方法回归测试，验证历史记录重复查询减少、写入/删除失效和权限过滤；CI/线上实际读取行数待验。冷启动、定时清理全量扫描及客户端重复发起任务仍需单独量化，不能宣称已彻底根治。
+
+影响文档：README、CHANGELOG、MAINTAINER_HANDOFF、BUG_LEDGER、TEST_PLAYBOOK。协议、原图内容及确认语义不变。
+
 ## 安全发布 · Android / iOS 0.9.3 (270) · 签名密钥轮换
 
 - 移除公开源码中的 Android 签名库和硬编码口令；发布签名材料由 GitHub Actions Secrets 注入，源码快照不再携带私钥。
