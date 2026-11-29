@@ -364,11 +364,12 @@ public final class RemoteRelayClient {
         String pullId = pull.getString("pullId");
         String fileUrl = session.endpoint + "/v1/catalog/pulls/" + pullId + "/file";
 
-        // Poll up to 45s for PC bridge to upload original into R2
-        long deadline = System.currentTimeMillis() + 45_000L;
+        // Back off while the PC bridge prepares the file; keep the existing 45s budget.
+        long deadline = android.os.SystemClock.elapsedRealtime() + 45_000L;
+        long retryDelayMs = 650L;
         Exception lastErr = null;
         boolean downloaded = false;
-        while (System.currentTimeMillis() < deadline) {
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
             try {
                 downloadWithResumeAndVerify(
                         fileUrl,
@@ -382,7 +383,10 @@ public final class RemoteRelayClient {
             } catch (HttpStatusException hse) {
                 lastErr = hse;
                 if (hse.statusCode == 404 || hse.statusCode == 409) {
-                    Thread.sleep(650L);
+                    long remainingMs = deadline - android.os.SystemClock.elapsedRealtime();
+                    if (remainingMs <= 0) break;
+                    Thread.sleep(Math.min(retryDelayMs, remainingMs));
+                    retryDelayMs = Math.min(4_000L, retryDelayMs * 2L);
                     continue;
                 }
                 throw hse;
