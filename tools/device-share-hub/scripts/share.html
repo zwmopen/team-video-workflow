@@ -49,41 +49,6 @@
     border-radius: 4px;
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   }
-  .mode-toggle {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    background: #f8f9fb;
-    border-radius: 6px;
-    margin-top: 12px;
-  }
-  .mode-toggle .switch {
-    position: relative;
-    width: 44px;
-    height: 24px;
-    flex-shrink: 0;
-  }
-  .mode-toggle .switch input { display: none; }
-  .mode-toggle .slider {
-    position: absolute; inset: 0;
-    background: #cfd4da;
-    border-radius: 24px;
-    cursor: pointer;
-    transition: 0.2s;
-  }
-  .mode-toggle .slider::before {
-    content: "";
-    position: absolute;
-    left: 3px; top: 3px;
-    width: 18px; height: 18px;
-    background: white;
-    border-radius: 50%;
-    transition: 0.2s;
-  }
-  .mode-toggle .switch input:checked + .slider { background: var(--primary); }
-  .mode-toggle .switch input:checked + .slider::before { transform: translateX(20px); }
-  .mode-toggle .hint { font-size: 13px; color: var(--muted); }
   table {
     width: 100%;
     border-collapse: collapse;
@@ -113,6 +78,17 @@
   button.danger:hover { background: #c0392b; }
   button.primary { background: var(--primary); color: white; }
   button.primary:hover { background: #1f6fcf; }
+  a.primary {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 4px;
+    padding: 6px 12px;
+    background: var(--primary);
+    color: white;
+    font-size: 13px;
+    text-decoration: none;
+  }
+  a.primary:hover { background: #1f6fcf; }
   .empty {
     text-align: center;
     padding: 24px;
@@ -140,6 +116,49 @@
   .status-bar.show { opacity: 1; transform: translateY(0); }
   .status-bar.ok { background: var(--success); }
   .status-bar.err { background: var(--danger); }
+  .approval-dialog {
+    width: min(520px, calc(100vw - 32px));
+    max-height: min(80vh, 640px);
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    color: var(--text);
+    background: var(--card);
+    box-shadow: 0 20px 60px rgba(15, 23, 42, 0.22);
+    overflow: hidden;
+  }
+  .approval-dialog::backdrop { background: rgba(15, 23, 42, 0.42); }
+  .approval-dialog[open] { display: flex; flex-direction: column; }
+  .approval-dialog .dialog-content { flex: 1 1 auto; padding: 24px; min-height: 0; overflow-y: auto; }
+  .approval-dialog h2 { margin: 0 0 8px; font-size: 19px; }
+  .approval-dialog p { margin: 0; color: var(--muted); font-size: 14px; }
+  .approval-request-list { margin: 16px 0 0; padding: 0; list-style: none; }
+  .approval-request-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 0;
+    border-top: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .approval-request-list li strong { min-width: 0; overflow-wrap: anywhere; }
+  .approval-request-list time { color: var(--muted); white-space: nowrap; }
+  .approval-dialog .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 14px 24px;
+    border-top: 1px solid var(--border);
+    background: #f8f9fb;
+    flex: 0 0 auto;
+  }
+  .approval-dialog button.secondary { background: #edf0f3; color: var(--text); }
+  .approval-dialog a.primary { padding: 8px 14px; }
+  .approval-dialog button:focus-visible, .approval-dialog a:focus-visible {
+    outline: 3px solid rgba(45, 140, 240, 0.35);
+    outline-offset: 2px;
+  }
   .footer-hint {
     margin-top: 24px;
     padding: 12px 16px;
@@ -154,7 +173,7 @@
 <body>
 <div class="container">
   <h1>📡 设备分发中心</h1>
-  <div class="subtitle">同一 Wi-Fi 下，手机/平板访问下方 IP 即可秒开在线相册</div>
+  <div class="subtitle">手机连接状态与权限申请会在这里提示；批准设备请先核对设备名称，再到权限页处理。</div>
 
   <!-- 基础信息卡 -->
   <div class="card">
@@ -171,21 +190,11 @@
       <div class="label">成品数量</div>
       <div class="value" id="totalWorks">-</div>
     </div>
-    <div class="mode-toggle">
-      <label class="switch">
-        <input type="checkbox" id="strictMode" />
-        <span class="slider"></span>
-      </label>
-      <div>
-        <div><strong>严格模式</strong> <span class="badge">可选</span></div>
-        <div class="hint">开启后，新设备首次连接会在下方"待确认"列表出现，需要你手动点"放行"。关闭时新设备直接进入白名单（下载即用）。</div>
-      </div>
-    </div>
   </div>
 
-  <!-- 待确认设备（严格模式开启时显示） -->
+  <!-- 待处理申请；由页面现有设备刷新请求更新 -->
   <div class="card" id="pendingCard" style="display:none;">
-    <h2>⏳ 待确认设备 <span class="badge new" id="pendingCount">0</span></h2>
+    <h2>⏳ 待处理申请 <span class="badge new" id="pendingCount">0</span></h2>
     <div id="pendingBody"></div>
   </div>
 
@@ -202,9 +211,22 @@
 
 <div class="status-bar" id="statusBar"></div>
 
+<dialog class="approval-dialog" id="approvalDialog" aria-labelledby="approvalTitle" aria-describedby="approvalDescription">
+  <div class="dialog-content">
+    <h2 id="approvalTitle">手机申请访问电脑相册</h2>
+    <p id="approvalDescription">请先核对设备名称，再决定是否批准。批准后，该设备才能访问电脑作品。</p>
+    <ul class="approval-request-list" id="approvalRequestList"></ul>
+  </div>
+  <div class="dialog-actions">
+    <button class="secondary" type="button" id="approvalLater">稍后处理</button>
+    <a class="primary" href="/device-permissions?dismiss=1">查看并处理</a>
+  </div>
+</dialog>
+
 <script>
   const $ = (id) => document.getElementById(id);
   const statusBar = $("statusBar");
+  const announcedApprovalRequests = new Set();
 
   function showStatus(msg, kind = "ok") {
     statusBar.textContent = msg;
@@ -248,9 +270,12 @@
       const d = await fetchJSON("/api/online/authorized-devices");
       const tbody = $("deviceList");
       const devices = d.devices || [];
-      $("deviceCount").textContent = devices.length;
-      if (devices.length === 0) {
-        tbody.innerHTML = '<div class="empty">还没有设备接入。手机打开 App 后会自动出现在这里。</div>';
+      updateApprovalRequests(devices);
+      const authorized = devices.filter(x => !x.revoked_at && !x.paused_at &&
+        (!x.approval_key || Boolean(x.approved_at)));
+      $("deviceCount").textContent = authorized.length;
+      if (authorized.length === 0) {
+        tbody.innerHTML = '<div class="empty">暂无已授权设备。新申请会在这里弹出提醒。</div>';
         return;
       }
       tbody.innerHTML = `
@@ -259,7 +284,7 @@
             <tr><th>设备名</th><th>最近活跃</th><th>IP</th><th>授权时间</th><th></th></tr>
           </thead>
           <tbody>
-            ${devices.map(x => `
+            ${authorized.map(x => `
               <tr>
                 <td><strong>${escapeHtml(x.device_name || "未命名")}</strong></td>
                 <td>${fmtTs(x.last_seen_at)}</td>
@@ -286,20 +311,47 @@
     }
   }
 
+  function updateApprovalRequests(devices) {
+    const pending = devices.filter(x => x.approval_key && !x.approved_at &&
+      !x.paused_at && !x.revoked_at);
+    const card = $("pendingCard");
+    const dialog = $("approvalDialog");
+    card.style.display = pending.length ? "block" : "none";
+    $("pendingCount").textContent = pending.length;
+    $("pendingBody").innerHTML = pending.length
+      ? `<ul class="approval-request-list">${pending.map(x =>
+          `<li><strong>${escapeHtml(x.device_name || "未命名设备")}</strong><time>${fmtTs(x.requested_at)}</time></li>`
+        ).join("")}</ul><a class="primary" href="/device-permissions?dismiss=1">打开权限管理</a>`
+      : "";
+
+    if (dialog.open) renderApprovalRequestList(pending);
+    const unseen = pending.filter(x => {
+      const key = `${x.device_id || x.device_name}:${x.requested_at || 0}`;
+      if (announcedApprovalRequests.has(key)) return false;
+      announcedApprovalRequests.add(key);
+      return true;
+    });
+    if (unseen.length) {
+      renderApprovalRequestList(pending);
+      if (!dialog.open) dialog.showModal();
+    } else if (!pending.length && dialog.open) {
+      dialog.close();
+    }
+  }
+
+  function renderApprovalRequestList(pending) {
+    $("approvalRequestList").innerHTML = pending.map(x =>
+      `<li><strong>${escapeHtml(x.device_name || "未命名设备")}</strong><time>${fmtTs(x.requested_at)}</time></li>`
+    ).join("");
+  }
+
   function escapeHtml(s) {
     return String(s || "").replace(/[&<>"']/g, c => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
     }[c]));
   }
 
-  // 严格模式开关（前端记忆；后端用环境变量控制实际行为）
-  const strictMode = $("strictMode");
-  strictMode.addEventListener("change", () => {
-    showStatus(strictMode.checked ? "已开启严格模式（前端记忆）" : "已关闭严格模式", "ok");
-    // 注：实际严格模式需在 online_gallery_service.py 启动前设置环境变量
-    //   WHITELIST_REQUIRE_PC_CONFIRM=1
-    // 此 UI 仅作提示用途
-  });
+  $("approvalLater").addEventListener("click", () => $("approvalDialog").close());
 
   refreshStatus();
   refreshDevices();
