@@ -255,10 +255,10 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$ALBUM_LEGACY_KEYSTORE_BASE64"
-          mkdir -p tools/device-share-hub/android/app/signing
-          printf '%s' "$ALBUM_LEGACY_KEYSTORE_BASE64" | base64 --decode > tools/device-share-hub/android/app/signing/gallery-debug.jks
-          test -s tools/device-share-hub/android/app/signing/gallery-debug.jks
-          chmod 600 tools/device-share-hub/android/app/signing/gallery-debug.jks
+          mkdir -p app/signing
+          printf '%s' "$ALBUM_LEGACY_KEYSTORE_BASE64" | base64 --decode > app/signing/gallery-debug.jks
+          test -s app/signing/gallery-debug.jks
+          chmod 600 app/signing/gallery-debug.jks
       - name: Test, build and lint Android release APK
         id: android_compile
         shell: bash

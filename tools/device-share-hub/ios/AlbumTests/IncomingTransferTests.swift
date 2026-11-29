@@ -7,6 +7,8 @@ final class IncomingTransferTests: XCTestCase {
         state.update(Data("abc".utf8))
         let value = state.finalize().map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(value, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        XCTAssertEqual(SHA256.dataHex(Data("abc".utf8)),
+                       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     }
 
     func testStoredZipRejectsTraversal() {

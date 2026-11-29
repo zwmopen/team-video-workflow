@@ -1,5 +1,4 @@
 import UIKit
-import CryptoKit
 
 public struct OnlineCategoryItem: Codable, Hashable {
     public let name: String
@@ -633,14 +632,14 @@ public final class OnlineGalleryClient {
         let requestTime = Int(Date().timeIntervalSince1970 * 1000)
         let payload: [String: Any] = [
             "method": method,
-            "targetHash": CryptoKit.SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
+            "targetHash": SHA256.dataHex(Data(target.utf8)),
             "deviceId": DeviceIdentity.id,
             "time": requestTime,
             "nonce": UUID().uuidString.lowercased()
         ]
         var signedPayload = payload
         if let body = body {
-            signedPayload["bodyHash"] = CryptoKit.SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+            signedPayload["bodyHash"] = SHA256.dataHex(body)
         }
         do {
             let signature = try RemoteIdentity.sign(signedPayload)
@@ -667,13 +666,13 @@ public final class OnlineGalleryClient {
         let nonce = UUID().uuidString.lowercased()
         var payload: [String: Any] = [
             "method": method,
-            "targetHash": CryptoKit.SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined(),
+            "targetHash": SHA256.dataHex(Data(target.utf8)),
             "deviceId": DeviceIdentity.id,
             "time": requestTime,
             "nonce": nonce
         ]
         if let body = original.httpBody {
-            payload["bodyHash"] = CryptoKit.SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+            payload["bodyHash"] = SHA256.dataHex(body)
         }
         var request = original
         do {

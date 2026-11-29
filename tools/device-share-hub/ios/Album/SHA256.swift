@@ -29,6 +29,12 @@ enum SHA256 {
         return state.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    static func dataHex(_ data: Data) -> String {
+        var state = State()
+        state.update(data)
+        return state.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     struct State {
         private var hash = SHA256.initial
         private var buffer = Data()
