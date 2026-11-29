@@ -14,7 +14,7 @@ import android.view.WindowInsetsController;
 
 /**
  * 全局主题调色盘：支持跟随系统、手动浅色、手动深色三种模式，
- * 纯净暗黑背景 (#121212)、优雅卡片 (#1E1E1E)、浅灰文字 (#F5F5F7) 与高质感墨绿 (#0F8758)。
+ * 页面、卡片和控件使用黑白中性色，警示等业务状态保留语义色。
  */
 public final class ThemePalette {
     private static final String PREFS_NAME = "device_share";
@@ -25,7 +25,7 @@ public final class ThemePalette {
     public static final int THEME_MODE_LIGHT = 1;  // 浅色模式
     public static final int THEME_MODE_DARK = 2;   // 深色模式
 
-    public static final int THEME_STYLE_CLASSIC = 0;       // 经典标准
+    public static final int THEME_STYLE_NEO = 0;           // 旧经典纯色的已保存值
     public static final int THEME_STYLE_FLCLASH_GLASS = 1; // FlClash 玻璃（默认）
 
     private ThemePalette() {}
@@ -60,9 +60,9 @@ public final class ThemePalette {
 
     public static int getGlassTrackBg(Context c) {
         if (!isFlClashGlassStyle(c)) {
-            return isDarkMode(c) ? Color.rgb(34, 36, 40) : Color.rgb(234, 236, 239);
+            return isDarkMode(c) ? Color.rgb(53, 53, 55) : Color.rgb(225, 225, 228);
         }
-        return isDarkMode(c) ? Color.argb(196, 30, 34, 42) : Color.argb(214, 236, 240, 244);
+        return isDarkMode(c) ? Color.argb(196, 37, 37, 39) : Color.argb(214, 236, 236, 238);
     }
 
     public static int getGlassTrackStroke(Context c) {
@@ -74,16 +74,16 @@ public final class ThemePalette {
 
     public static int getGlassPlatterBg(Context c) {
         if (!isFlClashGlassStyle(c)) {
-            return isDarkMode(c) ? Color.rgb(52, 56, 64) : Color.WHITE;
+            return isDarkMode(c) ? Color.rgb(68, 68, 71) : Color.WHITE;
         }
-        return isDarkMode(c) ? Color.argb(222, 55, 61, 74) : Color.argb(252, 255, 255, 255);
+        return isDarkMode(c) ? Color.argb(222, 68, 68, 71) : Color.argb(252, 255, 255, 255);
     }
 
     public static int getGlassDockBg(Context c) {
         if (!isFlClashGlassStyle(c)) {
-            return isDarkMode(c) ? Color.rgb(34, 36, 40) : Color.WHITE;
+            return isDarkMode(c) ? Color.rgb(53, 53, 55) : Color.WHITE;
         }
-        return isDarkMode(c) ? Color.argb(232, 34, 38, 48) : Color.argb(242, 255, 255, 255);
+        return isDarkMode(c) ? Color.argb(232, 37, 37, 39) : Color.argb(242, 255, 255, 255);
     }
 
     public static int getGlassDockStroke(Context c) {
@@ -121,94 +121,94 @@ public final class ThemePalette {
         return isDarkMode(context) ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light;
     }
 
-    /** 主页面背景色：深色 #121212，浅色 #F8F9F8 */
+    /** 页面表面 */
     public static int getBgPrimary(Context c) {
-        return isDarkMode(c) ? Color.rgb(18, 18, 18) : Color.rgb(248, 249, 248);
+        return isDarkMode(c) ? 0xFF101012 : 0xFFF0F0F2;
     }
 
-    /** 次级背景色：深色 #1C1C1E，浅色 #FFFFFF */
+    /** 卡片表面 */
     public static int getBgSecondary(Context c) {
-        return isDarkMode(c) ? Color.rgb(28, 28, 30) : Color.WHITE;
+        return isDarkMode(c) ? 0xFF252527 : 0xFFFAFAFA;
     }
 
-    /** 作品/设置卡片背景色：深色 #1E1E1E，浅色 #FFFFFF */
+    /** 卡片表面 */
     public static int getCardBg(Context c) {
-        return isDarkMode(c) ? Color.rgb(30, 30, 30) : Color.WHITE;
+        return getBgSecondary(c);
     }
 
-    /** 卡片微描边边框颜色：深色 #2C2C2E，浅色 #E0E4E2 */
+    /** 表面分隔 */
     public static int getCardStroke(Context c) {
-        return isDarkMode(c) ? Color.rgb(44, 44, 46) : Color.rgb(224, 228, 226);
+        return isDarkMode(c) ? 0xFF353537 : 0xFFE1E1E4;
     }
 
-    /** 已使用作品的置灰卡片背景色 */
+    /** 已使用作品背景 */
     public static int getCardUsedBg(Context c) {
-        return isDarkMode(c) ? Color.rgb(24, 24, 24) : Color.rgb(243, 245, 243);
+        return isDarkMode(c) ? 0xFF202022 : 0xFFF3F3F5;
     }
 
-    /** 已使用作品的卡片描边色 */
+    /** 已使用作品边界 */
     public static int getCardUsedStroke(Context c) {
-        return isDarkMode(c) ? Color.rgb(36, 36, 38) : Color.rgb(218, 224, 220);
+        return getCardStroke(c);
     }
 
-    /** 一级文本颜色（标题、正文）：深色 #F5F5F7，浅色 #202221 */
+    /** 正文 */
     public static int getTextPrimary(Context c) {
-        return isDarkMode(c) ? Color.rgb(245, 245, 247) : Color.rgb(32, 34, 33);
+        return isDarkMode(c) ? 0xFFF5F5F7 : 0xFF19191B;
     }
 
-    /** 二级文本颜色（副标题、说明）：深色 #8E8E93，浅色 #646967 */
+    /** 辅助文字 */
     public static int getTextSecondary(Context c) {
-        return isDarkMode(c) ? Color.rgb(142, 142, 147) : Color.rgb(100, 105, 103);
+        return isDarkMode(c) ? 0xFFB4B4BB : 0xFF626267;
     }
 
-    /** 弱化文本颜色（时间、提示）：深色 #636366，浅色 #9AA09D */
+    /** 可读提示 */
     public static int getTextMuted(Context c) {
-        return isDarkMode(c) ? Color.rgb(99, 99, 102) : Color.rgb(154, 160, 157);
+        return getTextSecondary(c);
     }
 
-    /** 药丸按钮未选背景色：深色 #2C2C2E，浅色 #E8ECE9 */
+    /** 未选控件填充 */
     public static int getPillBg(Context c) {
-        return isDarkMode(c) ? Color.rgb(44, 44, 46) : Color.rgb(232, 236, 233);
+        return isDarkMode(c) ? 0xFF353537 : 0xFFECECEE;
     }
 
-    /** 药丸按钮未选文字颜色：深色 #AEAEB2，浅色 #505553 */
+    /** 未选控件文字 */
     public static int getPillText(Context c) {
-        return isDarkMode(c) ? Color.rgb(174, 174, 178) : Color.rgb(80, 85, 83);
+        return getTextSecondary(c);
     }
 
-    /** 药丸按钮选中背景色：高质感墨绿 #0F8758 */
-    public static int getPillSelectedBg() {
-        return Color.rgb(15, 135, 88);
+    /** 主操作填充 */
+    public static int getPillSelectedBg(Context c) {
+        return isDarkMode(c) ? 0xFFF5F5F7 : 0xFF242426;
     }
 
-    /** 药丸按钮选中文字颜色：纯白 */
-    public static int getPillSelectedText() {
-        return Color.WHITE;
+    /** 主操作文字 */
+    public static int getPillSelectedText(Context c) {
+        return isDarkMode(c) ? 0xFF161618 : Color.WHITE;
     }
 
-    /** 分隔线颜色：深色 #2C2C2E，浅色 #E6E9E7 */
+    /** 分隔线 */
     public static int getDividerColor(Context c) {
-        return isDarkMode(c) ? Color.rgb(44, 44, 46) : Color.rgb(230, 233, 231);
+        return getCardStroke(c);
     }
 
-    /** 品牌主强调色：#0F9B63 */
-    public static int getBrandPrimary() {
-        return Color.rgb(15, 155, 99);
+    /** 主操作填充 */
+    public static int getBrandPrimary(Context c) {
+        return getPillSelectedBg(c);
     }
 
-    /** 目的地等浅绿徽章背景色：深色暗墨绿 #163826，浅色浅嫩绿 #E4F4EB */
+    /** 中性徽章背景 */
     public static int getBrandLightBg(Context c) {
-        return isDarkMode(c) ? Color.rgb(22, 56, 38) : Color.rgb(228, 244, 235);
+        return getPillBg(c);
     }
 
-    /** 目的地等浅绿徽章文字颜色：深色荧光亮绿 #4BD78C，浅色深墨绿 #197850 */
+    /** 中性徽章文字 */
     public static int getBrandLightText(Context c) {
-        return isDarkMode(c) ? Color.rgb(75, 215, 140) : Color.rgb(25, 120, 80);
+        return getTextPrimary(c);
     }
 
-    /** DSH-193：绿色强调文字（深色荧光绿 #4BD78C，浅色深墨绿 #356952） */
+    /** 强调文字 */
     public static int getAccentText(Context c) {
-        return isDarkMode(c) ? Color.rgb(75, 215, 140) : Color.rgb(53, 105, 82);
+        return getTextPrimary(c);
     }
 
     /** DSH-193：危险/删除色（深色亮红 #FF6961，浅色砖红 #BC423C） */
@@ -256,9 +256,9 @@ public final class ThemePalette {
         return isDarkMode(c) ? Color.rgb(240, 180, 120) : Color.rgb(180, 85, 20);
     }
 
-    /** DSH-193：品牌绿浅描边（深色 #235F41，浅色 #C8E6D7） */
+    /** DSH-193：中性控件浅描边 */
     public static int getBrandSoftStroke(Context c) {
-        return isDarkMode(c) ? Color.rgb(35, 95, 65) : Color.rgb(200, 230, 215);
+        return getCardStroke(c);
     }
 
     /** 半屏面板/弹窗遮罩背景色：45% 黑色透明遮罩 */

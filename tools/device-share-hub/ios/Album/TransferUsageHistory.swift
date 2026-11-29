@@ -2,13 +2,15 @@ import Foundation
 
 final class TransferUsageHistory {
     enum Channel: String {
-        case localNetwork, cloud, usb
+        case localNetwork, cloud, usb, peer
     }
 
     struct Snapshot {
         let total: Int64?
         let localNetwork: Int64?
         let cloud: Int64?
+        let usb: Int64?
+        let peer: Int64?
     }
 
     static let shared = TransferUsageHistory()
@@ -61,7 +63,9 @@ final class TransferUsageHistory {
             return overflow ? Int64.max : sum
         }
         return Snapshot(total: totals.isEmpty ? nil : total,
-                        localNetwork: totals[Channel.localNetwork.rawValue], cloud: totals[Channel.cloud.rawValue])
+                        localNetwork: totals[Channel.localNetwork.rawValue],
+                        cloud: totals[Channel.cloud.rawValue],
+                        usb: totals[Channel.usb.rawValue], peer: totals[Channel.peer.rawValue])
     }
 
     private func load() -> [String: [String: NSNumber]] {

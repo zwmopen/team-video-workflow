@@ -399,11 +399,7 @@ DEFAULT_PORT = 45835
 DEFAULT_LIBRARY_ROOT = r"D:\江湖有旅人\03-生产车间\05-成品库"
 
 # ============================================================================
-# 已授权设备白名单（用户最终决定：默认放行所有设备，无需扫码/弹框）
-# 设计目标：
-#   1) 任何手机首次连上 → 直接 allow + 写白名单（不弹框不扫码）
-#   2) 白名单持久化（重启 PC 不丢），换电脑配置都在
-#   3) PC 端 share.html 能列出所有已授权设备 + 单台移除
+# 保存电脑核准的设备公钥及历史本机登记信息。历史登记字段不构成相册授权。
 # ============================================================================
 AUTHORIZED_DEVICES_FILE = os.path.join(
     os.path.expanduser("~"), ".device-share-hub-authorized-devices.json"
@@ -5011,48 +5007,108 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                  "message": "此设备需经电脑批准，通过远程相册访问作品"})
         return False
 
-    def _pairing_page(self):
+    def _pairing_cloud_devices(self):
+        if not self.bridge:
+            return {}
+        status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
+        if status != 200:
+            raise OSError(f"HTTP {status}")
+        return {item["deviceId"]: item for item in json.loads(raw)["devices"]}
+
+    def _pairing_page(self, confirm_device=None, show_pending_dialog=True):
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
         cloud_status = ""
-        cloud_devices = {}
-        if self.bridge:
-            try:
-                status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
-                if status != 200:
-                    raise OSError(f"HTTP {status}")
-                cloud_devices = {item["deviceId"]: item for item in json.loads(raw)["devices"]
-                                 if item.get("role") == "member" and not item.get("revoked")}
-            except (OSError, ValueError, KeyError, RuntimeError):
-                cloud_status = '<p role="status">暂时无法读取云端授权，请刷新重试。</p>'
+        try:
+            cloud_devices = self._pairing_cloud_devices()
+        except (OSError, ValueError, KeyError, RuntimeError):
+            cloud_devices = {}
+            cloud_status = '<p role="status">暂时无法读取云端授权，请刷新重试。</p>'
         rows = []
+        pending_requests = []
         for device_id in dict.fromkeys((*cloud_devices, *devices)):
             item = devices.get(device_id, {})
             cloud = cloud_devices.get(device_id)
-            key = item.get("approval_key")
-            if not key and cloud is None:
+            if cloud is not None and cloud.get("role") != "member":
                 continue
+            key = item.get("approval_key")
+            revoked = item.get("revoked_at") or (cloud is not None and cloud.get("revoked"))
+            if not key and not revoked and cloud is None:
+                continue
+            pending_approval = bool(key and not item.get("approved_at")
+                                    and not item.get("paused_at") and not item.get("revoked_at")
+                                    and not (cloud is not None and cloud.get("revoked")))
             checked = bool(cloud.get("remoteAllowed")) if cloud is not None else bool(item.get("approved_at"))
-            button = "暂停授权" if checked else "批准"
-            action = "disable" if checked else "approve"
+            paused = bool(item.get("paused_at")) or (
+                cloud is not None and not cloud.get("remoteAllowed") and not pending_approval
+            )
             name = html.escape(str((cloud or {}).get("name") or item.get("device_name", "手机相册")))
             fingerprint = html.escape(key[:12]) if key else "历史配对"
-            state = "已授权" if checked else ("未授权" if cloud is not None else "待批准")
-            kind = "cloud" if cloud is not None else "local"
-            form = (
+            state = ("已撤销" if revoked else "待批准" if pending_approval else "已暂停" if paused else
+                     "已授权" if checked else "待批准")
+            if pending_approval:
+                try:
+                    requested_label = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("requested_at"))))
+                except (TypeError, ValueError, OverflowError, OSError):
+                    requested_label = "时间未知"
+                pending_requests.append((device_id, name, requested_label))
+            row_id = "device-" + html.escape(device_id, quote=True)
+            form_head = (
                 '<form method="post" action="/device-permissions">'
                 f'<input type="hidden" name="csrf" value="{self.pairing_csrf}">'
                 f'<input type="hidden" name="device" value="{html.escape(device_id, quote=True)}">'
-                f'<input type="hidden" name="kind" value="{kind}">'
-                f'<input type="hidden" name="action" value="{action}"><button>{button}</button></form>'
             )
-            rows.append(f"<tr><td>{name}</td><td>{fingerprint}</td>"
+            if revoked:
+                form = "须重新配对"
+            elif confirm_device == device_id:
+                form = (form_head + '<p>撤销后旧配对不能恢复。</p>'
+                        '<button name="action" value="revoke">确认撤销</button> '
+                        '<a href="/device-permissions">取消</a></form>')
+            else:
+                action = "approve" if state in ("待批准", "已暂停") else "disable" if checked else "approve"
+                button = "批准" if state == "待批准" else "恢复授权" if state == "已暂停" else "暂停授权" if checked else "批准"
+                form = (form_head + f'<button name="action" value="{action}">{button}</button> '
+                        '<button name="action" value="confirm-revoke">撤销配对</button></form>')
+            rows.append(f'<tr id="{row_id}"><td>{name}</td><td>{fingerprint}</td>'
                         f"<td>{state}</td><td>{form}</td></tr>")
+        pending_dialog = ""
+        dialog_nonce = ""
+        if show_pending_dialog and pending_requests:
+            dialog_nonce = secrets.token_urlsafe(18)
+            pending_items = "".join(
+                '<li><strong>' + name + '</strong><time>' + html.escape(requested_label) + '</time>'
+                '<a href="/device-permissions?dismiss=1#device-' + html.escape(device_id, quote=True)
+                + '">查看并处理</a></li>'
+                for device_id, name, requested_label in pending_requests
+            )
+            pending_dialog = (
+                '<dialog id="pendingApprovalDialog" aria-labelledby="pendingApprovalTitle">'
+                '<div class="dialog-content"><h2 id="pendingApprovalTitle">手机申请访问电脑相册</h2>'
+                '<p>请核对设备名称后再批准。此提醒不会自动授权。</p>'
+                '<ul class="pending-list">' + pending_items + '</ul></div>'
+                '<div class="dialog-actions"><form method="dialog"><button class="secondary">稍后处理</button></form>'
+                '</div></dialog>'
+                f'<script nonce="{dialog_nonce}">document.getElementById("pendingApprovalDialog").showModal();</script>'
+            )
         body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
                 '<title>团队工作相册 · 设备权限</title><style>body{font:16px system-ui;margin:3rem auto;'
                 'max-width:48rem;padding:0 1rem;color:#202723}table{width:100%;border-collapse:collapse}'
                 'th,td{padding:.8rem;text-align:left;border-bottom:1px solid #e3e8e5}button{padding:.45rem .8rem}'
-                '</style><h1>设备权限</h1><p>请核对本人设备再批准。已配对设备可暂停或恢复远程访问。</p>'
+                'tr:target{outline:2px solid #77aef0;background:#eef6ff}dialog{width:min(520px,calc(100vw - 32px));'
+                'max-height:min(80vh,640px);padding:0;border:1px solid #e3e8e5;border-radius:16px;color:#202723;'
+                'background:#fff;box-shadow:0 20px 60px #0f172a38;overflow:hidden}dialog::backdrop{background:#0f172a70}'
+                'dialog[open]{display:flex;flex-direction:column}.dialog-content{flex:1 1 auto;padding:24px;min-height:0;overflow:auto}'
+                '.dialog-content h2{margin:0 0 8px;font-size:19px}'
+                '.dialog-content p{margin:0;color:#667085}.pending-list{list-style:none;margin:16px 0 0;padding:0}'
+                '.pending-list li{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;border-top:1px solid #e3e8e5}'
+                '.pending-list strong{overflow-wrap:anywhere}.pending-list time{color:#667085;font-size:13px}'
+                '.pending-list a{display:inline-flex;align-items:center;justify-content:center;min-height:40px;margin-left:auto;'
+                'padding:0 12px;border-radius:9px;background:#eef6ff;color:#155eef;text-decoration:none}'
+                '.dialog-actions{display:flex;justify-content:flex-end;padding:14px 24px;'
+                'border-top:1px solid #e3e8e5;background:#f8f9fb;flex:0 0 auto}.dialog-actions form{margin:0}'
+                '.dialog-actions button{min-height:44px;padding:0 14px;border:1px solid #d1d5db;border-radius:10px;'
+                'background:#edf0f3;color:#202723;font:inherit;cursor:pointer}'
+                '</style>' + pending_dialog + '<h1>设备权限</h1><p>请核对本人设备再批准。已配对设备可暂停或恢复远程访问。</p>'
                 + cloud_status +
                 '<table><thead><tr><th>设备</th><th>公钥指纹</th><th>状态</th><th>操作</th></tr></thead>'
                 '<tbody>' + ("".join(rows) or '<tr><td colspan="4">暂无配对申请</td></tr>') + '</tbody></table>')
@@ -5061,7 +5117,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        script_policy = f"'nonce-{dialog_nonce}'" if dialog_nonce else "'none'"
+        self.send_header("Content-Security-Policy",
+                         f"default-src 'none'; style-src 'unsafe-inline'; script-src {script_policy}; "
+                         "form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -5073,32 +5132,59 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if not 0 < count <= 2048:
             return self.send_json(400, {"ok": False})
         form = urllib.parse.parse_qs(self.rfile.read(count).decode("utf-8", "replace"))
-        if not secrets.compare_digest(form.get("csrf", [""])[0], self.pairing_csrf):
+        csrf = form.get("csrf", [""])[0]
+        if not csrf.isascii() or not secrets.compare_digest(csrf, self.pairing_csrf):
             return self.send_json(403, {"ok": False})
         device_id = form.get("device", [""])[0]
-        is_cloud_device = form.get("kind", [""])[0] == "cloud"
         action = form.get("action", [""])[0]
-        if action not in ("approve", "disable"):
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id)
+                or action not in ("approve", "disable", "confirm-revoke", "revoke")):
             return self.send_json(400, {"ok": False})
+        if action == "confirm-revoke":
+            return self._pairing_page(confirm_device=device_id, show_pending_dialog=False)
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
-            device = devices.get(device_id)
-            if not is_cloud_device and (not device or not device.get("approval_key")):
+            device = devices.get(device_id, {})
+            try:
+                cloud = self._pairing_cloud_devices().get(device_id)
+            except (OSError, ValueError, KeyError, RuntimeError):
+                return self.send_json(502, {"ok": False, "message": "暂时无法更新云端授权，请重试"})
+            if ((cloud is None and not device.get("approval_key"))
+                    or (cloud is not None and cloud.get("role") != "member")):
                 return self.send_json(404, {"ok": False})
-            if self.bridge:
-                quote = urllib.parse.quote(device_id, safe="")
+            if action != "revoke" and (device.get("revoked_at") or (cloud is not None and cloud.get("revoked"))):
+                return self.send_json(409, {"ok": False, "message": "此配对已撤销，请重新配对"})
+            remotely_pending = (action in ("disable", "revoke")
+                                or (action == "approve" and bool(device.get("paused_at"))))
+            if remotely_pending and not self.bridge and (device.get("approved_at") or device.get("paused_at")):
+                return self.send_json(503, {"ok": False, "message": "请在云端授权服务恢复后重试"})
+            if cloud is not None or (remotely_pending and self.bridge):
+                operation = "revoke" if action == "revoke" else "remote"
+                payload = {"retain": True} if action == "revoke" else {"allowed": action == "approve"}
+                if cloud is None:
+                    payload["retain"] = True
                 try:
-                    status, _, _ = self.bridge._http(f"/v1/devices/{quote}/remote", "POST",
-                        json_body={"allowed": action == "approve"}, token=self.bridge.ensure_session(), timeout=5)
+                    status, _, _ = self.bridge._http(f"/v1/devices/{device_id}/{operation}", "POST",
+                        json_body=payload, token=self.bridge.ensure_session(), timeout=5)
                 except (OSError, RuntimeError):
                     status = 0
-                if status != 200 and (is_cloud_device or status != 404):
+                if status != 200:
                     return self.send_json(502, {"ok": False, "message": "暂时无法更新云端授权，请重试"})
-            elif is_cloud_device:
-                return self.send_json(503, {"ok": False, "message": "云端授权服务不可用"})
-            if device and device.get("approval_key"):
-                device["approved_at"] = int(time.time()) if action == "approve" else 0
-                save_authorized_devices(devices)
+            if device.get("approval_key") or action == "revoke":
+                now = int(time.time())
+                device["approved_at"] = now if action == "approve" else 0
+                device["paused_at"] = now if action == "disable" else 0
+                if action == "revoke":
+                    device.setdefault("revoked_at", now)
+                    if cloud is not None:
+                        device.setdefault("device_name", cloud.get("name") or "手机相册")
+                devices[device_id] = device
+                try:
+                    save_authorized_devices(devices)
+                except OSError:
+                    with type(self).lan_permissions_lock:
+                        type(self).lan_members_expires = 0
+                    return self.send_json(503, {"ok": False, "message": "本机授权记录暂时无法保存，请重试"})
         with type(self).lan_permissions_lock:
             type(self).lan_members_expires = 0
         self.send_response(303)
@@ -5186,6 +5272,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             headers_started = time.perf_counter()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             if gz is not None:
                 self.send_header("Content-Encoding", "gzip")
             # 无论压缩与否都要声明 Vary，否则中间层/代理可能缓存错版本
@@ -5462,7 +5549,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if not self._allow_gallery_request(path, "GET"):
             return
         if path == "/device-permissions":
-            return self._pairing_page()
+            return self._pairing_page(show_pending_dialog=query.get("dismiss") != ["1"])
 
         if path == "/api/online/ping":
             # 极速轻量探活端点：纯内存响应，完全与耗时图片 I/O 与全盘扫描隔离
@@ -5516,7 +5603,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             data = {
                 "ok": True,
                 "server": "DeviceShareHub-OnlineGallery",
-                "version": "1.2.18",
+                "version": "1.2.19",
                 "ip": ip,
                 "port": self.server.server_port,
                 "totalWorks": total_works,
@@ -7039,14 +7126,20 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 with AUTHORIZED_DEVICES_LOCK:
                     devices = load_authorized_devices()
                     item = devices.get(device_id, {})
+                    if item.get("revoked_at"):
+                        return self.send_json(403, {"ok": False, "code": "device_revoked",
+                                                    "message": "此配对已撤销，请使用新的设备身份重新配对"})
                     if item.get("approval_key") and item["approval_key"] != key:
                         return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
                     if not item.get("approval_key"):
                         cutoff = int(time.time()) - 24 * 60 * 60
                         devices = {did: device for did, device in devices.items()
                                    if not device.get("approval_key") or device.get("approved_at")
+                                   or device.get("paused_at") or device.get("revoked_at")
                                    or device.get("requested_at", 0) >= cutoff}
-                        if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
+                        pending = (d for d in devices.values() if d.get("approval_key")
+                                   and not (d.get("approved_at") or d.get("paused_at") or d.get("revoked_at")))
+                        if sum(1 for _ in pending) >= 128:
                             return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
                         devices[device_id] = {"device_name": device_name, "approval_key": key, "approved_at": 0,
                                               "requested_at": int(time.time())}
@@ -7054,12 +7147,18 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     if not item.get("approved_at"):
                         return self.send_json(403, {"ok": False, "code": "approval_pending",
                                                     "message": "请在电脑的设备权限页面批准"})
-                enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
-                    device_id=device_id,
-                    device_name=device_name,
-                    signing_pub_jwk=signing_key,
-                    agreement_pub_jwk=signing_key,
-                )
+                    enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
+                        device_id=device_id,
+                        device_name=device_name,
+                        signing_pub_jwk=signing_key,
+                        agreement_pub_jwk=signing_key,
+                    )
+                # The phone establishes its relay session immediately after receiving this
+                # certificate. Drop any cached device list so its next LAN read sees the
+                # newly enrolled, approved member instead of returning a stale 403.
+                with type(self).lan_permissions_lock:
+                    type(self).lan_members = {}
+                    type(self).lan_members_expires = 0
                 self.send_json(200, enrolled)
             except ValueError as ve:
                 self.send_json(400, {"ok": False, "error": str(ve)})
@@ -8064,6 +8163,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
+            record = devices.get(device_id, {})
+            if record.get("approval_key") or record.get("revoked_at"):
+                return self.send_json(409, {"ok": False, "message": "请在设备权限页面撤销配对"})
             removed = devices.pop(device_id, None)
             if removed:
                 save_authorized_devices(devices)

@@ -18,8 +18,8 @@ android {
         applicationId = "com.zwm.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 269
-        versionName = "0.9.2"
+        versionCode = 271
+        versionName = "0.9.3"
     }
 
     signingConfigs {

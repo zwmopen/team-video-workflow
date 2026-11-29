@@ -20,7 +20,7 @@
   C18 iOS TrashView 用 navigationItem.titleView + rightBarButtonItems（不再用 tableHeaderView 装 UIStackView）
   A5  Android 仍走 showTrash 同一屏（与 v2 行为对齐 —— v1+ v2 两端行为一致）
 2026-09-24 DSH-097 追加（iOS / Android 双端主界面 toolbar 38pt 半圆浅绿统一 + folderItem 双模式分发）：
-  C22 iOS toolbarButton / toolbarItem 38pt 半圆浅绿（与 Android ImageButton 42dp 视觉对齐）
+  C22 iOS toolbarButton / toolbarItem 38pt 半圆中性（与 Android ImageButton 42dp 视觉对齐）
   C23 iOS PlatformFlowView 居中布局（lineXOffset 算法，每行累计 + 末行结算 = Android rowXCenter）
   C24 iOS folderItem 双模式可见 + openFiles 模式分发（本地→LibraryFilesViewController / 在线→openTrash）
 
@@ -178,12 +178,12 @@ def main():
 
     # DSH-171：两端加载文案一致，进度胶囊受实际 FIT_CENTER/aspectFit 图片矩形约束。
     dsh171_android_copy = (
-        'rightProgress.setText("高清原图加载中 " + percent + "%")' in and_main and
-        'leftProgress.setText("高清原图加载中 " + percent + "%")' in and_main
+        'rightProgress.setText("高清预览加载中 " + percent + "%")' in and_main and
+        'leftProgress.setText("高清预览加载中 " + percent + "%")' in and_main
     )
     dsh171_ios_copy = (
-        'self.rightProgressLabel.text = "高清原图加载中 \\(pct)%"' in cv and
-        'self.leftProgressLabel.text = "高清原图加载中 \\(pct)%"' in cv
+        'self.rightProgressLabel.text = "高清预览加载中 \\(pct)%"' in cv and
+        'self.leftProgressLabel.text = "高清预览加载中 \\(pct)%"' in cv
     )
     dsh171_android_bounds = (
         "overlay.setMaxWidth(maxOverlayWidth);" in and_main and
@@ -370,27 +370,15 @@ def main():
         "双模式分发与 iOS 对齐；mode_branch=%s trash_only=%s"
         % (a5_mode_branch, a5_trash_only)))
 
-    # ---- DSH-097：iOS / Android 主界面 toolbar 38pt 半圆浅绿 + folderItem 双模式 ----
-    # 顶端按钮颜色 / 形变对等：iOS 38pt + cornerRadius 19 + 浅绿 RGB(226,244,236) + 深绿图标 RGB(15,135,88)；
-    # 这套跟 Android ImageButton 42dp 视觉对齐（size 像素差 < 1pt，宽屏自适应后基本无差异）。
-
-    # C22 iOS toolbarButton / toolbarItem 38pt 半圆浅绿（与 Android ImageButton 42dp 视觉对齐）。
-    # 改前实测：34pt + cornerRadius 11 + `tintColor.withAlphaComponent(0.11)`（颜色不全、不固定 RGB）。
-    # DSH-181 起颜色改走 AppColors 主题感知动态色：ContentView 引用 brandLightBg/brandLightText，
-    # 浅色原值 RGB(226,244,236)/RGB(15,135,88) 仍保留在 AppColors 定义里（深色取 #163826/#4BD78C）。
-    c22_size = "widthAnchor.constraint(equalToConstant: 38)" in cv \
-        and "heightAnchor.constraint(equalToConstant: 38)" in cv
+    # Neutral workspace tokens replace the former green toolbar palette.
+    c22_size = "widthAnchor.constraint(equalToConstant: 38)" in cv and "heightAnchor.constraint(equalToConstant: 38)" in cv
     c22_corner = "layer.cornerRadius = 19" in cv
-    c22_bg = "AppColors.brandLightBg" in cv \
-        and has(IOS_SRC, "226/255, green: 244/255, blue: 236/255")
-    c22_icon = "AppColors.brandLightText" in cv \
-        and has(IOS_SRC, "15/255, green: 135/255, blue: 88/255")
-    c22_btn_count = cv.count("AppColors.brandLightBg")
+    c22_bg = "AppColors.brandLightBg" in cv and has(IOS_SRC, "brandLightBg: UIColor { sharedBackground }")
+    c22_icon = "AppColors.brandLightText" in cv and has(IOS_SRC, "brandLightText: UIColor { text }")
     results.append(check(
-        "C22 iOS toolbarButton/toolbarItem 38pt 半圆浅绿",
-        c22_size and c22_corner and c22_bg and c22_icon and c22_btn_count >= 2,
-        "38pt=%s 圆角19pt=%s 浅绿RGB=%s 深绿图标=%s 出现次数=%d"
-        % (c22_size, c22_corner, c22_bg, c22_icon, c22_btn_count)))
+        "C22 iOS 工具栏使用共享中性背景和文字",
+        c22_size and c22_corner and c22_bg and c22_icon and cv.count("AppColors.brandLightBg") >= 2,
+        f"38pt={c22_size} 圆角19pt={c22_corner} 中性背景={c22_bg} 中性图标={c22_icon}"))
 
     # C23 iOS PlatformFlowView 居中布局（lineXOffset 算法）。
     # 改前实测：measure 直接 `view.frame = CGRect(x: x, ...)`，整行从左边起；多行时左对齐看着散。

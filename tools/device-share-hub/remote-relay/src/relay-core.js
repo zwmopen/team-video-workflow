@@ -25,6 +25,8 @@ const MAX_OBJECTS = 1_000;
 const MAX_TRANSFER_BYTES = 20 * 1024 * 1024 * 1024;
 
 /** @typedef {{ WORKSPACES: DurableObjectNamespace, REMOTE_OBJECTS: R2Bucket }} Env */
+/** @typedef {{ certificate?: { role: string, serial: number }, channels?: { remote?: boolean },
+  * revokedAt?: number | null, revocationVersion?: number, unenrolled?: boolean }} StoredMember */
 
 export default {
   /** @param {Request} request @param {Env} env */
@@ -135,8 +137,7 @@ export class WorkspaceRelayCore {
         return await this.setRemoteAllowed(request, session, deviceMatch[1]);
       }
       if (deviceMatch && method === "POST" && deviceMatch[2] === "revoke") {
-        await discardRequestBody(request);
-        return await this.revokeDevice(session, deviceMatch[1]);
+        return await this.revokeDevice(session, deviceMatch[1], (await readJson(request))?.retain === true);
       }
       if (method === "POST" && url.pathname === "/v1/transfers") {
         return await this.createTransfer(request, session);
@@ -323,18 +324,8 @@ export class WorkspaceRelayCore {
       return problem(403, "invalid_certificate_signature", "设备凭证不是由这台管理电脑签发");
     }
 
-    const member = await this.getStored(`member:${certificate.deviceId}`);
-    if (member?.revokedAt) {
-      return problem(403, "device_revoked", "这台设备的传送权限已被电脑撤销");
-    }
-    if (member?.channels?.remote === false) {
-      return problem(403, "remote_disabled", "这台设备的远程传送已关闭");
-    }
-    if (member && member.certificate.serial > certificate.serial) {
-      return problem(403, "certificate_superseded", "设备凭证已被更新，请重新连接电脑");
-    }
-
-    const challenge = await this.getStored(`challenge:${body.challengeId}`);
+    const challengeKey = `challenge:${body.challengeId}`;
+    const challenge = await this.getStored(challengeKey);
     if (
       !challenge ||
       challenge.deviceId !== certificate.deviceId ||
@@ -353,14 +344,6 @@ export class WorkspaceRelayCore {
       return problem(403, "challenge_signature_invalid", "设备未能证明自己的身份");
     }
 
-    await this.ctx.storage.delete(`challenge:${body.challengeId}`);
-    await this.ctx.storage.put(`member:${certificate.deviceId}`, {
-      certificate,
-      certificateSignature: body.certificateSignature,
-      revokedAt: null,
-      channels: member?.channels || { remote: true },
-    });
-
     const token = randomId(32);
     const tokenHash = await sha256Hex(new TextEncoder().encode(token));
     const session = {
@@ -370,7 +353,33 @@ export class WorkspaceRelayCore {
       tokenHash,
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
-    await this.ctx.storage.put(`session:${tokenHash}`, session);
+    const denied = await this.ctx.storage.transaction(async (tx) => {
+      const memberKey = `member:${certificate.deviceId}`;
+      const member = /** @type {StoredMember | undefined} */ (await tx.get(memberKey));
+      if (member?.revokedAt) {
+        return problem(403, "device_revoked", "这台设备的传送权限已被电脑撤销");
+      }
+      if (member?.channels?.remote === false) {
+        return problem(403, "remote_disabled", "这台设备的远程传送已关闭");
+      }
+      if (member?.certificate?.serial > certificate.serial) {
+        return problem(403, "certificate_superseded", "设备凭证已被更新，请重新连接电脑");
+      }
+      const currentChallenge = /** @type {{ expiresAt: number } | undefined} */ (await tx.get(challengeKey));
+      if (!currentChallenge || currentChallenge.expiresAt < Date.now()) {
+        return problem(403, "challenge_expired", "身份验证请求已过期，请重试");
+      }
+      await tx.delete(challengeKey);
+      await tx.put(memberKey, {
+        certificate,
+        certificateSignature: body.certificateSignature,
+        revokedAt: null,
+        channels: member?.channels || { remote: true },
+      });
+      await tx.put(`session:${tokenHash}`, session);
+      return null;
+    });
+    if (denied) return denied;
     await this.scheduleCleanup(session.expiresAt);
     return json({ token, expiresAt: session.expiresAt, deviceId: session.deviceId }, 201);
   }
@@ -414,6 +423,7 @@ export class WorkspaceRelayCore {
     const now = Date.now();
     const devices = [];
     for (const [memberKey, value] of members.entries()) {
+      if (value?.unenrolled && !value.certificate) continue; // Retained permission before first session.
       // A legacy or interrupted enrollment must not take down the whole
       // presence list. Keep the malformed record for later repair, but let
       // valid devices continue to appear and receive work.
@@ -661,12 +671,21 @@ export class WorkspaceRelayCore {
     if (typeof body?.allowed !== "boolean") {
       return problem(400, "invalid_remote_state", "远程传送开关状态无效");
     }
-    const member = await this.getStored(`member:${deviceId}`);
-    if (!member || member.revokedAt) {
+    if (!validId(deviceId)) return problem(400, "invalid_device", "设备身份无效");
+    const changed = await this.ctx.storage.transaction(async (tx) => {
+      const key = `member:${deviceId}`;
+      const member = /** @type {StoredMember | undefined} */ (await tx.get(key));
+      if (member?.revokedAt || (member?.certificate && member.certificate.role !== "member")) return false;
+      if ((!member || !member.certificate) && body.retain !== true) return false;
+      await tx.put(key, {
+        ...(member || { unenrolled: true }),
+        channels: { ...(member?.channels || {}), remote: body.allowed },
+      });
+      return true;
+    });
+    if (!changed) {
       return problem(404, "device_missing", "设备未登记或已经撤销");
     }
-    member.channels = { ...(member.channels || {}), remote: body.allowed };
-    await this.ctx.storage.put(`member:${deviceId}`, member);
     this.sendToDevice(deviceId, {
       type: "remote-permission",
       allowed: body.allowed,
@@ -680,18 +699,28 @@ export class WorkspaceRelayCore {
     return json({ ok: true, deviceId, remoteAllowed: body.allowed });
   }
 
-  async revokeDevice(session, deviceId) {
+  async revokeDevice(session, deviceId, retain = false) {
     if (session.role !== "admin") {
       return problem(403, "admin_required", "只有管理电脑可以撤销设备");
     }
     if (deviceId === session.deviceId) {
       return problem(409, "cannot_revoke_admin", "不能从设备组中撤销当前管理电脑");
     }
-    const member = await this.getStored(`member:${deviceId}`);
-    if (!member) return problem(404, "device_missing", "设备尚未登记");
-    member.revokedAt = member.revokedAt || Date.now();
-    member.revocationVersion = Math.max(0, Number(member.revocationVersion) || 0) + 1;
-    await this.ctx.storage.put(`member:${deviceId}`, member);
+    if (!validId(deviceId)) return problem(400, "invalid_device", "设备身份无效");
+    const revokedAt = await this.ctx.storage.transaction(async (tx) => {
+      const key = `member:${deviceId}`;
+      const member = /** @type {StoredMember | undefined} */ (await tx.get(key));
+      if ((!member && !retain) || member?.certificate?.role === "admin") return null;
+      if (member?.revokedAt) return member.revokedAt;
+      const revokedAt = Date.now();
+      await tx.put(key, {
+        ...(member || { unenrolled: true }),
+        revokedAt,
+        revocationVersion: Math.max(0, Number(member?.revocationVersion) || 0) + 1,
+      });
+      return revokedAt;
+    });
+    if (!revokedAt) return problem(404, "device_missing", "设备尚未登记");
     this.sendToDevice(deviceId, {
       type: "device-revoked",
       message: "这台设备的传送权限已被电脑撤销",
@@ -700,7 +729,7 @@ export class WorkspaceRelayCore {
     await this.invalidateP2PSessions(deviceId, "device-revoked");
     this.closeDeviceSockets(deviceId, 4003, "device-revoked");
     this.broadcast({ type: "device-revoked", deviceId }, deviceId);
-    return json({ ok: true, deviceId, revoked: true, revokedAt: member.revokedAt });
+    return json({ ok: true, deviceId, revoked: true, revokedAt });
   }
 
   async createTransfer(request, session) {

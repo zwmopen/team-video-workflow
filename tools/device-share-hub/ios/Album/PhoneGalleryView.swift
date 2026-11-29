@@ -187,8 +187,8 @@ final class PhoneGalleryViewController: UIViewController,
         grantBtn.translatesAutoresizingMaskIntoConstraints = false
         grantBtn.setTitle("允许读取本机相册", for: .normal)
         grantBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        grantBtn.backgroundColor = AppColors.brandLightText
-        grantBtn.setTitleColor(.white, for: .normal)
+        grantBtn.backgroundColor = AppColors.primary
+        grantBtn.setTitleColor(AppColors.onPrimary, for: .normal)
         grantBtn.layer.cornerRadius = 12
         grantBtn.addTarget(self, action: #selector(requestAccessTapped), for: .touchUpInside)
 
@@ -1182,7 +1182,7 @@ private final class GalleryPhotoPreviewVC: UIViewController,
         rawBtn.addTarget(self, action: #selector(rawTapped), for: .touchUpInside)
         let saveBtn = makeBarButton("存实况", bg: UIColor(white: 0.2, alpha: 1), fg: .white)
         saveBtn.addTarget(self, action: #selector(saveTapped), for: .touchUpInside)
-        let shareBtn = makeBarButton("分享实况", bg: AppColors.brandLightText, fg: .white)
+        let shareBtn = makeBarButton("分享实况", bg: AppColors.primary, fg: AppColors.onPrimary)
         shareBtn.addTarget(self, action: #selector(shareTapped), for: .touchUpInside)
         [delBtn, rawBtn, saveBtn, shareBtn].forEach { bottomBar.addArrangedSubview($0) }
         view.addSubview(bottomBar)
@@ -1571,8 +1571,8 @@ private final class GalleryThumbCell: UICollectionViewCell {
         liveLabel.isHidden = !isLive
         if let idx = index {
             badgeLabel.text = "\(idx)"
-            badgeLabel.textColor = .white
-            badgeLabel.backgroundColor = AppColors.brandLightText
+            badgeLabel.textColor = AppColors.onPrimary
+            badgeLabel.backgroundColor = AppColors.primary
             badgeLabel.layer.borderWidth = 0
             contentView.layer.borderWidth = 2.5
             contentView.layer.borderColor = AppColors.brandLightText.cgColor

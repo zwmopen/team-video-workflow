@@ -620,7 +620,9 @@ public final class OnlineGalleryClient {
     }
 
     private func galleryRead(_ url: URL, body: Data? = nil) -> URLRequest {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 25)
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if let body = body {
             request.httpMethod = "POST"
             request.httpBody = body
@@ -980,7 +982,7 @@ public final class OnlineGalleryClient {
         }
         let runLan = { [weak self] in
             guard let self = self else { return }
-            self.session.dataTask(with: self.galleryRead(url)) { [weak self] data, _, error in
+            self.session.dataTask(with: self.galleryRead(url)) { [weak self] data, response, error in
                 if let error = error {
                     if let cached = self?.lastRemoteCategoriesResult {
                         DispatchQueue.main.async { completion(.success(cached)) }
@@ -989,32 +991,55 @@ public final class OnlineGalleryClient {
                     DispatchQueue.main.async { completion(.failure(error)) }
                     return
                 }
+                guard let http = response as? HTTPURLResponse else {
+                    DispatchQueue.main.async {
+                        completion(.failure(URLError(.badServerResponse)))
+                    }
+                    return
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    let failure: Error = http.statusCode == 403
+                        ? RemoteRelayError.approvalRequired
+                        : NSError(domain: "OnlineGallery", code: http.statusCode,
+                                  userInfo: [NSLocalizedDescriptionKey: "分类加载失败，请稍后重试"])
+                    DispatchQueue.main.async { completion(.failure(failure)) }
+                    return
+                }
                 guard let data = data else {
                     DispatchQueue.main.async { completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"]))) }
                     return
                 }
-                // A slow earlier response must not replace the cache from a newer refresh.
-                self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
                 do {
-                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                    guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let catArr = json["categories"] as? [[String: Any]] else {
+                        throw URLError(.cannotParseResponse)
+                    }
                     var categories: [OnlineCategoryItem] = []
-                    if let catArr = json["categories"] as? [[String: Any]] {
-                        for item in catArr {
-                            if let name = item["name"] as? String, let count = item["count"] as? Int {
-                                categories.append(OnlineCategoryItem(name: name, count: count))
-                            }
-                        }
+                    for item in catArr {
+                        guard let name = item["name"] as? String,
+                              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              let count = item["count"] as? Int,
+                              count >= 0 else { throw URLError(.cannotParseResponse) }
+                        categories.append(OnlineCategoryItem(name: name, count: count))
                     }
                     var stages: [OnlineCategoryItem] = []
-                    if let stageArr = json["stages"] as? [[String: Any]] {
+                    if let stageValue = json["stages"] {
+                        guard let stageArr = stageValue as? [[String: Any]] else {
+                            throw URLError(.cannotParseResponse)
+                        }
                         for item in stageArr {
-                            if let name = item["name"] as? String, let count = item["count"] as? Int {
-                                stages.append(OnlineCategoryItem(name: name, count: count))
-                            }
+                            guard let name = item["name"] as? String,
+                                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                  let count = item["count"] as? Int,
+                                  count >= 0 else { throw URLError(.cannotParseResponse) }
+                            stages.append(OnlineCategoryItem(name: name, count: count))
                         }
                     }
                     let total = (json["total"] as? Int) ?? 0
                     let result = OnlineCategoriesResult(categories: categories, stages: stages, total: total)
+                    // Cache only a successful, structurally valid response. A delayed older response
+                    // must not replace a newer snapshot.
+                    self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
                     DispatchQueue.main.async { completion(.success(result)) }
                 } catch {
                     NSLog("[OnlineGalleryClient] fetchCategories failed: %@", error.localizedDescription)
@@ -1470,34 +1495,51 @@ public final class OnlineGalleryClient {
 
     /// 检查某作品的所有原画图片是否均已在本地就绪
     public func areAllWorkImagesCachedLocally(_ entry: OnlineWorkEntry) -> Bool {
-        guard !entry.images.isEmpty else { return true }
-        for img in entry.images {
-            if !hasFullImageCached(path: img, workId: entry.id) {
-                return false
-            }
-        }
-        return true
+        entry.images.allSatisfy { cachedOriginal(workId: entry.id, path: $0) != nil }
     }
 
-    /// DSH-170: 极速获取已缓存原画的本地文件 URL 列表（0 解码，0 重压缩，0 拷贝，秒开秒发）
+    private func originalCacheURL(workId: String, path: String) -> URL {
+        var identity = SHA256.State()
+        identity.update(Data("\(workId.utf8.count):\(workId)\(path)".utf8))
+        let key = identity.finalize().map { String(format: "%02x", $0) }.joined()
+        let ext = (path as NSString).pathExtension.lowercased()
+        let supported = ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tiff", "avif"]
+        return diskCacheURL.appendingPathComponent("original-v1-" + key + "." + (supported.contains(ext) ? ext : "jpg"))
+    }
+
+    private func cachedOriginal(workId: String, path: String) -> URL? {
+        let url = originalCacheURL(workId: workId, path: path)
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { return nil }
+        return url
+    }
+
     public func getCachedLocalWorkImages(_ entry: OnlineWorkEntry) -> [URL] {
-        guard !entry.images.isEmpty else { return [] }
-        var urls: [URL] = []
-        for img in entry.images {
-            let prefix = entry.id.isEmpty ? "" : "\(entry.id)_"
-            let cacheKey = "\(prefix)\(img)_full" as NSString
-            let safeFileName = cacheKey
-                .replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "\\", with: "_")
-                .replacingOccurrences(of: ":", with: "_")
-            let diskURL = diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
-            if fileManager.fileExists(atPath: diskURL.path) {
-                urls.append(diskURL)
-            } else {
-                return []
-            }
+        let urls = entry.images.compactMap { cachedOriginal(workId: entry.id, path: $0) }
+        return urls.count == entry.images.count ? urls : []
+    }
+
+    func downloadOriginal(workId: String, path: String, completion: @escaping (Result<URL, Error>) -> Void) {
+        if let cached = cachedOriginal(workId: workId, path: path) {
+            completion(.success(cached))
+            return
         }
-        return urls
+        guard var query = URLComponents(string: "\(resolveBaseUrl())/api/online/image") else {
+            completion(.failure(URLError(.badURL)))
+            return
+        }
+        query.queryItems = [
+            URLQueryItem(name: "id", value: workId),
+            URLQueryItem(name: "file", value: path.hasPrefix("__src__:") ? path : (path as NSString).lastPathComponent),
+            URLQueryItem(name: "thumb", value: "0")
+        ]
+        guard let url = query.url else {
+            completion(.failure(URLError(.badURL)))
+            return
+        }
+        let destination = originalCacheURL(workId: workId, path: path)
+        downloadSingleImageAttempt(url: url, diskURL: destination, attempt: 1, maxAttempts: originalMaxAttempts) { result in
+            completion(result.map { destination })
+        }
     }
 
     /// DSH-170: 并发流式下载原图直接落盘，跳过 UIImage decode 与 jpegData 重编码（速度提升 10 倍）
@@ -1583,7 +1625,7 @@ public final class OnlineGalleryClient {
                 return
             }
             do {
-                try data.write(to: diskURL)
+                try data.write(to: diskURL, options: .atomic)
                 maybeTrimAfterWrite()   // DSH-188
                 TransferUsageHistory.shared.record(bytes: Int64(data.count), channel: TransferUsageHistory.albumChannel(for: url))
                 reportTransferStats(channel: "lan", bytes: data.count, objects: 1)
@@ -1823,62 +1865,26 @@ public final class OnlineGalleryClient {
         var firstError: Error?
         var completedCount = 0
 
-        let baseUrl = resolveBaseUrl()
-
         for (index, imgPath) in images.enumerated() {
-            let prefix = entry.id.isEmpty ? "" : "\(entry.id)_"
-            let cacheKey = "\(prefix)\(imgPath)_full" as NSString
-            let safeFileName = cacheKey
-                .replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "\\", with: "_")
-                .replacingOccurrences(of: ":", with: "_")
-            let diskURL = diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
-
-            if fileManager.fileExists(atPath: diskURL.path),
-               let size = try? diskURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 1024 {
-                lock.lock()
-                collected[index] = diskURL
-                completedCount += 1
-                let c = completedCount
-                lock.unlock()
-                DispatchQueue.main.async {
-                    onProgress(c, total, (imgPath as NSString).lastPathComponent)
-                }
-                continue
-            }
-
-            var components = URLComponents(string: "\(baseUrl)/api/online/image")
-            components?.queryItems = [
-                URLQueryItem(name: "path", value: imgPath),
-                URLQueryItem(name: "id", value: entry.id),
-                URLQueryItem(name: "file", value: (imgPath as NSString).lastPathComponent),
-                URLQueryItem(name: "thumb", value: "0")
-            ]
-            guard let url = components?.url else { continue }
-
             group.enter()
-            // DSH-201：同时最多 3 张在飞（原来是有几张就并发几张）。
-            // 10 张 3MB 一起挤弱网 ⇒ 每条流只剩十几 KB/s ⇒ 60 秒资源超时判死 ⇒
-            // 重试又从头下（服务端无 Range），越重试越卡，最后整单报失败。
             DispatchQueue.global(qos: .userInitiated).async {
                 fullGate.wait()
-                self.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: 1,
-                                                maxAttempts: self.originalMaxAttempts) { res in
+                self.downloadOriginal(workId: entry.id, path: imgPath) { result in
                     fullGate.signal()
                     defer { group.leave() }
-                    switch res {
-                    case .success:
+                    switch result {
+                    case .success(let url):
                         lock.lock()
-                        collected[index] = diskURL
+                        collected[index] = url
                         completedCount += 1
-                        let c = completedCount
+                        let completed = completedCount
                         lock.unlock()
                         DispatchQueue.main.async {
-                            onProgress(c, total, (imgPath as NSString).lastPathComponent)
+                            onProgress(completed, total, (imgPath as NSString).lastPathComponent)
                         }
-                    case .failure(let err):
+                    case .failure(let error):
                         lock.lock()
-                        if firstError == nil { firstError = err }
+                        if firstError == nil { firstError = error }
                         lock.unlock()
                     }
                 }

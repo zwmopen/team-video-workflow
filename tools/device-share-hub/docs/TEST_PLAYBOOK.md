@@ -342,3 +342,15 @@
 | 2026-10-11 03:15 | Codex | correct stale local status on 0.8.81 |
 | 2026-10-11 01:59 | Codex | Android comparison respects system-bar insets after Redmi device verification |
 | 2026-10-11 01:12 | Codex | stabilize Android compare view in v0.8.79; reuse full-screen flow, show clear load feedback, and reject stale page callbacks |
+
+## 电脑端新设备申请提醒
+
+- 在隔离服务中加入 `approval_key` 非空、`approved_at=0` 且未暂停/撤销的设备，使用 Windows 应用现有「设备与权限」入口打开 `/device-permissions`，确认权限页弹出申请提醒。
+- 「稍后处理」关闭提醒但不批准；重新打开权限页会再次提醒。「查看并处理」进入同一权限页并定位对应设备；核对设备后仍需手动点批准。
+- 在 `/share` 验证首次读取和之后新增申请都会弹窗；关闭后相同申请不再打断，待处理列表仍显示；新申请会再次提示，重新打开页面会提示未处理申请。
+- 已批准、暂停、撤销及旧式无审批密钥设备不得误报。待批项不计入已授权设备数；暂停项状态与「恢复授权」按钮一致。
+- 检查 CSP 仅允许当前提醒脚本的随机 nonce。权限页沿用现有一次云端配对列表读取；设备分发页复用既有本机列表刷新，不增加请求或定时器。页面关闭时没有 Windows 系统通知。
+- 浏览器视口较矮或申请列表较长时，列表区域应滚动，底部「稍后处理 / 查看并处理」始终可见。
+- 隔离浏览器截图/自动交互通过后，仍需在 Windows 原生应用入口实测；服务由主工作区运行时，候选测试不得覆盖或重启。
+
+# 2026-11-27 LIVE 快捷设置与处理引擎偏好（源码候选）

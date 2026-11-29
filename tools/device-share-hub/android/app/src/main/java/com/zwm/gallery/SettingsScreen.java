@@ -33,9 +33,18 @@ abstract class SettingsScreen extends Dialog {
         super.onCreate(saved);
         LinearLayout root = new LinearLayout(getContext());
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(surface(ThemePalette.isFlClashGlassStyle(owner)
-                ? ThemePalette.getGlassDockBg(owner) : ThemePalette.getBgPrimary(owner), 24));
-        root.setClipToOutline(true);
+        if (fullPage()) {
+            root.setBackgroundColor(ThemePalette.getBgPrimary(owner));
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                return insets;
+            });
+        } else {
+            root.setBackground(surface(ThemePalette.isFlClashGlassStyle(owner)
+                    ? ThemePalette.getGlassDockBg(owner) : ThemePalette.getBgPrimary(owner), 24));
+            root.setClipToOutline(true);
+        }
         LinearLayout header = new LinearLayout(getContext());
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(9), dp(10), dp(9), dp(4));
@@ -62,15 +71,24 @@ abstract class SettingsScreen extends Dialog {
         setContentView(root);
         Window window = getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        window.setDimAmount(0.32f);
-        window.setGravity(Gravity.CENTER);
-        android.util.DisplayMetrics metrics = owner.getResources().getDisplayMetrics();
-        window.setLayout(Math.min(metrics.widthPixels - dp(28), dp(520)),
-                Math.min(metrics.heightPixels - dp(38), Math.round(metrics.heightPixels * 0.86f)));
+        if (fullPage()) {
+            window.setLayout(-1, -1);
+            window.setStatusBarColor(ThemePalette.getBgPrimary(owner));
+            window.setNavigationBarColor(ThemePalette.getBgPrimary(owner));
+            root.requestApplyInsets();
+        } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.32f);
+            window.setGravity(Gravity.CENTER);
+            android.util.DisplayMetrics metrics = owner.getResources().getDisplayMetrics();
+            window.setLayout(Math.min(metrics.widthPixels - dp(28), dp(520)),
+                    Math.min(metrics.heightPixels - dp(38), Math.round(metrics.heightPixels * 0.86f)));
+        }
     }
 
     protected abstract String title();
+
+    protected boolean fullPage() { return false; }
 
     protected final int dp(int n) {
         return Math.round(owner.getResources().getDisplayMetrics().density * n);

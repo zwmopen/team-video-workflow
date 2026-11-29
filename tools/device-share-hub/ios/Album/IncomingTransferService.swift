@@ -347,6 +347,9 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
             }
             guard imported > 0 else { throw RemoteRelayError.invalidTask }
             markRemoteImported(transfer.transferId)
+            for object in transfer.objects {
+                TransferUsageHistory.shared.record(bytes: object.bytes, channel: .peer)
+            }
             library.finishIncomingTransfer(itemCount: imported)
             p2pEngines = p2pEngines.filter { $0.value !== engine }
             success = true
@@ -446,14 +449,24 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
     }
 
     private func acceptHTTP(_ connection: NWConnection) {
+        let channel: TransferUsageHistory.Channel
+        if case let .hostPort(host, _) = connection.endpoint {
+            switch host {
+            case .ipv4(let address) where address.isLoopback: channel = .usb
+            case .ipv6(let address) where address.isLoopback || address.asIPv4?.isLoopback == true: channel = .usb
+            default: channel = .localNetwork
+            }
+        } else {
+            channel = .localNetwork
+        }
         let reader = HTTPRequestReader(connection: connection, queue: queue) { [weak self] request in
             guard let self = self else { return HTTPResponse(status: 503, message: "服务已停止") }
-            return self.handle(request)
+            return self.handle(request, channel: channel)
         }
         reader.start()
     }
 
-    private func handle(_ request: HTTPRequest) -> HTTPResponse {
+    private func handle(_ request: HTTPRequest, channel: TransferUsageHistory.Channel) -> HTTPResponse {
         do {
             if request.method == "GET" && request.path == "/v2/info" { return infoResponse() }
             if request.method == "POST" && request.path == "/v2/relay-profile" {
@@ -466,7 +479,7 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
             }
             if request.method == "PUT", pieces.count == 5, pieces[0] == "v2", pieces[1] == "tasks",
                pieces[3] == "files", let index = Int(pieces[4]) {
-                return try uploadFile(taskID: pieces[2], index: index, request: request)
+                return try uploadFile(taskID: pieces[2], index: index, request: request, channel: channel)
             }
             if request.method == "POST", pieces.count == 3, pieces[0] == "v2", pieces[1] == "tasks" {
                 if pieces[2].hasSuffix("commit") || pieces[2].hasSuffix("cancel") {
@@ -611,7 +624,8 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
         return HTTPResponse(status: 404, message: "任务不存在")
     }
 
-    private func uploadFile(taskID: String, index: Int, request: HTTPRequest) throws -> HTTPResponse {
+    private func uploadFile(taskID: String, index: Int, request: HTTPRequest,
+                            channel: TransferUsageHistory.Channel) throws -> HTTPResponse {
         guard let task = tasks[taskID] else {
             if committedTaskReceipt(taskID) != nil {
                 throw TransferServiceError.conflict("任务已提交，请重试提交确认")
@@ -639,7 +653,8 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
                                          mime: request.headers["x-file-mime"] ?? "application/octet-stream",
                                          url: destination,
                                          size: size,
-                                         sha256: request.headers["x-file-sha256"] ?? "")
+                                         sha256: request.headers["x-file-sha256"] ?? "",
+                                         channel: channel)
         updateStatus("正在接收 \(task.files.count)/\(task.expectedCount)：\(name)")
         return HTTPResponse(status: 200, object: ["ok": true, "index": index])
     }
@@ -676,6 +691,9 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
             }
         }
         let receipt = saveCommittedTaskReceipt(task, receivedCount: receivedCount)
+        for file in task.files.values {
+            TransferUsageHistory.shared.record(bytes: Int64(file.size), channel: file.channel)
+        }
         tasks.removeValue(forKey: taskID)
         task.cleanup()
         DispatchQueue.main.async { [weak library] in library?.finishIncomingTransfer(itemCount: receivedCount) }
@@ -1003,6 +1021,7 @@ private struct IncomingFile {
     let url: URL
     let size: Int
     let sha256: String
+    let channel: TransferUsageHistory.Channel
 }
 
 struct HTTPRequest {

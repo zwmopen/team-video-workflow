@@ -12,20 +12,20 @@ enum RemoteTransportStrategy: String, CaseIterable {
     var title: String {
         switch self {
         case .auto: return "自动选择（推荐）"
-        case .usbFirst: return "USB 优先"
-        case .lanFirst: return "局域网优先"
-        case .p2pFirst: return "P2P 优先（失败切 R2）"
-        case .r2First: return "R2 云端优先"
+        case .usbFirst: return "数据线优先"
+        case .lanFirst: return "同一网络优先"
+        case .p2pFirst: return "设备直连优先"
+        case .r2First: return "云端转发优先"
         }
     }
 
     var detail: String {
         switch self {
-        case .auto: return "按连接情况自动切换 USB / 局域网 / 云端中转"
-        case .usbFirst: return "优先走有线通道，失败自动切换局域网或云端"
-        case .lanFirst: return "优先走同一 Wi-Fi 局域网直传"
-        case .p2pFirst: return "跨网先试 P2P 直连，不通自动切 Cloudflare R2"
-        case .r2First: return "适合 P2P 不稳定环境，直接走 R2 高速原画中转"
+        case .auto: return "按连接情况自动选择传输方式"
+        case .usbFirst: return "有数据线时优先使用，连接失败时切换其他方式"
+        case .lanFirst: return "在同一局域网时优先直接传输"
+        case .p2pFirst: return "跨网时先尝试设备直连，失败后通过云端转发"
+        case .r2First: return "跨网时优先通过云端转发"
         }
     }
 }
@@ -79,13 +79,17 @@ struct RemoteRelayProfile {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 10
+            req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             req.httpBody = bodyData
             URLSession.shared.dataTask(with: req) { data, response, error in
                 guard let http = response as? HTTPURLResponse,
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
-                    DispatchQueue.main.async { completion(.failure(error ?? RemoteRelayError.invalidResponse)) }
+                    let failure = error ?? NSError(domain: "RemoteRelayProfile", code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "电脑没有返回有效的授权结果"])
+                    DispatchQueue.main.async { completion(.failure(failure)) }
                     return
                 }
                 if http.statusCode == 403, obj["code"] as? String == "approval_pending" {
@@ -97,12 +101,30 @@ struct RemoteRelayProfile {
                       let endpoint = obj["endpoint"] as? String,
                       let cert = obj["certificate"] as? [String: Any],
                       let sig = obj["certificateSignature"] as? String else {
-                    DispatchQueue.main.async { completion(.failure(RemoteRelayError.invalidResponse)) }
+                    let code = obj["code"] as? String ?? ""
+                    let message: String
+                    if code == "device_revoked" {
+                        message = "这台手机的配对已撤销，请重新申请访问"
+                    } else if http.statusCode == 403 {
+                        message = "电脑尚未批准这台手机，请在电脑相册的设备权限处处理"
+                    } else if http.statusCode >= 500 {
+                        message = "电脑暂时无法完成授权检查，请稍后重试"
+                    } else {
+                        message = "授权信息无效，请重新申请访问"
+                    }
+                    NSLog("[RemoteRelayProfile] LAN enrollment rejected status=%ld", http.statusCode)
+                    let failure = NSError(domain: "RemoteRelayProfile", code: http.statusCode,
+                        userInfo: [NSLocalizedDescriptionKey: message])
+                    DispatchQueue.main.async { completion(.failure(failure)) }
                     return
                 }
                 let result = Result { () -> Bool in
                     try save(endpoint: endpoint, certificate: cert, certificateSignature: sig, routeProfile: obj)
                     RemoteRelayClient.invalidateCachedSession()
+                    // Establish the relay session now. The PC authorizes LAN reads against
+                    // the relay's current member list, so saving a local certificate alone
+                    // is not enough to recover a device missing from that list.
+                    _ = try RemoteRelayClient.ensureSession()
                     return true
                 }
                 DispatchQueue.main.async { completion(result) }

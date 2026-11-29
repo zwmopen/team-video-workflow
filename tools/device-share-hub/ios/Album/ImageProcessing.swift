@@ -19,7 +19,7 @@ enum ImageProcessing {
         var selected: [String] = ["exposure", "crf"]
         var readNoise = 8
         var frequencyGain = 8
-        var active: Bool { enabled && strength > 0 }
+        var active: Bool { enabled && strength > 0 && !selected.isEmpty }
     }
 
     static var settings: Settings {

@@ -63,6 +63,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
@@ -367,6 +368,7 @@ public final class MainActivity extends Activity {
         isOnlineMode = (activeSourceMode == SOURCE_ONLINE);
         onlineClient = new OnlineGalleryClient(this);
         liveQuickMenu = new com.zwm.livecore.LiveQuickMenu(this);
+        liveQuickMenu.setAppearance(ThemePalette.isDarkMode(this), ThemePalette.isFlClashGlassStyle(this));
         ensureDeviceId();
         setContentView(ScreenInsets.protect(buildUi()));
         // 恢复上次的在线模式时，立刻开始接收电脑端信标（无需扫描即可拿到地址）
@@ -666,9 +668,9 @@ public final class MainActivity extends Activity {
         searchBar = new LinearLayout(this);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
-        searchBar.setMinimumHeight(dp(38));
+        searchBar.setMinimumHeight(dp(48));
         searchBar.setBackground(round(ThemePalette.getCardBg(this), 12));
-        searchBar.setPadding(dp(10), dp(4), dp(6), dp(4));
+        searchBar.setPadding(dp(10), 0, dp(4), 0);
 
         ImageView searchIcon = new ImageView(this);
         searchIcon.setImageResource(R.drawable.ic_album_search);
@@ -751,7 +753,7 @@ public final class MainActivity extends Activity {
         viewModeButton.setContentDescription("视图切换 (图标/列表/对比)");
         updateViewModeButtonStyle();
         LinearLayout.LayoutParams sViewModeParams = new LinearLayout.LayoutParams(
-                dp(44), dp(25));
+                dp(48), dp(48));
         sViewModeParams.setMargins(dp(2), 0, dp(2), 0);
         liveQuickMenu.attachTapAndHold(viewModeButton, this::showViewModeMenu);
         searchBar.addView(viewModeButton, sViewModeParams);
@@ -761,7 +763,7 @@ public final class MainActivity extends Activity {
         filterButton.setContentDescription("作品标签筛选 (春夏秋冬/流量场景)");
         updateFilterButtonStyle();
         LinearLayout.LayoutParams sFilterParams = new LinearLayout.LayoutParams(
-                dp(46), dp(25));
+                dp(48), dp(48));
         sFilterParams.setMargins(dp(1), 0, dp(2), 0);
         filterButton.setOnClickListener(v -> showOnlineFilterDialog());
         searchBar.addView(filterButton, sFilterParams);
@@ -773,7 +775,7 @@ public final class MainActivity extends Activity {
         sortKeyButton.setContentDescription("排序方式（DSH-109）");
         updateSortKeyButtonStyle();
         LinearLayout.LayoutParams sSortParams = new LinearLayout.LayoutParams(
-                dp(44), dp(25));
+                dp(48), dp(48));
         sSortParams.setMargins(dp(1), 0, dp(1), 0);
         liveQuickMenu.attachTapAndHold(sortKeyButton, this::showSortKeyMenu);
         searchBar.addView(sortKeyButton, sSortParams);
@@ -952,14 +954,19 @@ public final class MainActivity extends Activity {
         LinearLayout frozenLayout = new LinearLayout(this);
         frozenLayout.setOrientation(LinearLayout.VERTICAL);
         frozenLayout.setBackgroundColor(ThemePalette.getBgPrimary(this));
-        frozenLayout.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
+        collapsibleHeader = new LinearLayout(this);
+        collapsibleHeader.setOrientation(LinearLayout.VERTICAL);
+        collapsibleHeader.setClipChildren(true);
+        collapsibleHeader.setClipToPadding(true);
+        collapsibleHeader.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams subTitleParams = new LinearLayout.LayoutParams(-1, -2);
         subTitleParams.setMargins(dp(12), dp(1), dp(12), dp(2));
-        frozenLayout.addView(titleCluster, subTitleParams);
+        collapsibleHeader.addView(titleCluster, subTitleParams);
         // 【0.8.43 修】把 statusRow 提到顶栏下方做 sticky 状态栏：左侧状态 + 右侧轻巧 LIVE 胶囊。
         LinearLayout.LayoutParams statusBarParams = new LinearLayout.LayoutParams(-1, -2);
         statusBarParams.setMargins(dp(12), dp(2), dp(12), dp(4));
-        frozenLayout.addView(statusRow, statusBarParams);
+        collapsibleHeader.addView(statusRow, statusBarParams);
+        frozenLayout.addView(collapsibleHeader, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams recycleTabParams = new LinearLayout.LayoutParams(-1, dp(40));
         recycleTabParams.setMargins(dp(12), 0, dp(12), dp(4));
         frozenLayout.addView(onlineRecycleTabBar, recycleTabParams);
@@ -967,18 +974,13 @@ public final class MainActivity extends Activity {
         localTrashTabParams.setMargins(dp(12), 0, dp(12), dp(4));
         frozenLayout.addView(localTrashTabBar, localTrashTabParams);
 
-        collapsibleHeader = new LinearLayout(this);
-        collapsibleHeader.setOrientation(LinearLayout.VERTICAL);
-        collapsibleHeader.setClipChildren(true);
-        collapsibleHeader.setClipToPadding(true);
         LinearLayout.LayoutParams categoryParams = new LinearLayout.LayoutParams(-1, -2);
         categoryParams.setMargins(dp(12), 0, dp(12), dp(4));
-        collapsibleHeader.addView(categorySelector, categoryParams);
+        frozenLayout.addView(categorySelector, categoryParams);
         // 【DSH-108】搜索框挪到分类按钮之下，与 iOS「分类文件夹之下才是搜索框」对齐
-        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(36));
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(48));
         searchParams.setMargins(dp(12), 0, dp(12), dp(6));
-        collapsibleHeader.addView(searchBar, searchParams);
-        frozenLayout.addView(collapsibleHeader, new LinearLayout.LayoutParams(-1, -2));
+        frozenLayout.addView(searchBar, searchParams);
         frozenLayout.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout frame = new FrameLayout(this);
         frame.addView(frozenLayout, new FrameLayout.LayoutParams(-1, -1));
@@ -1059,6 +1061,9 @@ public final class MainActivity extends Activity {
         if (activeSourceMode == SOURCE_GALLERY || showingTrash || showingOnlineRecycle || fileMode) return;
         if (collapsibleHeader.getVisibility() != View.VISIBLE) return;
         if (searchInput != null && searchInput.isFocused()) return;
+        android.view.accessibility.AccessibilityManager accessibility = getSystemService(
+                android.view.accessibility.AccessibilityManager.class);
+        if (accessibility != null && accessibility.isTouchExplorationEnabled()) return;
         int dy = scrollY - oldScrollY;
         if (scrollY <= dp(12)) {
             setWorkHeaderCollapsed(false, true);
@@ -1081,6 +1086,8 @@ public final class MainActivity extends Activity {
             workHeaderAnimator = null;
         }
         workHeaderCollapsed = collapsed;
+        collapsibleHeader.setImportantForAccessibility(collapsed
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         if (collapsibleHeaderExpandedHeight <= 0) {
             int measured = collapsibleHeader.getHeight();
             if (measured <= 0) {
@@ -1095,7 +1102,7 @@ public final class MainActivity extends Activity {
         final int targetH = collapsed ? 0 : collapsibleHeaderExpandedHeight;
         final float targetAlpha = collapsed ? 0f : 1f;
         final ViewGroup.LayoutParams lp = collapsibleHeader.getLayoutParams();
-        if (!animate) {
+        if (!animate || !ValueAnimator.areAnimatorsEnabled()) {
             lp.height = collapsed ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
             collapsibleHeader.setLayoutParams(lp);
             collapsibleHeader.setAlpha(targetAlpha);
@@ -1225,6 +1232,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showTrash() {
+        setWorkHeaderCollapsed(false, false);
         selectedWorkIds.clear();
         quickTrashButton.setVisibility(View.GONE);
         showingOnlineRecycle = false;
@@ -1235,8 +1243,7 @@ public final class MainActivity extends Activity {
             enteredTrashFromOnline = true;
         }
         showingTrash = true;
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         categorySelector.setVisibility(View.GONE);
         leftModeButton.setImageResource(R.drawable.ic_album_back);
@@ -1609,7 +1616,7 @@ public final class MainActivity extends Activity {
         return "精准流量团建";
     }
 
-    private void styleCompactSearchPill(Button btn, boolean active) {
+    private void styleCompactSearchPill(Button btn, int icon, String count, boolean active) {
         btn.setStateListAnimator(null);
         btn.setAllCaps(false);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
@@ -1622,45 +1629,47 @@ public final class MainActivity extends Activity {
         btn.setPadding(dp(4), 0, dp(4), 0);
         btn.setElevation(0);
         btn.setSingleLine(true);
-        if (active) {
-            btn.setTextColor(Color.WHITE);
-            btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 8));
-        } else {
-            boolean dark = ThemePalette.isDarkMode(this);
-            btn.setTextColor(dark ? Color.rgb(184, 190, 200) : Color.rgb(72, 80, 76));
-            btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-            btn.setBackground(roundWithStroke(
-                    dark ? Color.rgb(42, 44, 50) : Color.rgb(240, 243, 241), 8,
-                    dark ? Color.rgb(60, 64, 72) : Color.rgb(220, 224, 222)));
-        }
+        int foreground = active ? ThemePalette.getPillSelectedText(this) : ThemePalette.getTextPrimary(this);
+        int background = active ? ThemePalette.getPillSelectedBg(this) : ThemePalette.getPillBg(this);
+        Drawable glyph = getDrawable(icon).mutate();
+        glyph.setTint(foreground);
+        glyph.setBounds(0, 0, dp(18), dp(18));
+        android.text.SpannableString title = new android.text.SpannableString(count.isEmpty() ? " " : "  " + count);
+        title.setSpan(new android.text.style.ImageSpan(glyph, android.text.style.DynamicDrawableSpan.ALIGN_BOTTOM),
+                0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        btn.setText(title);
+        btn.setTextColor(foreground);
+        btn.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf((foreground & 0xFFFFFF) | 0x24000000),
+                new android.graphics.drawable.InsetDrawable(round(background, 12), dp(2), dp(5), dp(2), dp(5)),
+                null));
     }
 
     private void updateViewModeButtonStyle() {
         if (viewModeButton == null) return;
-        viewModeButton.setText("视图▾");
-        styleCompactSearchPill(viewModeButton, !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode));
+        viewModeButton.setText("");
+        styleCompactSearchPill(viewModeButton, R.drawable.ic_album_view, "", !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode));
     }
 
     private void updateSortKeyButtonStyle() {
         if (sortKeyButton == null) return;
-        sortKeyButton.setText("排序▾");
-        styleCompactSearchPill(sortKeyButton, !DEFAULT_ONLINE_SORT.equals(currentSortKey));
+        sortKeyButton.setText("");
+        styleCompactSearchPill(sortKeyButton, R.drawable.ic_album_sort, "", !DEFAULT_ONLINE_SORT.equals(currentSortKey));
     }
 
     private void updateFilterButtonStyle() {
         if (filterButton == null) return;
         int activeCount = selectedSeasons.size() + selectedFlowTypes.size();
-        filterButton.setText(activeCount > 0 ? "筛选(" + activeCount + ")" : "筛选▾");
-        styleCompactSearchPill(filterButton, activeCount > 0);
+        filterButton.setContentDescription(activeCount > 0 ? "筛选，" + activeCount + "个条件" : "筛选作品");
+        styleCompactSearchPill(filterButton, R.drawable.ic_album_filter, activeCount > 0 ? String.valueOf(activeCount) : "", activeCount > 0);
     }
 
     private void updatePillStyle(Button btn, boolean selected) {
         boolean dark = ThemePalette.isDarkMode(this);
         if (selected) {
-            btn.setTextColor(Color.WHITE);
+            btn.setTextColor(ThemePalette.getPillSelectedText(this));
             btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 10));
+            btn.setBackground(round(ThemePalette.getPillSelectedBg(this), 10));
         } else {
             btn.setTextColor(dark ? Color.rgb(174, 174, 178) : Color.rgb(50, 55, 53));
             btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
@@ -1703,224 +1712,90 @@ public final class MainActivity extends Activity {
             }
         }
 
-        final Set<String> tempSeasons = new HashSet<>(selectedSeasons);
-        final Set<String> tempFlows = new HashSet<>(selectedFlowTypes);
+        new SettingsScreen(this) {
+            private final Set<String> draftSeasons = new HashSet<>(selectedSeasons);
+            private final Set<String> draftFlows = new HashSet<>(selectedFlowTypes);
+            private final Map<String, Button> seasonButtons = new HashMap<>();
+            private final Map<String, Button> flowButtons = new HashMap<>();
+            private TextView selectionCount;
 
-        Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
-        dialog.setCancelable(true);
-        dialog.setCanceledOnTouchOutside(true);
+            @Override protected String title() { return "筛选作品"; }
 
-        FrameLayout rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(ThemePalette.getBackdropColor());
-        rootLayout.setOnClickListener(v -> dialog.dismiss());
+            @Override protected void onCreate(Bundle saved) {
+                super.onCreate(saved);
+                getWindow().setGravity(Gravity.BOTTOM);
+                android.util.DisplayMetrics metrics = MainActivity.this.getResources().getDisplayMetrics();
+                getWindow().setLayout(Math.min(metrics.widthPixels - dp(16), dp(520)),
+                        Math.min(metrics.heightPixels - dp(48), Math.round(dp(440) * metrics.scaledDensity / metrics.density)));
+                addChoices("季节", ALL_SEASON_OPTIONS, seasonCounts, draftSeasons, seasonButtons, 3);
+                addChoices("流量类型", ALL_FLOW_OPTIONS, flowCounts, draftFlows, flowButtons, 2);
+                selectionCount = label("", 13, false);
+                secondary(selectionCount);
+                selectionCount.setPadding(0, dp(10), 0, 0);
+                content.addView(selectionCount);
+                refreshChoices();
+                action("重置", () -> {
+                    draftSeasons.clear();
+                    draftFlows.clear();
+                    refreshChoices();
+                });
+                action("取消", this::dismiss);
+                Button apply = action("确认筛选", this::applyChoices);
+                apply.setTextColor(ThemePalette.getPillSelectedText(MainActivity.this));
+                apply.setBackground(round(ThemePalette.getPillSelectedBg(MainActivity.this), 22));
+            }
 
-        LinearLayout cardView = new LinearLayout(this);
-        cardView.setOrientation(LinearLayout.VERTICAL);
-        cardView.setPadding(dp(18), dp(16), dp(18), dp(24));
-        cardView.setBackground(ThemePalette.roundTop(ThemePalette.getCardBg(this), 18, getResources().getDisplayMetrics().density));
-        cardView.setClickable(true);
-        cardView.setFocusable(true);
-        cardView.setOnClickListener(v -> {}); // 阻止点击穿透到背景遮罩
-
-        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        rootLayout.addView(cardView, cardParams);
-
-        // 顶部栏：重置清空 | 标题 | 取消（100% 对齐 iOS 顶部栏）
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-
-        Button resetBtn = new Button(this);
-        resetBtn.setText("重置清空");
-        resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        resetBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        resetBtn.setTextColor(ThemePalette.getDangerColor(MainActivity.this));
-        resetBtn.setBackground(null);
-        resetBtn.setPadding(dp(4), dp(4), dp(4), dp(4));
-        resetBtn.setMinWidth(0);
-        resetBtn.setMinimumWidth(0);
-        resetBtn.setAllCaps(false);
-        topBar.addView(resetBtn);
-
-        TextView title = new TextView(this);
-        title.setText("作品标签筛选（支持多选）");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setTextColor(ThemePalette.getTextPrimary(this));
-        title.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
-        topBar.addView(title, titleParams);
-
-        Button cancelBtn = new Button(this);
-        cancelBtn.setText("取消");
-        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        cancelBtn.setTextColor(ThemePalette.getTextSecondary(this));
-        cancelBtn.setBackground(null);
-        cancelBtn.setPadding(dp(4), dp(4), dp(4), dp(4));
-        cancelBtn.setMinWidth(0);
-        cancelBtn.setMinimumWidth(0);
-        cancelBtn.setAllCaps(false);
-        cancelBtn.setOnClickListener(v -> dialog.dismiss());
-        topBar.addView(cancelBtn);
-
-        cardView.addView(topBar, new LinearLayout.LayoutParams(-1, dp(36)));
-
-        View div1 = new View(this);
-        div1.setBackgroundColor(ThemePalette.getDividerColor(this));
-        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, dp(1));
-        divParams.setMargins(0, dp(10), 0, dp(12));
-        cardView.addView(div1, divParams);
-
-        // 1. 季节标签标题 + 两行药丸按钮
-        TextView sec1 = new TextView(this);
-        sec1.setText("1. 季节标签（可多选，不选默认显示全部季节）");
-        sec1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec1.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec1.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec1);
-
-        LinearLayout seasonRow1 = new LinearLayout(this);
-        seasonRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row1Params = new LinearLayout.LayoutParams(-1, -2);
-        row1Params.setMargins(0, dp(8), 0, dp(4));
-        cardView.addView(seasonRow1, row1Params);
-
-        LinearLayout seasonRow2 = new LinearLayout(this);
-        seasonRow2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row2Params = new LinearLayout.LayoutParams(-1, -2);
-        row2Params.setMargins(0, dp(4), 0, dp(12));
-        cardView.addView(seasonRow2, row2Params);
-
-        Map<String, Button> seasonButtonMap = new HashMap<>();
-        for (int i = 0; i < ALL_SEASON_OPTIONS.length; i++) {
-            String opt = ALL_SEASON_OPTIONS[i];
-            int count = seasonCounts.containsKey(opt) ? seasonCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            seasonButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempSeasons.contains(opt)) {
-                    tempSeasons.remove(opt);
-                } else {
-                    tempSeasons.add(opt);
+            private void addChoices(String title, String[] values, Map<String, Integer> counts,
+                                    Set<String> draft, Map<String, Button> buttons, int columns) {
+                LinearLayout panel = section(title);
+                LinearLayout row = null;
+                for (int i = 0; i < values.length; i++) {
+                    if (i % columns == 0) {
+                        row = new LinearLayout(getContext());
+                        panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                    }
+                    String value = values[i];
+                    Button choice = button(value + " " + counts.getOrDefault(value, 0), () -> {
+                        if (!draft.remove(value)) draft.add(value);
+                        refreshChoices();
+                    });
+                    choice.setTextSize(13);
+                    choice.setMinimumWidth(0);
+                    choice.setPadding(dp(3), dp(5), dp(3), dp(5));
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+                    params.setMargins(dp(2), dp(3), dp(2), dp(3));
+                    row.addView(choice, params);
+                    buttons.put(value, choice);
                 }
-                updatePillStyle(b, tempSeasons.contains(opt));
-            });
-            updatePillStyle(b, tempSeasons.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            if (i < 3) {
-                seasonRow1.addView(b, p);
-            } else {
-                seasonRow2.addView(b, p);
-            }
-        }
-
-        // 2. 流量标签标题 + 一行药丸按钮
-        TextView sec2 = new TextView(this);
-        sec2.setText("2. 流量标签（可多选，不选默认显示全部类型）");
-        sec2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec2.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec2.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec2);
-
-        LinearLayout flowRow = new LinearLayout(this);
-        flowRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams flowParams = new LinearLayout.LayoutParams(-1, -2);
-        flowParams.setMargins(0, dp(8), 0, dp(16));
-        cardView.addView(flowRow, flowParams);
-
-        Map<String, Button> flowButtonMap = new HashMap<>();
-        for (String opt : ALL_FLOW_OPTIONS) {
-            int count = flowCounts.containsKey(opt) ? flowCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            flowButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempFlows.contains(opt)) {
-                    tempFlows.remove(opt);
-                } else {
-                    tempFlows.add(opt);
-                }
-                updatePillStyle(b, tempFlows.contains(opt));
-            });
-            updatePillStyle(b, tempFlows.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            flowRow.addView(b, p);
-        }
-
-        resetBtn.setOnClickListener(v -> {
-            tempSeasons.clear();
-            tempFlows.clear();
-            for (Map.Entry<String, Button> entry : seasonButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
-            }
-            for (Map.Entry<String, Button> entry : flowButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
-            }
-        });
-
-        // 底部苹果同款全宽绿色确定按钮
-        Button confirmBtn = new Button(this);
-        confirmBtn.setText("确认筛选");
-        confirmBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        confirmBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        confirmBtn.setTextColor(Color.WHITE);
-        confirmBtn.setBackground(ThemePalette.round(ThemePalette.getPillSelectedBg(), 12, getResources().getDisplayMetrics().density));
-        confirmBtn.setAllCaps(false);
-        confirmBtn.setOnClickListener(v -> {
-            selectedSeasons.clear();
-            selectedSeasons.addAll(tempSeasons);
-            selectedFlowTypes.clear();
-            selectedFlowTypes.addAll(tempFlows);
-
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putStringSet(PREF_ONLINE_FILTER_SEASONS, new HashSet<>(selectedSeasons))
-                    .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes))
-                    .apply();
-
-            updateFilterButtonStyle();
-            if (isOnlineMode) {
-                applyOnlineCategoryFilter(selectedOnlineCategory);
-            } else {
-                applyCategoryFilter(selectedCategory);
             }
 
-            int totalActive = selectedSeasons.size() + selectedFlowTypes.size();
-            if (totalActive == 0) {
-                toast("已重置标签筛选，显示全部作品");
-            } else {
-                int matchedCount = isOnlineMode ? currentOnlineFilteredEntries.size() : (renderedWorks != null ? renderedWorks.size() : 0);
-                toast("筛选已生效：匹配 " + matchedCount + " 套作品");
+            private void refreshChoices() {
+                seasonButtons.forEach((value, choice) -> {
+                    choice.setSelected(draftSeasons.contains(value));
+                    updatePillStyle(choice, choice.isSelected());
+                });
+                flowButtons.forEach((value, choice) -> {
+                    choice.setSelected(draftFlows.contains(value));
+                    updatePillStyle(choice, choice.isSelected());
+                });
+                selectionCount.setText("已选择 " + (draftSeasons.size() + draftFlows.size()) + " 个条件");
             }
-            dialog.dismiss();
-        });
-        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, dp(46));
-        confirmParams.setMargins(0, dp(14), 0, 0);
-        cardView.addView(confirmBtn, confirmParams);
 
-        dialog.setContentView(rootLayout);
-        android.view.Window win = dialog.getWindow();
-        if (win != null) {
-            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        }
-        dialog.show();
+            private void applyChoices() {
+                selectedSeasons.clear();
+                selectedSeasons.addAll(draftSeasons);
+                selectedFlowTypes.clear();
+                selectedFlowTypes.addAll(draftFlows);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putStringSet(PREF_ONLINE_FILTER_SEASONS, new HashSet<>(selectedSeasons))
+                        .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes))
+                        .apply();
+                updateFilterButtonStyle();
+                if (isOnlineMode) applyOnlineCategoryFilter(selectedOnlineCategory);
+                else applyCategoryFilter(selectedCategory);
+                dismiss();
+            }
+        }.show();
     }
 
     // ---- DSH-111：在线相册自动刷新 ----
@@ -2689,8 +2564,7 @@ public final class MainActivity extends Activity {
         quickTrashButton.setVisibility(View.GONE);
         showingTrash = false;
         fileMode = true;
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         categorySelector.setVisibility(View.GONE);
         modeButton.setImageResource(R.drawable.ic_album_share);
@@ -3497,11 +3371,11 @@ public final class MainActivity extends Activity {
         float elevationDp = 2.5f;
 
         if (style == STYLE_PRIMARY_GREEN) {
-            button.setTextColor(Color.WHITE);
+            button.setTextColor(ThemePalette.getPillSelectedText(this));
             button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            normalBg = round(ThemePalette.getPillSelectedBg(), 14);
-            pressedBg = round(Color.rgb(11, 122, 80), 14);
-            shadowColor = Color.argb(55, 16, 151, 99);
+            normalBg = round(ThemePalette.getPillSelectedBg(this), 14);
+            pressedBg = round(ThemePalette.isDarkMode(this) ? 0xFFDBDBDE : 0xFF404043, 14);
+            shadowColor = 0x30000000;
         } else if (style == STYLE_DANGER_WHITE) {
             boolean dark = ThemePalette.isDarkMode(this);
             button.setTextColor(dark ? Color.rgb(255, 69, 58) : Color.rgb(205, 58, 48));
@@ -3590,11 +3464,8 @@ public final class MainActivity extends Activity {
         button.setMinHeight(0);
         button.setMinimumHeight(dp(36));
         button.setStateListAnimator(null);
-        boolean dark = ThemePalette.isDarkMode(this);
-        boolean xhs = label.startsWith("小红书") || item.platform == PlatformCopyParser.Platform.XHS
-                || item.platform == PlatformCopyParser.Platform.XHS_2 || item.platform == PlatformCopyParser.Platform.XHS_3;
-        button.setTextColor(xhs ? (dark ? 0xFFF4BCC5 : 0xFF853543) : ThemePalette.getTextPrimary(this));
-        int background = xhs ? (dark ? 0xFF482D35 : 0xFFFBECEF) : ThemePalette.getPillBg(this);
+        button.setTextColor(used ? ThemePalette.getPillSelectedText(this) : ThemePalette.getTextPrimary(this));
+        int background = used ? ThemePalette.getPillSelectedBg(this) : ThemePalette.getPillBg(this);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(0x18000000),
                 new android.graphics.drawable.InsetDrawable(round(background, 8), 0, dp(3), 0, dp(3)),
@@ -3786,7 +3657,7 @@ public final class MainActivity extends Activity {
             setWorkHeaderCollapsed(false, false);
             if (onlineRecycleTabBar != null) onlineRecycleTabBar.setVisibility(View.GONE);
             if (localTrashTabBar != null) localTrashTabBar.setVisibility(View.GONE);
-            if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+            if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
             if (categorySelector != null) categorySelector.setVisibility(View.GONE);
             if (searchBar != null) searchBar.setVisibility(View.GONE);
             if (statusRow != null) statusRow.setVisibility(View.GONE);
@@ -4553,6 +4424,7 @@ public final class MainActivity extends Activity {
 
     /** 进入在线回收站（顶栏「回收站」按钮在在线模式下走这里，不再错进本地回收站）。 */
     private void showOnlineRecycle(String tab) {
+        setWorkHeaderCollapsed(false, false);
         selectedWorkIds.clear();
         quickTrashButton.setVisibility(View.GONE);
         showingTrash = false;
@@ -4562,8 +4434,7 @@ public final class MainActivity extends Activity {
         onlineRecyclePageLimit = 30;
         onlineRecycleWorks.clear();
 
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
-        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
+        if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.VISIBLE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
         categorySelector.setVisibility(View.GONE);
         if (onlineRecycleTabBar != null) onlineRecycleTabBar.setVisibility(View.VISIBLE);
@@ -4645,7 +4516,7 @@ public final class MainActivity extends Activity {
             loadMoreBtn.setText("加载更多 (已显示 " + showCount + " / " + onlineRecycleWorks.size() + " 套)");
             loadMoreBtn.setAllCaps(false);
             loadMoreBtn.setTextSize(13);
-            loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg());
+            loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg(this));
             loadMoreBtn.setBackground(roundWithStroke(ThemePalette.getCardBg(MainActivity.this), 14, ThemePalette.getBrandSoftStroke(MainActivity.this)));
             loadMoreBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
             loadMoreBtn.setOnClickListener(v -> {
@@ -5059,7 +4930,7 @@ public final class MainActivity extends Activity {
         loadMoreBtn.setText(onlineLoadMoreLabel(shown, total));
         loadMoreBtn.setAllCaps(false);
         loadMoreBtn.setTextSize(13);
-        loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg());
+        loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg(this));
         loadMoreBtn.setBackground(roundWithStroke(ThemePalette.getCardBg(MainActivity.this), 14, ThemePalette.getBrandSoftStroke(MainActivity.this)));
         loadMoreBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
         loadMoreBtn.setOnClickListener(v -> expandOnlinePageLimit("click"));
@@ -5983,7 +5854,9 @@ public final class MainActivity extends Activity {
         final int[] currentIndex = new int[]{Math.max(0, Math.min(imageIndex, total - 1))};
         final int[] pageGeneration = new int[]{0};
         final int[] comparePrefetchGeneration = new int[]{0};
-        final boolean[] isHorizontal = new boolean[]{false}; // 默认上下同框
+        final boolean[] isHorizontal = new boolean[]{false};
+        final int[] compareMode = new int[]{0};
+        final String[] compareModes = {"上下同框", "左右同框", "滑杆对比", "仅看成品", "仅看素材", "全部缩略图"};
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -6189,18 +6062,108 @@ public final class MainActivity extends Activity {
         bottomBar.addView(pageText, pageParams);
         bottomBar.addView(nextBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
+        SeekBar divider = new SeekBar(this);
+        divider.setMax(100);
+        divider.setProgress(50);
+        divider.setContentDescription("对比分界线");
+        divider.setVisibility(View.GONE);
+        root.addView(divider, new LinearLayout.LayoutParams(-1, dp(48)));
         root.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
 
         android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         dialog.setContentView(root);
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(false);
-        dialog.setOnDismissListener(ignored -> comparePrefetchGeneration[0]++);
+        com.zwm.livecore.LiveQuickMenu compareMenu = new com.zwm.livecore.LiveQuickMenu(this);
+        compareMenu.setAppearance(true, ThemePalette.isFlClashGlassStyle(this));
+        dialog.setOnDismissListener(ignored -> {
+            comparePrefetchGeneration[0]++;
+            compareMenu.close();
+        });
+        dialog.setOnKeyListener((ignored, key, event) -> key == android.view.KeyEvent.KEYCODE_BACK
+                && event.getAction() == android.view.KeyEvent.ACTION_UP && compareMenu.close());
         closeBtn.setOnClickListener(v -> dialog.dismiss());
 
-        // 重新排布函数
+        FrameLayout overlayPair = new FrameLayout(this);
+        android.widget.GridView overview = new android.widget.GridView(this);
+        overview.setNumColumns(3);
+        overview.setHorizontalSpacing(dp(6));
+        overview.setVerticalSpacing(dp(6));
+        overview.setStretchMode(android.widget.GridView.STRETCH_COLUMN_WIDTH);
+        overview.setAdapter(new android.widget.BaseAdapter() {
+            @Override public int getCount() { return total; }
+            @Override public String getItem(int position) { return work.images.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                LinearLayout tile;
+                ImageView preview;
+                TextView number;
+                if (recycled instanceof LinearLayout) {
+                    tile = (LinearLayout) recycled;
+                    preview = (ImageView) tile.getChildAt(0);
+                    number = (TextView) tile.getChildAt(1);
+                } else {
+                    tile = new LinearLayout(MainActivity.this);
+                    tile.setOrientation(LinearLayout.VERTICAL);
+                    preview = new ImageView(MainActivity.this);
+                    preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    tile.addView(preview, new LinearLayout.LayoutParams(-1, dp(108)));
+                    number = text("", 12, false);
+                    number.setTextColor(Color.WHITE);
+                    number.setGravity(Gravity.CENTER);
+                    tile.addView(number);
+                }
+                String asset = getItem(position);
+                preview.setTag(asset);
+                preview.setImageDrawable(null);
+                number.setText("P" + (position + 1));
+                onlineClient.loadThumbnail(work.id, asset, new OnlineGalleryClient.Callback<Bitmap>() {
+                    @Override public void onSuccess(Bitmap bitmap) {
+                        if (asset.equals(preview.getTag())) preview.setImageBitmap(bitmap);
+                    }
+                    @Override public void onError(Exception ignored) {}
+                });
+                return tile;
+            }
+        });
+
+        Runnable updateDivider = () -> {
+            if (compareMode[0] != 2) { rightFrame.setClipBounds(null); return; }
+            int left = Math.round(rightFrame.getWidth() * divider.getProgress() / 100f);
+            rightFrame.setClipBounds(new android.graphics.Rect(left, 0, rightFrame.getWidth(), rightFrame.getHeight()));
+        };
+        divider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) { updateDivider.run(); }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        rightFrame.addOnLayoutChangeListener((v, l, t, r, b, previousL, previousT, previousR, previousB) -> updateDivider.run());
+
         Runnable updateLayoutStructure = () -> {
+            overlayPair.removeAllViews();
             compareContainer.removeAllViews();
+            int mode = compareMode[0];
+            isHorizontal[0] = mode == 1;
+            divider.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
+            rightFrame.setClipBounds(null);
+            toggleLayoutBtn.setText(compareModes[mode]);
+            toggleLayoutBtn.setContentDescription("查看模式，" + compareModes[mode]);
+            if (mode >= 2) {
+                compareContainer.setOrientation(LinearLayout.VERTICAL);
+                leftImage.setPadding(0, 0, 0, 0);
+                rightImage.setPadding(0, 0, 0, 0);
+                if (mode == 2) {
+                    overlayPair.addView(leftFrame, new FrameLayout.LayoutParams(-1, -1));
+                    overlayPair.addView(rightFrame, new FrameLayout.LayoutParams(-1, -1));
+                    compareContainer.addView(overlayPair, new LinearLayout.LayoutParams(-1, -1));
+                    overlayPair.post(updateDivider);
+                } else {
+                    compareContainer.addView(mode == 3 ? rightFrame : mode == 4 ? leftFrame : overview,
+                            new LinearLayout.LayoutParams(-1, -1));
+                    if (mode == 5) overview.setSelection(currentIndex[0]);
+                }
+                return;
+            }
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) leftBadge.getLayoutParams();
             FrameLayout.LayoutParams rp = (FrameLayout.LayoutParams) rightBadge.getLayoutParams();
             if (isHorizontal[0]) {
@@ -6217,8 +6180,6 @@ public final class MainActivity extends Activity {
                 p2.gravity = Gravity.CENTER_VERTICAL;
                 compareContainer.addView(leftFrame, p1);
                 compareContainer.addView(rightFrame, p2);
-                toggleLayoutBtn.setText("左右并排");
-                toggleLayoutBtn.setContentDescription("当前左右并排，点击切换上下同框");
                 if (lp != null) {
                     lp.gravity = Gravity.TOP | Gravity.START;
                     lp.setMargins(0, 0, 0, 0);
@@ -6255,8 +6216,6 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(-1, 0, 1.0f);
                 compareContainer.addView(leftFrame, p1);
                 compareContainer.addView(rightFrame, p2);
-                toggleLayoutBtn.setText("上下同框");
-                toggleLayoutBtn.setContentDescription("当前上下同框，点击切换左右并排");
                 if (lp != null) {
                     lp.gravity = Gravity.TOP | Gravity.START;
                     lp.setMargins(0, 0, 0, 0);
@@ -6305,10 +6264,11 @@ public final class MainActivity extends Activity {
             }
         });
 
-        toggleLayoutBtn.setOnClickListener(v -> {
-            isHorizontal[0] = !isHorizontal[0];
-            updateLayoutStructure.run();
-        });
+        compareMenu.attachTapAndHold(toggleLayoutBtn, () -> compareMenu.show(toggleLayoutBtn,
+                compareModes, compareMode[0], selection -> {
+                    compareMode[0] = selection;
+                    updateLayoutStructure.run();
+                }));
 
         // 刷新单页内容
         Runnable renderPage = () -> {
@@ -6413,7 +6373,7 @@ public final class MainActivity extends Activity {
 
             // 异步加载成品 100% 高清原图（带百分比进度）
             rightProgress.setVisibility(View.VISIBLE);
-            rightProgress.setText("高清原图加载中 0%");
+            rightProgress.setText("高清预览加载中 0%");
             positionCompareOverlayOnImage(rightFrame, rightImage, rightProgress, false);
             onlineClient.loadFullImage(work.id, outImg, new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                 @Override
@@ -6421,7 +6381,7 @@ public final class MainActivity extends Activity {
                     if (dialog.isShowing() && currentIndex[0] == idx
                             && pageGeneration[0] == requestGeneration) {
                         rightProgress.setVisibility(View.VISIBLE);
-                        rightProgress.setText("高清原图加载中 " + percent + "%");
+                        rightProgress.setText("高清预览加载中 " + percent + "%");
                         positionCompareOverlayOnImage(rightFrame, rightImage, rightProgress, false);
                     }
                 }
@@ -6439,7 +6399,7 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {
                     if (dialog.isShowing() && currentIndex[0] == idx
                             && pageGeneration[0] == requestGeneration) {
-                        rightProgress.setText("原图加载失败");
+                        rightProgress.setText("预览加载失败");
                         positionCompareOverlayOnImage(rightFrame, rightImage, rightProgress, false);
                     }
                     visibleOriginalFinished.run();
@@ -6473,7 +6433,7 @@ public final class MainActivity extends Activity {
 
                 // 异步加载原素材 100% 高清原图（带百分比进度）
                 leftProgress.setVisibility(View.VISIBLE);
-                leftProgress.setText("高清原图加载中 0%");
+                leftProgress.setText("高清预览加载中 0%");
                 positionCompareOverlayOnImage(leftFrame, leftImage, leftProgress, false);
                 onlineClient.loadFullImage(work.id, srcImg, new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                     @Override
@@ -6481,7 +6441,7 @@ public final class MainActivity extends Activity {
                         if (dialog.isShowing() && currentIndex[0] == idx
                                 && pageGeneration[0] == requestGeneration) {
                             leftProgress.setVisibility(View.VISIBLE);
-                            leftProgress.setText("高清原图加载中 " + percent + "%");
+                            leftProgress.setText("高清预览加载中 " + percent + "%");
                             positionCompareOverlayOnImage(leftFrame, leftImage, leftProgress, false);
                         }
                     }
@@ -6500,7 +6460,7 @@ public final class MainActivity extends Activity {
                     @Override public void onError(Exception e) {
                         if (dialog.isShowing() && currentIndex[0] == idx
                                 && pageGeneration[0] == requestGeneration) {
-                            leftProgress.setText("素材原图加载失败");
+                            leftProgress.setText("素材预览加载失败");
                             positionCompareOverlayOnImage(leftFrame, leftImage, leftProgress, false);
                             if (leftImage.getDrawable() == null) {
                                 leftEmpty.setVisibility(View.VISIBLE);
@@ -6519,6 +6479,13 @@ public final class MainActivity extends Activity {
             // only after all visible originals have finished.
         };
 
+        overview.setOnItemClickListener((parent, tile, position, id) -> {
+            compareMode[0] = 0;
+            currentIndex[0] = position;
+            updateLayoutStructure.run();
+            renderPage.run();
+        });
+
         prevBtn.setOnClickListener(v -> {
             if (currentIndex[0] > 0) {
                 currentIndex[0]--;
@@ -6533,47 +6500,37 @@ public final class MainActivity extends Activity {
             }
         });
 
-        // 手势检测：左右滑动整张对比图切换页码
-        final android.view.GestureDetector gestureDetector = new android.view.GestureDetector(this,
-                new android.view.GestureDetector.SimpleOnGestureListener() {
-                    @Override
-                    public boolean onSingleTapUp(android.view.MotionEvent e) {
-                        // 2026-10-22 对齐 iOS：对比视图点击图区进入全屏大图模式，
-                        // 大图 Dialog 盖在对比 Dialog 之上，关闭后自然回到对比模式。
-                        if (!dialog.isShowing()) return false;
-                        android.graphics.drawable.Drawable d = rightImage.getDrawable();
-                        Bitmap currentBm = (d instanceof android.graphics.drawable.BitmapDrawable)
-                                ? ((android.graphics.drawable.BitmapDrawable) d).getBitmap() : null;
-                        showOnlineImageDialog(work.id, work.title, work.images, currentIndex[0], currentBm);
-                        return true;
-                    }
-                    @Override
-                    public boolean onFling(android.view.MotionEvent e1, android.view.MotionEvent e2, float velocityX, float velocityY) {
-                        if (e1 == null || e2 == null) return false;
-                        float diffX = e2.getX() - e1.getX();
-                        float diffY = e2.getY() - e1.getY();
-                        if (Math.abs(diffX) > Math.abs(diffY) && Math.abs(diffX) > 80 && Math.abs(velocityX) > 150) {
-                            if (diffX > 0 && currentIndex[0] > 0) {
-                                currentIndex[0]--;
-                                renderPage.run();
-                                return true;
-                            } else if (diffX < 0 && currentIndex[0] < total - 1) {
-                                currentIndex[0]++;
-                                renderPage.run();
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                });
+        titleView.setText("整套成品");
+        titleView.setContentDescription("整套成品大图");
+        titleView.setOnClickListener(v -> showOnlineImageDialog(work.id, work.title, work.images,
+                currentIndex[0], bitmapShownIn(rightImage)));
 
-        View.OnTouchListener touchListener = (v, event) -> {
-            gestureDetector.onTouchEvent(event);
-            return true;
-        };
-        leftFrame.setOnTouchListener(touchListener);
-        rightFrame.setOnTouchListener(touchListener);
-        compareContainer.setOnTouchListener(touchListener);
+        leftFrame.setContentDescription("打开当前页素材");
+        rightFrame.setContentDescription("打开当前页成品");
+        leftFrame.setOnClickListener(v -> {
+            int index = currentIndex[0];
+            String path = work.sourceImages != null && index < work.sourceImages.size()
+                    ? work.sourceImages.get(index) : null;
+            if (path == null || path.isEmpty()) {
+                toast("这页没有关联素材");
+                return;
+            }
+            new OnlineSingleImageStudio(this, onlineClient, work.id, path, "素材 P" + (index + 1),
+                    bitmapShownIn(leftImage)).show();
+        });
+        rightFrame.setOnClickListener(v -> {
+            int index = currentIndex[0];
+            new OnlineSingleImageStudio(this, onlineClient, work.id, work.images.get(index), "成品 P" + (index + 1),
+                    bitmapShownIn(rightImage)).show();
+        });
+        attachComparePageGesture(leftFrame, () -> prevBtn.performClick(), () -> nextBtn.performClick());
+        attachComparePageGesture(rightFrame, () -> prevBtn.performClick(), () -> nextBtn.performClick());
+        compareContainer.setOnClickListener(v -> {
+            int visibility = topBar.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE;
+            topBar.setVisibility(visibility);
+            bottomBar.setVisibility(visibility);
+            if (compareMode[0] == 2) divider.setVisibility(visibility);
+        });
 
         updateLayoutStructure.run();
         dialog.show();
@@ -6729,6 +6686,32 @@ public final class MainActivity extends Activity {
         } else {
             onlineThumbDraining = false;
         }
+    }
+
+    private static Bitmap bitmapShownIn(ImageView image) {
+        Drawable drawable = image.getDrawable();
+        return drawable instanceof android.graphics.drawable.BitmapDrawable
+                ? ((android.graphics.drawable.BitmapDrawable) drawable).getBitmap() : null;
+    }
+
+    private void attachComparePageGesture(View pane, Runnable previous, Runnable next) {
+        android.view.GestureDetector detector = new android.view.GestureDetector(this,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override public boolean onDown(android.view.MotionEvent event) { return true; }
+                    @Override public boolean onSingleTapConfirmed(android.view.MotionEvent event) {
+                        return pane.performClick();
+                    }
+                    @Override public boolean onFling(android.view.MotionEvent first, android.view.MotionEvent last,
+                                                     float speedX, float speedY) {
+                        if (first == null || last == null) return false;
+                        float horizontal = last.getX() - first.getX();
+                        float vertical = last.getY() - first.getY();
+                        if (Math.abs(horizontal) <= Math.max(dp(40), Math.abs(vertical))) return false;
+                        if (horizontal > 0) previous.run(); else next.run();
+                        return true;
+                    }
+                });
+        pane.setOnTouchListener((view, event) -> detector.onTouchEvent(event) || event.getActionMasked() == 0);
     }
 
     private void showOnlineImageDialog(OnlineWorkEntry work, int imageIndex) {

@@ -42,7 +42,8 @@ final class ImageProcessing {
 
     static boolean enabled(Context context) {
         return NATIVE_AVAILABLE && prefs(context).getBoolean("enabled", false) &&
-                prefs(context).getInt("strength", 45) > 0;
+                prefs(context).getInt("strength", 45) > 0 &&
+                prefs(context).getInt("operators", DEFAULT_OPERATORS) != 0;
     }
 
     private static String preset(int select, int strength, boolean keepLocation, int noise, int gain) throws Exception {
@@ -70,11 +71,18 @@ final class ImageProcessing {
 
     static synchronized File prepare(Context context, File source) throws Exception {
         if (!enabled(context)) return source;
-        if (source.length() <= 0 || source.length() > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
         SharedPreferences options = prefs(context);
-        String preset = preset(options.getInt("operators", DEFAULT_OPERATORS), options.getInt("strength", 45),
-                options.getBoolean("keepLocation", true), options.getInt("readNoise", 8),
-                options.getInt("frequencyGain", 8));
+        return prepare(context, source, options.getInt("operators", DEFAULT_OPERATORS),
+                options.getInt("strength", 45), options.getBoolean("keepLocation", true),
+                options.getInt("readNoise", 8), options.getInt("frequencyGain", 8));
+    }
+
+    static synchronized File prepare(Context context, File source, int operators, int strength,
+                                     boolean keepLocation, int readNoise, int gain) throws Exception {
+        if (operators == 0 || strength == 0) return source;
+        if (!NATIVE_AVAILABLE) throw new IOException("图片加工暂不可用");
+        if (source.length() <= 0 || source.length() > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
+        String preset = preset(operators, strength, keepLocation, readNoise, gain);
         byte[] input = Files.readAllBytes(source.toPath());
         if (input.length > INPUT_LIMIT) throw new IOException("图片超出手机加工大小限制");
         MessageDigest hash = MessageDigest.getInstance("SHA-256");

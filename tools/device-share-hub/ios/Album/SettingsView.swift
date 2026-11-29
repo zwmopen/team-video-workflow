@@ -205,7 +205,9 @@ final class SettingsViewController: UITableViewController {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
             showTransportStrategyChoices(anchor: anchor)
         } else if indexPath.section == 0 && indexPath.row == 6 {
-            presentSettingsPanel(TransferUsageView())
+            let usage = UINavigationController(rootViewController: TransferUsageView())
+            usage.modalPresentationStyle = .fullScreen
+            present(usage, animated: true)
         } else if indexPath.section == 0 && indexPath.row == 7 {
             if let cell = tableView.cellForRow(at: indexPath) {
                 showLiveEngineChoices(anchor: cell)
@@ -327,8 +329,8 @@ final class SettingsViewController: UITableViewController {
 
     private func showThemeStyleChoices(anchor: UIView) {
         let options: [(AppThemeStyle, String)] = [
-            (.classic, "经典纯色"),
-            (.flclashGlass, "通透玻璃（推荐）")
+            (.neo, "柔和拟态"),
+            (.flclashGlass, "通透玻璃")
         ]
         let selected = options.firstIndex { $0.0 == AppThemePreferences.currentStyle } ?? 1
         liveQuickMenu.show(anchor: anchor, labels: options.map { $0.1 }, selected: selected) { [weak self] idx in
