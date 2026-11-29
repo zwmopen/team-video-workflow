@@ -1,3 +1,5 @@
+> 2026-11-29 iPhone 远程会话 403 正在 PR #40 候选中修复：USB 实读 0.9.3/270，Cloudflare 只读遥测表明 iOS 的 `/v1/challenges` 返回 201、随后 `/v1/sessions` 返回 403。代码检查发现 JSON `NSNumber` 可能先按 Bool 规范化（挑战 `version: 1` 被签作 `true`）；已改用 `CFBooleanGetTypeID()` 并增加 JSON 往返回归测试，候选构建号升至 271。此根因仍是代码推断，响应体不可见；Windows 无 Xcode，须等 PR macOS XCTest、iPhone 新包远程会话与目录读回通过。未改设备授权/密钥或生产 Worker，未部署、未发布。
+
 > Windows 外观候选采用单套中性色板。材质与显示模式独立保存于 `appearance_material`、`appearance_mode`。首次读取时沿用既有 `dark_mode` 显式值。当前控件采用 Win32 高光/阴影，并按系统高对比度设置降级。桌面截图、UI 交互和完整链接待验收。
 
 > Windows 4.3.36 / 服务 1.2.19 候选将设备权限入口接入现用相册服务，沿用已配对设备的凭据。需要先部署匹配的 Relay 修改。详见 [设备权限](DEVICE_AUTHORIZATION.md)。

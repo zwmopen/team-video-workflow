@@ -1,3 +1,10 @@
+## 2026-11-29 · 未发布修复候选 · iOS 远程会话 403（0.9.3 / Build 271）
+
+- USB 读回 iPhone 安装版本为 0.9.3 / Build 270，与 PR #40 候选源码一致。Cloudflare 只读遥测显示 iOS 客户端多轮先成功 `POST /v1/challenges`（201），随后 `POST /v1/sessions`（403）；失败不是电脑离线或连接超时。
+- 高概率根因在挑战签名：`JSONSerialization` 返回的 `NSNumber` 先经 `as? Bool` 分支处理，整数 `version: 1` 可能被规范化成 `true`，导致服务端拒绝挑战签名。遥测不含响应体，所以具体 403 错误码仍待真机复测确认。
+- iOS 规范化现在用 `CFBooleanGetTypeID()` 区分 JSON 布尔值和数值，并增加 JSON 解码后的 `true / 1 / 0 / -1` 回归用例。Android 业务逻辑未变；双端候选构建号同步升至 271。
+- Windows 本机没有 Xcode / `xcodebuild`，iOS XCTest、IPA 构建与 iPhone 远程会话复测尚未完成。只有在 macOS CI 测试及手机远程相册读回成功后，才可把 403 标记为修复；未部署 Worker 或发布稳定版。
+
 ## 2026-11-29 · 未发布候选 · 电脑端设备申请提醒
 
 - 电脑应用现有「设备与权限」入口打开权限页时，发现待批准手机会先弹出应用内提醒；设备分发页也复用已有的本机设备列表刷新提示新申请。

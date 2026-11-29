@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Security
 
 enum RemoteProtocolError: LocalizedError {
@@ -19,8 +20,15 @@ enum RemoteProtocol {
     static func canonicalJSON(_ value: Any) throws -> String {
         if value is NSNull { return "null" }
         if let value = value as? String { return jsonString(value) }
+        if let value = value as? NSNumber {
+            // JSONSerialization represents both JSON numbers and booleans as NSNumber.
+            // Distinguish CFBoolean explicitly so integer 1 is never signed as `true`.
+            if CFGetTypeID(value) == CFBooleanGetTypeID() {
+                return value.boolValue ? "true" : "false"
+            }
+            return value.stringValue
+        }
         if let value = value as? Bool { return value ? "true" : "false" }
-        if let value = value as? NSNumber { return value.stringValue }
         if let value = value as? [String: Any] {
             let pieces = try value.keys.sorted().map { key in
                 guard let item = value[key] else { throw RemoteProtocolError.unsupportedValue }
