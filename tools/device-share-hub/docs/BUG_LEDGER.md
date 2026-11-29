@@ -3885,4 +3885,12 @@ totalWorks = 472
 - **当前服务**：正在运行的服务来自主工作区 1.2.17；本轮没有重启、覆盖或修改该服务。PR #40 的候选修复尚未部署到该实例。
 - **结论**：iPhone 远程恢复仍未修复或验收，不得把「本机已批准」当作「远程已连接」，也不得据此撤销/重建设备身份。下一步须记录脱敏后的失败路由与响应错误码，再针对真实失败点验证。
 
+## iPhone 远程会话 403：挑战签名规范化根因候选（2026-11-29）
+
+- **新增证据**：iPhone USB 读回安装版本为 0.9.3 / Build 270，与 PR #40 候选源码一致。Cloudflare 只读遥测在 13:26–13:51（北京时间）观察到 iOS 用户代理多轮成功创建 `/v1/challenges`（201），紧接着建立 `/v1/sessions` 被拒绝（403）；遥测中没有响应体或拒绝码。
+- **代码根因候选**：iOS `RemoteProtocol.canonicalJSON` 在 `NSNumber` 前检查 `as? Bool`。`JSONSerialization` 将 JSON 数值和布尔值都桥接为 `NSNumber`；挑战的整数 `version: 1` 存在被规范化为 JSON `true` 的风险，和“挑战成功、会话签名被拒”的实测链路吻合。此处属于根据代码和遥测作出的推断，待真实设备复验。
+- **候选修复**：按 `CFGetTypeID(number) == CFBooleanGetTypeID()` 只将真正的 Core Foundation 布尔值输出为 `true/false`，其余 NSNumber 输出为数值；新增 JSONSerialization 往返测试覆盖布尔值与 `1/0/-1`。
+- **候选版本**：iOS / Android `0.9.3 (271)`。Windows 当前环境没有 Xcode 或 `xcodebuild`，本地不能执行 iOS XCTest 或生成 IPA；PR 的 macOS 检查与 iPhone 安装后远程会话、远程目录读回仍待验证。
+- **安全边界**：仅改动客户端规范化逻辑与测试；没有改写 iPhone 身份/钥匙串、电脑授权记录、Cloudflare Durable Object 或 Worker，也没有部署或发布。
+
 \r\n
