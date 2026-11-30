@@ -1,6 +1,6 @@
 import { logRelayRequest } from "./request-log.js";
 import { DurableObject } from "cloudflare:workers";
-import { WorkspaceRelayCore, r2UsageUnavailable, usesR2DataPlane } from "./relay-core.js";
+import { WorkspaceRelayCore, configureRelayHibernation, r2UsageUnavailable, usesR2DataPlane } from "./relay-core.js";
 
 export * from "./relay-core.js";
 
@@ -61,6 +61,7 @@ export class WorkspaceRelay extends DurableObject {
   /** @param {DurableObjectState} ctx @param {Env} env */
   constructor(ctx, env) {
     super(ctx, env);
+    configureRelayHibernation(ctx);
     this.core = new WorkspaceRelayCore(ctx, env);
   }
 

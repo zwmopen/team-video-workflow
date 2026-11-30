@@ -195,8 +195,8 @@ export async function adjustR2Active(ctx, objDelta, bytesDelta) {
   await ctx.storage.put("stats:r2Active", next);
 }
 
-/** @param {DurableObjectState} ctx @param {string|null} selectedMonth */
-export async function buildStatsPayload(ctx, selectedMonth = null) {
+/** @param {DurableObjectState} ctx @param {string|null} selectedMonth @param {any=} r2Policy */
+export async function buildStatsPayload(ctx, selectedMonth = null, r2Policy = null) {
   const now = Date.now();
   const period = selectedMonth ?? monthKey(now);
   const day = /** @type {Record<string, number>} */ (
@@ -278,17 +278,17 @@ export async function buildStatsPayload(ctx, selectedMonth = null) {
       egressFreeNote: "R2 出站下载流量免费（不按 GB 计费）",
       quotas: {
         storageLimitGbMonth: R2_FREE_STORAGE_GB_MONTH,
-        storageUsageRatio: null,
+        storageUsageRatio: r2Policy?.ratios?.storageRatio ?? null,
         classALimit: R2_FREE_CLASS_A_OPS,
-        classAUsageRatio: null,
+        classAUsageRatio: r2Policy?.ratios?.classARatio ?? null,
         classBLimit: R2_FREE_CLASS_B_OPS,
-        classBUsageRatio: null,
+        classBUsageRatio: r2Policy?.ratios?.classBRatio ?? null,
       },
-      estimatedCostUsd: null,
+      estimatedCostUsd: r2Policy?.estimatedCostUsd ?? null,
       isEstimate: true,
-      billingNote: "当前仅有项目用量。账号级账期统计尚未验证。",
-      warnings: [],
-      quotaAlert80: false,
+      billingNote: r2Policy?.billingNote || "当前仅有项目用量。账号级账期统计尚未验证。",
+      warnings: r2Policy?.lockedReason ? [r2Policy.lockedReason] : [],
+      quotaAlert80: Boolean(r2Policy?.locked),
     },
     devices,
   };

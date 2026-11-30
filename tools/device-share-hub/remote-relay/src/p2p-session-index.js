@@ -84,6 +84,7 @@ export class P2PSessionIndex {
     return this.ready;
   }
 
+  /** @param {string} deviceId @param {number} now @param {string=} startAfter @returns {Promise<Map<string, any>>} */
   async forDevice(deviceId, now, startAfter = undefined) {
     return this.storage.list({
       prefix: devicePrefix(deviceId),

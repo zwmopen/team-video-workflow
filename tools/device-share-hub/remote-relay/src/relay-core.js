@@ -1,5 +1,7 @@
 import { CatalogPullIndex } from "./catalog-pull-index.js";
+import { TimedExpiryIndex, TransferIndex } from "./expiry-index.js";
 import { P2PSessionIndex } from "./p2p-session-index.js";
+import { R2QuotaGuard, evaluateR2Usage, R2_PRICING_CONFIG } from "./r2-quota-guard.js";
 import {
   MAX_BATCH_RECIPIENTS,
   CATALOG_PULL_TTL_MS,
@@ -44,16 +46,33 @@ export function r2UsageUnavailable() {
   return problem(503, "r2_usage_unavailable", "R2 已关闭：当前账期的账号级计费用量尚未验证");
 }
 
+export function configureRelayHibernation(ctx) {
+  if (
+    ctx &&
+    typeof ctx.setWebSocketAutoResponse === "function" &&
+    typeof WebSocketRequestResponsePair === "function"
+  ) {
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    return true;
+  }
+  return false;
+}
+
 export class WorkspaceRelayCore {
   /** @param {DurableObjectState} ctx @param {Env} env
-   * @param {() => boolean} allowR2DataPlane Used by in-memory legacy protocol test fixtures.
+   * @param {(() => boolean) | null} allowR2DataPlane Used by in-memory legacy protocol test fixtures.
    */
-  constructor(ctx, env, allowR2DataPlane = () => false) {
+  constructor(ctx, env, allowR2DataPlane = null) {
     this.allowR2DataPlane = allowR2DataPlane;
     this.ctx = ctx;
     this.env = env;
     this.catalogPullIndex = new CatalogPullIndex(ctx.storage);
     this.p2pSessionIndex = new P2PSessionIndex(ctx.storage, value => this.publicP2PSession(value));
+    this.challengeIndex = new TimedExpiryIndex(ctx.storage, "challenge:", "idx:chal:v1:", v => v?.expiresAt);
+    this.sessionIndex = new TimedExpiryIndex(ctx.storage, "session:", "idx:sess:v1:", v => v?.expiresAt);
+    this.presenceIndex = new TimedExpiryIndex(ctx.storage, "presence:", "idx:pres:v1:", v => Number(v?.seenAt || 0) + 60_000);
+    this.transferIndex = new TransferIndex(ctx.storage);
+    this.r2QuotaGuard = new R2QuotaGuard(ctx.storage, event => this.broadcast(event));
   }
 
   async fetch(request) {
@@ -76,8 +95,30 @@ export class WorkspaceRelayCore {
         return problem(401, "unauthorized", "设备身份验证已失效，请回到已登记电脑附近重新授权");
       }
 
-      if (usesR2DataPlane(method, url.pathname) && !this.allowR2DataPlane()) {
-        return r2UsageUnavailable();
+      if (usesR2DataPlane(method, url.pathname)) {
+        if (typeof this.allowR2DataPlane === "function") {
+          if (!this.allowR2DataPlane()) return r2UsageUnavailable();
+        } else {
+          const check = await this.r2QuotaGuard.checkDataPlane();
+          if (!check.allowed) {
+            return problem(503, check.code || "r2_usage_unavailable", check.message || "R2 当前不可用");
+          }
+        }
+      }
+
+      if (url.pathname === "/v1/r2/policy") {
+        if (method === "GET") {
+          const policy = await this.r2QuotaGuard.getPolicy();
+          const evalRes = evaluateR2Usage(policy.accountBilling, policy.inflightReservation);
+          return json({ ok: true, pricing: R2_PRICING_CONFIG, policy, evaluation: evalRes });
+        }
+        if (method === "POST") {
+          if (session.role !== "admin") return problem(403, "admin_required", "只有管理电脑可以更改 R2 策略");
+          const body = await readJson(request);
+          if (!body || typeof body !== "object") return problem(400, "invalid_policy", "R2 策略格式无效");
+          const res = await this.r2QuotaGuard.updatePolicy(body);
+          return json(res, res.ok ? 200 : (res.rejectedLock ? 409 : 400));
+        }
       }
 
       if (method === "GET" && url.pathname === "/v1/socket") {
@@ -619,15 +660,7 @@ export class WorkspaceRelayCore {
   }
 
   async listTransfers(session, inbox) {
-    const transfers = await this.listStored("transfer:");
-    const selected = [];
-    for (const transfer of transfers.values()) {
-      const matches = inbox
-        ? transfer.recipientDeviceId === session.deviceId && transfer.status === "ready"
-        : transfer.senderDeviceId === session.deviceId &&
-          ["uploading", "ready", "completed", "cancelled", "expired"].includes(transfer.status);
-      if (matches) selected.push(transfer);
-    }
+    const selected = await this.transferIndex.forDevice(session.deviceId, inbox, 100);
     selected.sort((left, right) => right.createdAt - left.createdAt);
     const visible = [];
     for (const transfer of selected.slice(0, 100)) {
@@ -921,53 +954,59 @@ export class WorkspaceRelayCore {
   async alarm() {
     const now = Date.now();
     let nextExpiry = null;
-    for (const prefix of ["challenge:", "session:"]) {
-      const expiringValues = await this.listStored(prefix);
-      for (const [key, value] of expiringValues) {
-        if (value.expiresAt <= now) {
-          await this.deleteStored(key);
+    const consider = (ts) => {
+      if (Number.isFinite(ts)) {
+        nextExpiry = nextExpiry === null ? ts : Math.min(nextExpiry, ts);
+      }
+    };
+
+    for (const idx of [this.challengeIndex, this.sessionIndex, this.presenceIndex]) {
+      const ready = await idx.migratePage(now);
+      for (const [expKey, recKey] of await idx.due(now)) {
+        const val = await this.getStored(recKey);
+        const recExpiry = idx.getExpiry(val);
+        if (!val || (Number.isFinite(recExpiry) && recExpiry <= now)) {
+          await this.deleteStored(recKey);
         } else {
-          nextExpiry =
-            nextExpiry === null ? value.expiresAt : Math.min(nextExpiry, value.expiresAt);
+          await this.ctx.storage.delete(expKey);
         }
       }
-    }
-    const presence = await this.listStored("presence:");
-    for (const [key, value] of presence) {
-      if (Number(value.seenAt || 0) < now - 60_000) await this.deleteStored(key);
-      else nextExpiry = nextExpiry === null ? value.seenAt + 60_000 : Math.min(nextExpiry, value.seenAt + 60_000);
+      if (!ready) consider(now + 1000);
+      consider(await idx.nextExpiry());
     }
 
-    const transfers = await this.listStored("transfer:");
-    for (const [key, transfer] of transfers) {
+    const txReady = await this.transferIndex.migratePage();
+    for (const [expKey, recKey] of await this.transferIndex.due(now)) {
+      const transfer = await this.getStored(recKey);
       if (
-        transfer.expiresAt <= now &&
-        transfer.status !== "completed" &&
-        transfer.status !== "cancelled" &&
-        transfer.status !== "expired"
+        !transfer ||
+        ["completed", "cancelled", "expired"].includes(transfer.status) ||
+        transfer.expiresAt > now
       ) {
-        await this.deleteTransferObjects(transfer);
-        transfer.status = "expired";
-        transfer.expiredAt = now;
-        await this.putStored(key, transfer);
-        this.sendToDevice(transfer.senderDeviceId, {
-          type: "transfer-expired",
-          transferId: transfer.transferId,
-        });
-        this.sendToDevice(transfer.recipientDeviceId, {
-          type: "transfer-expired",
-          transferId: transfer.transferId,
-        });
-      } else if (transfer.expiresAt > now) {
-        nextExpiry = nextExpiry === null ? transfer.expiresAt : Math.min(nextExpiry, transfer.expiresAt);
+        await this.ctx.storage.delete(expKey);
+        continue;
       }
+      await this.deleteTransferObjects(transfer);
+      transfer.status = "expired";
+      transfer.expiredAt = now;
+      await this.putStored(recKey, transfer);
+      this.sendToDevice(transfer.senderDeviceId, {
+        type: "transfer-expired",
+        transferId: transfer.transferId,
+      });
+      this.sendToDevice(transfer.recipientDeviceId, {
+        type: "transfer-expired",
+        transferId: transfer.transferId,
+      });
     }
+    if (!txReady) consider(now + 1000);
+    consider(await this.transferIndex.nextExpiry());
 
     const p2pIndexReady = await this.p2pSessionIndex.migratePage(now);
     await this.p2pSessionIndex.deleteExpired(now);
     const p2pExpiry = await this.p2pSessionIndex.nextExpiry();
-    if (p2pExpiry !== null) await this.scheduleCleanup(Math.max(now + 1000, p2pExpiry));
-    if (!p2pIndexReady) await this.scheduleCleanup(now + 1000);
+    if (p2pExpiry !== null) consider(Math.max(now + 1000, p2pExpiry));
+    if (!p2pIndexReady) consider(now + 1000);
 
     const migration = await this.catalogPullIndex.migratePage();
     for (const [indexKey, key] of await this.catalogPullIndex.due(now)) {
@@ -987,8 +1026,8 @@ export class WorkspaceRelayCore {
     }
     await this.scheduleCatalogIndex(migration, now);
     const pullExpiry = await this.catalogPullIndex.nextExpiry();
-    if (pullExpiry !== null) await this.scheduleCleanup(Math.max(now + 1000, pullExpiry));
-    if (nextExpiry !== null) await this.scheduleCleanup(nextExpiry);
+    if (pullExpiry !== null) consider(Math.max(now + 1000, pullExpiry));
+    if (nextExpiry !== null) await this.scheduleCleanup(Math.max(now + 1000, nextExpiry));
   }
 
   async scheduleCatalogIndex(migration, now) {
@@ -1313,11 +1352,30 @@ export class WorkspaceRelayCore {
     if (month !== null && !/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/.test(month)) {
       return problem(400, "invalid_stats_month", "传输统计的月份格式无效");
     }
-    const stats = await buildStatsPayload(this.ctx, month);
+    const policy = await this.r2QuotaGuard.getPolicy();
+    const evalRes = evaluateR2Usage(policy.accountBilling, policy.inflightReservation);
+    const r2PolicyInfo = {
+      ratios: evalRes.valid ? evalRes.ratios : null,
+      estimatedCostUsd: evalRes.valid ? evalRes.estimatedCostUsd : null,
+      billingNote: evalRes.valid ? "已按当前账期账号级计费统计核算" : (evalRes.reason || "当前仅有项目用量。账号级账期统计尚未验证。"),
+      lockedReason: policy.locked ? policy.lockedReason : "",
+      locked: Boolean(policy.locked),
+    };
+    const stats = await buildStatsPayload(this.ctx, month, r2PolicyInfo);
     return json({
       ok: true,
       ...stats,
-      r2Protection: { enabled: false, reason: "r2_usage_unavailable", accountBillingUsage: null },
+      r2: {
+        ...stats.r2,
+        autoProtect80Fixed: true,
+        locked: Boolean(policy.locked),
+        lockedReason: policy.lockedReason || "",
+      },
+      r2Protection: {
+        enabled: Boolean(policy.enabled),
+        reason: policy.locked ? "r2_quota_80_locked" : (evalRes.valid ? "ok" : evalRes.code),
+        accountBillingUsage: evalRes.valid ? policy.accountBilling : null,
+      },
     });
   }
 
@@ -1649,18 +1707,19 @@ export class WorkspaceRelayCore {
   }
 
   async invalidateP2PSessions(deviceId, reason) {
-    const sessions = await this.listStored("p2p:");
-    for (const [key, p2p] of sessions) {
-      if (p2p.initiatorDeviceId !== deviceId && p2p.responderDeviceId !== deviceId) continue;
+    const rows = await this.p2pSessionIndex.forDevice(deviceId, Date.now());
+    for (const p2p of rows.values()) {
       if (["closed", "failed"].includes(p2p.state)) continue;
-      p2p.state = "failed";
-      p2p.failedAt = Date.now();
-      p2p.failureReason = reason;
-      await this.putStored(key, p2p);
-      const target = p2p.initiatorDeviceId === deviceId
-        ? p2p.responderDeviceId : p2p.initiatorDeviceId;
+      const key = `p2p:${p2p.sessionId}`;
+      const full = (await this.getStored(key)) || p2p;
+      full.state = "failed";
+      full.failedAt = Date.now();
+      full.failureReason = reason;
+      await this.putStored(key, full);
+      const target = full.initiatorDeviceId === deviceId
+        ? full.responderDeviceId : full.initiatorDeviceId;
       this.sendToDevice(target, {
-        type: "p2p-session-closed", sessionId: p2p.sessionId, reason,
+        type: "p2p-session-closed", sessionId: full.sessionId, reason,
       });
     }
   }
@@ -1685,6 +1744,10 @@ export class WorkspaceRelayCore {
   async putStored(key, value) {
     if (key.startsWith("pull:")) return this.catalogPullIndex.put(key, value);
     if (key.startsWith("p2p:")) return this.p2pSessionIndex.put(key, value);
+    if (key.startsWith("transfer:")) return this.transferIndex.put(key, value);
+    if (key.startsWith("challenge:")) return this.challengeIndex.put(key, value);
+    if (key.startsWith("session:")) return this.sessionIndex.put(key, value);
+    if (key.startsWith("presence:")) return this.presenceIndex.put(key, value);
     return this.ctx.storage.put(key, value);
   }
 
@@ -1693,9 +1756,21 @@ export class WorkspaceRelayCore {
     const batch = Array.isArray(keys) ? keys : [keys];
     const pulls = batch.filter(key => key.startsWith("pull:"));
     const p2p = batch.filter(key => key.startsWith("p2p:"));
-    const other = batch.filter(key => !key.startsWith("pull:") && !key.startsWith("p2p:"));
+    const tx = batch.filter(key => key.startsWith("transfer:"));
+    const chal = batch.filter(key => key.startsWith("challenge:"));
+    const sess = batch.filter(key => key.startsWith("session:"));
+    const pres = batch.filter(key => key.startsWith("presence:"));
+    const other = batch.filter(key =>
+      !key.startsWith("pull:") && !key.startsWith("p2p:") &&
+      !key.startsWith("transfer:") && !key.startsWith("challenge:") &&
+      !key.startsWith("session:") && !key.startsWith("presence:")
+    );
     if (pulls.length) await this.catalogPullIndex.delete(pulls);
     if (p2p.length) await this.p2pSessionIndex.delete(p2p);
+    if (tx.length) await this.transferIndex.delete(tx);
+    if (chal.length) await this.challengeIndex.delete(chal);
+    if (sess.length) await this.sessionIndex.delete(sess);
+    if (pres.length) await this.presenceIndex.delete(pres);
     if (other.length) await this.ctx.storage.delete(other);
   }
 
