@@ -40,6 +40,75 @@ PNG_1PX = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01
            b"\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
 
 
+class TestGenericLibrary(unittest.TestCase):
+    def test_two_levels_exact_categories_empty_work_and_preview_reads(self):
+        from pathlib import Path
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("旅行_照片/重名", "已发送/重名", "全部/示例", "空分类",
+                         "已发送/空作品", "旅行_照片/_隐藏", "_隐私/别显示",
+                         "旅行_照片/重名/更深"):
+                (root / name).mkdir(parents=True, exist_ok=True)
+            for name in ("旅行_照片/重名/P10.png", "旅行_照片/重名/P2.png",
+                         "旅行_照片/重名/P1.png", "已发送/重名/P1.png", "全部/示例/P1.png",
+                         "_隐私/别显示/P1.png", "旅行_照片/_隐藏/P1.png", "旅行_照片/重名/更深/P5.png"):
+                (root / name).write_bytes(PNG_1PX)
+            work_dir = root / "旅行_照片/重名"
+            (work_dir / "文案.txt").write_text("用于接手测试的正式文案，内容原样保存在电脑上。", encoding="utf8")
+            (work_dir / "metadata.json").write_text("{invalid", encoding="utf8")
+            scanner = WorkScanner(tmp, library_profile="generic")
+            works = scanner.scan()
+            get = {(w["destination"], w["rawTitle"]): w for w in works}
+            self.assertEqual(set(get), {("旅行_照片", "重名"), ("已发送", "重名"), ("已发送", "空作品"), ("全部", "示例")})
+            travel = get["旅行_照片", "重名"]
+            self.assertEqual([Path(x).name for x in travel["images"]], ["P1.png", "P2.png", "P10.png"])
+            self.assertIn("接手测试", travel["copyText"])
+            self.assertEqual(get["已发送", "空作品"]["imageCount"], 0)
+            self.assertNotEqual(travel["id"], get["已发送", "重名"]["id"])
+            (work_dir / "metadata.json").write_text(json.dumps({"pages": [{"file": "P10.png"}]}), encoding="utf8")
+            scanner.scan(force=True)
+            self.assertEqual(Path(scanner.get_work(travel["id"])["images"][0]).name, "P10.png")
+            self.assertFalse((root / scanner.STAGE1_FOLDER).exists())
+
+            class Handler(OnlineGalleryHandler):
+                pass
+            Handler.scanner = scanner
+            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    base = f"http://127.0.0.1:{server.server_port}/api/online"
+                    def read(route, params=None):
+                        url = base + route + ("?" + urlencode(params) if params else "")
+                        with urllib.request.urlopen(url, timeout=5) as response:
+                            return response.read()
+
+                    counts = {entry["name"]: entry["count"] for entry in json.loads(read("/categories"))["categories"]}
+                    self.assertEqual(counts, {"旅行_照片": 1, "已发送": 2, "全部": 1, "空分类": 0})
+                    self.assertEqual(json.loads(read("/works", {"category": "已发送"}))["total"], 2)
+                    self.assertEqual(json.loads(read("/works", {"categoryName": "全部"}))["total"], 1)
+                    self.assertEqual(read("/image", {"id": travel["id"], "file": "P2.png"}), PNG_1PX)
+                    for params in ({"path": "_隐私/别显示/P1.png"}, {"path": "旅行_照片/../P1.png"},
+                                   {"id": travel["id"], "file": "已发送/重名/P1.png"},
+                                   {"id": travel["id"], "file": "文案.txt"}):
+                        with self.assertRaises(urllib.error.HTTPError) as exc:
+                            read("/image", params)
+                        self.assertEqual(exc.exception.code, 404)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        urllib.request.urlopen(urllib.request.Request(base + "/reset-work", data=b"{}"), timeout=5)
+                    self.assertEqual(exc.exception.code, 403)
+                    (root / "空分类").rename(root / "新分类")
+                    scanner.scan(force=True)
+                    counts = {entry["name"]: entry["count"] for entry in json.loads(read("/categories"))["categories"]}
+                    self.assertIn("新分类", counts)
+                    self.assertNotIn("空分类", counts)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+
 class TestOnlineGalleryService(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1747,7 +1816,7 @@ class TestBackgroundListRefresh(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_expired_list_returns_snapshot_without_waiting_for_scan(self):
-        cached = [{"id": "cached-work"}]
+        cached = [{"id": "cached-work", "path": self.temp_dir}]
         self.scanner._cached_works = cached
         self.scanner._last_scan_time = time.time() - _svc_mod.SCAN_CACHE_TTL - 1
         scan_started = threading.Event()

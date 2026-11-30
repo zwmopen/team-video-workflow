@@ -2408,7 +2408,7 @@ def sort_work_images(images: List[str], manifest_data: Optional[Dict[str, Any]] 
         lower_name = name.lower()
 
         # 封面无条件置顶
-        if "封面" in name or "cover" in lower_name:
+        if ("封面" in name or "cover" in lower_name) and "backcover" not in lower_name:
             m = re.search(r'[pP](\d+)', name)
             p_num = int(m.group(1)) if m else 0
             return (0, p_num, bn)
@@ -2432,7 +2432,7 @@ def sort_work_images(images: List[str], manifest_data: Optional[Dict[str, Any]] 
         if "封底" in name or "backcover" in lower_name:
             return (5, 0, bn)
 
-        return (4, 0, bn)
+        return (4, 0, re.sub(r"\d+", lambda match: match.group().zfill(20), bn.casefold()))
 
     return sorted(images, key=_smart_key)
 
@@ -2502,8 +2502,12 @@ class WorkScanner:
     # 需要下钻一层的中间目录前缀（作品集/游戏类会在阶段库里再套一层）
     NESTED_PREFIXES = ("作品集", "团建游戏", "游戏", "游戏类")
 
-    def __init__(self, root: str):
-        self.root = os.path.abspath(root)
+    def __init__(self, root: str, *, library_profile: str = "legacy"):
+        if library_profile not in ("legacy", "generic"):
+            raise ValueError("Unsupported library profile")
+        self.library_profile = library_profile
+        self.root = os.path.realpath(root) if library_profile == "generic" else os.path.abspath(root)
+        self._generic_categories: Tuple[str, ...] = ()
         # 【DSH-117】必须是**可重入锁**：get_work() 已经持有 _lock 时内部会再调
         # scan()，而 scan() 开头又要拿同一把锁 —— 普通 Lock 非重入 ⇒ 自死锁。
         # 现场：服务刚起、缓存还没建时，手机端点开任意一个作品详情，
@@ -2560,12 +2564,50 @@ class WorkScanner:
         self._watchdog_interval = 60.0
         self._watchdog_stop = threading.Event()
 
+    def _generic_dirs(self, base: str) -> List[str]:
+        try:
+            with os.scandir(base) as entries:
+                names = [
+                    entry.name for entry in entries
+                    if not entry.name.startswith((".", "_"))
+                    and entry.is_dir(follow_symlinks=False)
+                    and not is_junction_or_symlink(entry.path)
+                ]
+        except OSError as exc:
+            _scan_error("generic-directory", base, exc)
+            return []
+        return sorted(names, key=lambda name: (name.casefold(), name))
+
+    def _generic_image_path(self, raw: str) -> Optional[str]:
+        parts = raw.replace("\\", "/").split("/")
+        if (len(parts) != 3
+                or any(not part or part.startswith((".", "_")) for part in parts[:2])
+                or any(":" in part or "\0" in part for part in parts)
+                or os.path.splitext(parts[-1])[1].lower() not in IMAGE_EXTENSIONS):
+            return None
+        candidate = self.root
+        for part in parts:
+            candidate = os.path.join(candidate, part)
+            if is_junction_or_symlink(candidate):
+                return None
+        return candidate if os.path.isfile(candidate) else None
+
+    def generic_category_entries(self, works: List[Dict[str, Any]], revision: int) -> List[Dict[str, Any]]:
+        with self._scan_state_lock:
+            counts = dict.fromkeys(self._generic_categories, 0) if self._cached_scan_revision == revision else {}
+        for work in works:
+            name = work["destination"]
+            counts[name] = counts.get(name, 0) + 1
+        return [{"name": name, "count": count} for name, count in sorted(counts.items())]
+
     def _iter_work_dirs(self, base: str):
         """遍历某个阶段库下的作品目录，兼容「作品集_xxx[转]」这类中间层。
 
         与 scan() 中「已发送0次」的层级规则保持一致：遇到作品集/游戏类目录再下钻一层。
         不做下钻的话，_已发送1次 里嵌套的作品会既列不出来、也拉不到缩略图。
         """
+        if self.library_profile == "generic":
+            return
         try:
             entries = os.listdir(base)
         except Exception:
@@ -2831,6 +2873,12 @@ class WorkScanner:
         """严格在指定作品目录及其子目录内解析图片路径，绝对物理隔离，彻底杜绝跨作品串图。"""
         if not work:
             return None
+        if self.library_profile == "generic":
+            requested = (file_name or "").replace("\\", "/")
+            for image in work.get("images", []):
+                if requested in (image, image.rsplit("/", 1)[-1]):
+                    return self._generic_image_path(image)
+            return None
         work_path = work.get("path") or ""
         if not work_path or not os.path.exists(work_path):
             return None
@@ -2928,6 +2976,8 @@ class WorkScanner:
 
         返回 None 表示无法定位或不安全。
         """
+        if self.library_profile == "generic":
+            return self._generic_image_path(raw or "")
         raw = (raw or "").strip().replace("\\", "/")
         if not raw:
             return None
@@ -3129,6 +3179,10 @@ class WorkScanner:
         return None
 
     def get_work(self, work_id: str) -> Optional[Dict[str, Any]]:
+        if self.library_profile == "generic":
+            if not self._cached_scan_revision:
+                self.scan()
+            return self._works_by_id.get(work_id)
         raw_id = work_id or ""
         candidates = [raw_id]
         if " " in raw_id:
@@ -3224,6 +3278,9 @@ class WorkScanner:
             if "其他" in counts and counts["其他"] > 0:
                 categories.append({"name": "其他", "count": counts["其他"]})
 
+            if self.library_profile == "generic":
+                categories = self.generic_category_entries(works, scan_revision)
+
             count_sent = self.get_stage_works_count(self.STAGE1_FOLDER)
             count_garbage = self.get_stage_works_count(self.GARBAGE_FOLDER)
             stages = [
@@ -3250,7 +3307,7 @@ class WorkScanner:
                 "category": "全部",
                 "total": len(filtered_all),
                 "scanRevision": scan_revision,
-                "viewState": get_gallery_view_state(),
+                "viewState": {} if self.library_profile == "generic" else get_gallery_view_state(),
                 "works": slim_works_for_wire(filtered_all)
             }
             works_raw = json.dumps(works_resp, ensure_ascii=False).encode("utf-8")
@@ -3324,7 +3381,8 @@ class WorkScanner:
             cached = self._cached_works
             cached_revision = self._cached_scan_revision
             is_refreshing = self._scan_refreshing
-        if not cached:
+        has_snapshot = bool(cached_revision) if self.library_profile == "generic" else bool(cached)
+        if not has_snapshot:
             # 如果已有启动线程或后台线程正在扫描，绝不阻塞当前 HTTP 线程！
             if is_refreshing:
                 return [], cached_revision
@@ -3463,6 +3521,8 @@ class WorkScanner:
 
     def schedule_expired_cleanup(self) -> bool:
         """把列表读取前的到期巡检移出 HTTP 线程，与 watchdog 的周期巡检合并。"""
+        if self.library_profile == "generic":
+            return False
         now = time.time()
         with self._scan_state_lock:
             if self._cleanup_refreshing or now - self._last_cleanup_schedule_time < 60.0:
@@ -3491,7 +3551,42 @@ class WorkScanner:
             raise
         return True
 
+    def _scan_generic(self, force: bool) -> List[Dict[str, Any]]:
+        with self._lock:
+            if not force and self._cached_scan_revision and time.time() - self._last_scan_time < SCAN_CACHE_TTL:
+                return self._cached_works
+            categories = tuple(self._generic_dirs(self.root))
+            works = []
+            active_paths = set()
+            for category in categories:
+                directory = os.path.join(self.root, category)
+                for name in self._generic_dirs(directory):
+                    path = os.path.join(directory, name)
+                    active_paths.add(path)
+                    try:
+                        work = self._inspect_work_dir(path, name, "待首发", 0, default_category=category)
+                    except (OSError, ValueError, TypeError, AttributeError) as exc:
+                        _scan_error("generic-work", path, exc)
+                        continue
+                    if work is not None:
+                        works.append(work)
+
+            self._inspect_cache = {
+                key: value for key, value in self._inspect_cache.items() if key[0] in active_paths
+            }
+            self._works_by_id = {work["id"]: work for work in works}
+            with self._scan_state_lock:
+                self._generic_categories = categories
+                self._last_scan_time = time.time()
+                self._scan_revision += 1
+                self._cached_scan_revision = self._scan_revision
+                self._cached_works = works
+            self.update_wire_cache(works, self._cached_scan_revision)
+            return works
+
     def scan(self, force: bool = False) -> List[Dict[str, Any]]:
+        if self.library_profile == "generic":
+            return self._scan_generic(force)
         now = time.time()
         if not force and self._cached_works and (now - self._last_scan_time < SCAN_CACHE_TTL):
             return self._cached_works
@@ -3671,6 +3766,15 @@ class WorkScanner:
             "发布空间", "待制作待补全", "抖音小红书"
         }
 
+        if self.library_profile == "generic":
+            for category in self._generic_dirs(self.root):
+                category_path = os.path.join(self.root, category)
+                out.add((category_path, _safe_mtime(category_path)))
+                for work in self._generic_dirs(category_path):
+                    work_path = os.path.join(category_path, work)
+                    out.add((work_path, _safe_mtime(work_path)))
+            return out
+
         # 1. 扫描所有非 . 非 _ 开头的目录及根目录直出作品
         try:
             for entry in os.listdir(self.root):
@@ -3728,7 +3832,7 @@ class WorkScanner:
         current = self._walk_root_paths()
         prev = self._watchdog_paths
         # 首次轮询：只记录不触发（避免启动时全量 noise）
-        if not prev:
+        if not prev and (self.library_profile == "legacy" or not self._watchdog_last_poll):
             self._watchdog_paths = current
             self._watchdog_last_poll = now
             return False
@@ -3745,7 +3849,8 @@ class WorkScanner:
         }
 
         # 上帝视角加固：只有真实发生作品文件夹新增或删除时才触发，绝不因单纯的 mtime 变动频繁全盘重扫
-        has_structural_change = bool(new_paths or deleted_paths)
+        has_structural_change = bool(new_paths or deleted_paths or
+                                     (self.library_profile == "generic" and mtime_changed))
         self._watchdog_paths = current
         self._watchdog_last_poll = now
 
@@ -3867,6 +3972,8 @@ class WorkScanner:
 
     def cleanup_expired_works(self) -> List[Dict[str, Any]]:
         """DSH-140: 主动巡检货架上到期未下架的作品，自动移入回收站并清理软链接镜像。"""
+        if self.library_profile == "generic":
+            return []
         now = time.time()
         if now - getattr(self, "_last_cleanup_expired_time", 0.0) < 60.0:
             return []
@@ -3944,6 +4051,8 @@ class WorkScanner:
                 os.path.relpath(os.path.join(dir_path, f), root_real).replace(os.sep, "/")
                 for f in top
             ]
+        if self.library_profile == "generic":
+            return []
         for sub in IMAGE_SUBDIR_FALLBACKS:
             sub_dir = os.path.join(dir_path, sub)
             if not os.path.isdir(sub_dir):
@@ -4045,6 +4154,8 @@ class WorkScanner:
         is_symlink = False
         source_path = dir_path
         if is_junction_or_symlink(dir_path):
+            if self.library_profile == "generic":
+                return None
             real_src = resolve_junction_source(dir_path)
             if not real_src or not os.path.exists(real_src):
                 # 死链软链接，跳过展示（后续自愈例程会自动清理）
@@ -4057,14 +4168,18 @@ class WorkScanner:
         except Exception:
             return None
 
+        generic = self.library_profile == "generic"
+        if generic:
+            files = [name for name in files if os.path.isfile(os.path.join(dir_path, name))
+                     and not is_junction_or_symlink(os.path.join(dir_path, name))]
         images = self._collect_images(dir_path, files)
-        if not images:
+        if not images and not generic:
             return None
 
         # 提前载入 manifest.json，用于精准对齐 pageMap 声明顺序与智能排序
         manifest_file = os.path.join(dir_path, "manifest.json")
         manifest_data: Dict[str, Any] = {}
-        if os.path.exists(manifest_file):
+        if "manifest.json" in files or (not generic and os.path.exists(manifest_file)):
             try:
                 with open(manifest_file, "r", encoding="utf-8-sig", errors="ignore") as fp:
                     loaded_manifest = json.load(fp)
@@ -4080,7 +4195,7 @@ class WorkScanner:
         finished_package_work_id = ""
         for aux_name in ("source-provenance.json", "metadata.json"):
             aux_file = os.path.join(dir_path, aux_name)
-            if not os.path.exists(aux_file):
+            if aux_name not in files and (generic or not os.path.exists(aux_file)):
                 continue
             try:
                 with open(aux_file, "r", encoding="utf-8-sig", errors="ignore") as fp:
@@ -4091,10 +4206,12 @@ class WorkScanner:
                     provenance_data = aux
                 elif aux_name == "metadata.json":
                     work_metadata = aux
+                    if generic and not manifest_data.get("pages") and isinstance(aux.get("pages"), list):
+                        manifest_data["pages"] = aux["pages"]
                 if aux_name == "metadata.json" and aux.get("metadataContract", {}).get("name") == "jianghu-finished-product":
                     canonical = aux.get("canonical", {})
                     finished_package_work_id = str(canonical.get("identity", {}).get("workId") or "")
-                    source_refs = canonical.get("source", {}).get("refs", [])
+                    source_refs = [] if generic else canonical.get("source", {}).get("refs", [])
                     material_root = Path(self.root).resolve().parent / "01-原料库"
                     if isinstance(source_refs, list) and not manifest_data.get("sourceMaterialPath"):
                         for ref in source_refs:
@@ -4104,7 +4221,8 @@ class WorkScanner:
                             if candidate.is_relative_to(material_root.resolve()) and candidate.is_dir():
                                 manifest_data["sourceMaterialPath"] = str(candidate)
                                 break
-                    if re.fullmatch(r"[A-Za-z0-9_-]+", finished_package_work_id) and not manifest_data.get("pageMap"):
+                    if (not generic and re.fullmatch(r"[A-Za-z0-9_-]+", finished_package_work_id)
+                            and not manifest_data.get("pageMap")):
                         canonical_evidence = Path(self.root).resolve().parent / "04-在制品/生产证据/Codex-API"
                         evidence_file = (canonical_evidence / finished_package_work_id / "manifest.json").resolve()
                         source_dir = manifest_data.get("sourceMaterialPath")
@@ -4190,6 +4308,12 @@ class WorkScanner:
                             _slot_guard_stat("slotsDropped", cached_slot_diag["droppedCount"])
                         return dict(cached_work)
 
+        if generic:
+            for key in ("sourcePath", "sourceMaterialPath", "sourceMaterialPaths", "rawMaterialPath",
+                        "sourceCurrentPath", "sourceOriginalPath", "sourceImage", "sourceImages", "sourcePageMap"):
+                manifest_data.pop(key, None)
+                provenance_data.pop(key, None)
+
         # 原素材通常位于作品目录外。只用作品目录/manifest 的时间戳做缓存键，
         # 会把“扫描时原图尚未到位”的空 sourceImages 长期缓存，即使素材后来已存在。
         source_root = str(
@@ -4197,7 +4321,7 @@ class WorkScanner:
             or manifest_data.get("rawMaterialPath")
             or ""
         ).strip()
-        page_map = manifest_data.get("pageMap")
+        page_map = [] if generic else manifest_data.get("pageMap")
         source_paths = set()
         if source_root:
             # 目录本身的时间戳能发现素材文件新增/移除。
@@ -4258,6 +4382,7 @@ class WorkScanner:
         #    若作品目录中【没有 文案.txt】（例如用户在 A手动制作 等目录手戳建立的「新建 文本文档.txt」、或自定义文案），
         #    按优先级智能候选兜底（新建 文本文档 > 包含文案的txt > 其他有效txt），
         #    避免手动制作的有效作品被误判为「文案缺失（空壳作品，不可分发）」。
+        minimum_copy_length = 1 if generic else MIN_COPY_DISTRIBUTABLE
         copy_text = ""
         copy_search_blob = ""   # 搜索专用：即使判定为缺失也保留原文，避免空壳/薄文案失去关键词可检索性
         AUTHORITATIVE_COPY = "文案.txt"
@@ -4303,14 +4428,14 @@ class WorkScanner:
             try:
                 with open(os.path.join(dir_path, f), "r", encoding="utf-8", errors="ignore") as fp:
                     raw_c = fp.read().strip()
-                if copy_is_real(raw_c):
+                if copy_is_real(raw_c, minimum_copy_length):
                     copy_text = raw_c
                     break
             except Exception:
                 pass
 
         # 若依然为空，尝试从 manifest.json 读取 rawMaterialPath 的文案
-        if manifest_data:
+        if manifest_data and not generic:
             try:
                 if not copy_text and copy_is_real(manifest_data.get("copy_content", "")):
                     copy_text = manifest_data.get("copy_content", "").strip()
@@ -4340,7 +4465,10 @@ class WorkScanner:
         # 只作用于下发载荷，不动磁盘原始文件；搜索仍用未净化的 copy_search_blob，
         # 保证「被剔除」的作品照样能被关键词搜到（可检索性不因守卫而丢失）。
         copy_raw = copy_text
-        copy_text, slot_diag = sanitize_platform_copy(copy_raw)
+        if generic:
+            slot_diag = {"droppedCount": 0, "dropped": [], "keptCount": 0}
+        else:
+            copy_text, slot_diag = sanitize_platform_copy(copy_raw)
         if slot_diag["droppedCount"]:
             _slot_guard_stat("worksAffected")
             _slot_guard_stat("slotsDropped", slot_diag["droppedCount"])
@@ -4349,13 +4477,13 @@ class WorkScanner:
         # 净化后若已无真实槽位，视为「骨架作品」：按缺失下发，手机端自动置灰标红
         if copy_raw and not copy_text.strip():
             copy_missing = True
-        elif copy_raw and not copy_is_real(copy_text):
+        elif copy_raw and not copy_is_real(copy_text, minimum_copy_length):
             copy_missing = True
 
         # 读取作品标签.json 与 manifest.json（双源合并兜底，直接复用已加载的 manifest_data）
         tag_file = os.path.join(dir_path, "作品标签.json")
         tag_data = {}
-        if os.path.exists(tag_file):
+        if (generic and "作品标签.json" in files) or (not generic and os.path.exists(tag_file)):
             try:
                 with open(tag_file, "r", encoding="utf-8-sig", errors="ignore") as fp:
                     tag_data = json.load(fp)
@@ -4438,9 +4566,14 @@ class WorkScanner:
         work_id = f"{folder_name}__link_{default_category}" if is_symlink and default_category else folder_name
 
         # 解析原素材对比映射与相似度审计指标（供手机端与电脑端「对比视图」同框展示）
-        src_imgs, src_names, src_lookup, max_sim, sim_tag = self._resolve_source_compare_info(
-            dir_path, images, manifest_data
-        )
+        if generic:
+            relative = os.path.relpath(dir_path, self.root).replace(os.sep, "/")
+            work_id = "w_" + hashlib.sha256(relative.encode("utf-8")).hexdigest()[:32]
+            src_imgs, src_names, src_lookup, max_sim, sim_tag = [], [], {}, 0.0, ""
+        else:
+            src_imgs, src_names, src_lookup, max_sim, sim_tag = self._resolve_source_compare_info(
+                dir_path, images, manifest_data
+            )
 
         created_at_ms = int(round(_extract_work_timestamp(folder_name, dir_path, manifest_data)))
 
@@ -4510,7 +4643,7 @@ class WorkScanner:
             "_sourceLookup": src_lookup,
             "copyText": copy_text,
             # 【未填模板守卫】判定口径 = 剔除占位脚手架后的正文，未填模板不再算"有文案"
-            "hasCopyText": copy_is_real(copy_text),
+            "hasCopyText": copy_is_real(copy_text, minimum_copy_length),
             "copyMissing": bool(copy_missing),
             "videoFilename": video_file,
             # 【平台槽位守卫】诊断：哪些槽位被判为占位/过薄并被剔除
@@ -4991,6 +5124,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 and self.headers.get("Sec-Fetch-Site", "") not in ("cross-site", "same-site"))
 
     def _allow_gallery_request(self, path, method):
+        if self.scanner is not None and self.scanner.library_profile == "generic":
+            if (method == "GET" and path in {
+                    "/", "/api/online/status", "/api/online/ping", "/api/online/categories",
+                    "/api/online/works", "/api/online/image", "/api/online/filter-options",
+            } and self._local_admin_request()):
+                return True
+            self.send_json(403, {"ok": False, "code": "generic_preview_read_only"})
+            return False
         if method == "GET" and path == "/api/online/ping":
             return True
         if (method == "POST" and path == "/api/online/remote-enroll"
@@ -5507,12 +5648,18 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/" or path == "/api/online/status":
+            if self.scanner.library_profile == "generic":
+                self.send_json(200, {"ok": True, "libraryProfile": "generic", "readOnly": True,
+                                     "totalWorks": self.scanner.snapshot_count(),
+                                     "scanRevision": self.scanner.scan_status()["revision"]})
+                return
             # 【DSH-117】status 是手机端几秒一次的心跳，此前每次都走全量 scan()。
             # 改为只读缓存计数（启动预热 + 60 秒 watchdog 保证缓存恒非空）。
             total_works = self.scanner.snapshot_count()
             ip = get_local_ip()
             # 手机每次联上来都顺手回读一次它的本地分享次数（后台线程，不拖慢响应）
-            self._maybe_background_phone_sync(self.client_address[0] if self.client_address else "")
+            if self.scanner.library_profile == "legacy":
+                self._maybe_background_phone_sync(self.client_address[0] if self.client_address else "")
             data = {
                 "ok": True,
                 "server": "DeviceShareHub-OnlineGallery",
@@ -5775,6 +5922,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if "其他" in counts and counts["其他"] > 0:
                 categories.append({"name": "其他", "count": counts["其他"]})
 
+            if self.scanner.library_profile == "generic":
+                categories = self.scanner.generic_category_entries(works, scan_revision)
+
             route_timing["aggregate_ms"] = _dsh157_elapsed_ms(phase_started)
             route_timing["source_count"] = len(works)
             route_timing["result_count"] = len(categories)
@@ -5871,11 +6021,13 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             tokens = [search_query] if is_path_search else (search_query.split() if search_query else [])
 
             # 手机打开在线相册（拉列表）也顺手回读一次本地分享次数
-            self._maybe_background_phone_sync(self.client_address[0] if self.client_address else "")
+            if self.scanner.library_profile == "legacy":
+                self._maybe_background_phone_sync(self.client_address[0] if self.client_address else "")
 
             # ⚡ 默认全量列表预压缩线缆快照命中（0ms 极速下发，跳过耗时的 JSON 序列化与 Gzip）
             is_default_all_req = (
                 category in ("全部", "")
+                and "categoryName" not in query
                 and not tokens
                 and not target_seasons
                 and not target_flows
@@ -5894,12 +6046,17 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     return
 
             filtered = []
-            if category in ("已发送", "_已发送", "已使用", "回收站"):
+            generic = self.scanner.library_profile == "generic"
+            exact_category = query.get("categoryName", ["" if category == "全部" else category])[0]
+            if not generic and category in ("已发送", "_已发送", "已使用", "回收站"):
                 works = self.scanner.list_stage_works(self.scanner.STAGE1_FOLDER, "已发送1次", 1, force=force_refresh)
 
             for w in works:
                 # 分类过滤（支持专题分类、游戏与地域分类，严格 1:1 匹配本地货架；若粘贴路径搜索则跨全部分类匹配）
-                if category and category != "全部" and category not in ("已发送", "_已发送", "已使用", "回收站") and not is_path_search:
+                if generic:
+                    if exact_category and w.get("destination") != exact_category:
+                        continue
+                elif category and category != "全部" and category not in ("已发送", "_已发送", "已使用", "回收站") and not is_path_search:
                     clean_cat = category.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").strip()
                     if clean_cat in ("游戏", "团建游戏"):
                         if w.get("destination") not in ("游戏", "团建游戏") and w.get("shelf") not in ("游戏", "团建游戏"):
@@ -5954,7 +6111,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 "category": category,
                 "total": len(filtered),
                 "scanRevision": scan_revision,
-                "viewState": get_gallery_view_state(),
+                "viewState": {} if generic else get_gallery_view_state(),
                 # 剥离 searchBlob / slotGuard：两端客户端都不解析，47% 体积纯属白送
                 "works": slim_works_for_wire(filtered)
             }
@@ -6118,7 +6275,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 scaled_w = 0
 
             img_path = ""
-            if work_id and file_name:
+            if self.scanner.library_profile == "generic" and (work_id and file_name):
+                target_work = self.scanner.get_work(work_id)
+                img_path = self.scanner.resolve_image_for_work(target_work, file_name) or ""
+            elif work_id and file_name:
                 # 严格物理隔离：有 work_id 时，必须且只能在目标作品范围内解析
                 target_work = self.scanner.get_work(work_id)
                 if not target_work:
@@ -6167,11 +6327,15 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         print(f"[Image] !! 严防串图拦截：作品 [{work_id}] 找不到对应图片 [{file_name}]，坚决不降级为全库随机图片！")
             elif raw_path:
                 img_path = self.scanner.resolve_image_path(raw_path) or ""
-                if not img_path:
+                if not img_path and self.scanner.library_profile == "legacy":
                     self.scanner.image_name_index(rebuild=True)
                     img_path = self.scanner.resolve_image_path(raw_path) or ""
             else:
                 self.send_error(400, "Missing id+file or path")
+                return
+
+            if self.scanner.library_profile == "generic" and not img_path:
+                self.send_error(404, "Image file not found")
                 return
 
             if img_path and not os.path.isfile(img_path):
@@ -6181,7 +6345,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     if os.path.isfile(img_path):
                         break
 
-            if not img_path or not os.path.isfile(img_path):
+            if self.scanner.library_profile == "legacy" and (not img_path or not os.path.isfile(img_path)):
                 # 【2026-11-11 P0】竞态兜底：作品目录正被并行写入时，
                 # resolved 可能正确但 isfile 瞬时为假、或作品暂时不在索引里。
                 # 强制重扫一次后重解析，避免手机端直接拿到 404。
@@ -8771,10 +8935,14 @@ def _acquire_service_instance_mutex():
         except Exception:
             pass
 
-def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_ROOT, enable_adb: bool = False):
+def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_ROOT,
+                enable_adb: bool = False, *, library_profile: str = "legacy"):
+    generic = library_profile == "generic"
+    if generic and not os.path.isdir(library_root):
+        raise ValueError("Generic library root must be an existing directory")
     _acquire_service_instance_mutex()
 
-    scanner = WorkScanner(library_root)
+    scanner = WorkScanner(library_root, library_profile=library_profile)
     OnlineGalleryHandler.scanner = scanner
 
     # 【DSH-117】默认 ThreadingHTTPServer 的 request_queue_size 只有 5：
@@ -8799,10 +8967,11 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                     pass
             super().server_bind()
 
+    bind_host = "127.0.0.1" if generic else "0.0.0.0"
     server = None
     for attempt in range(15):
         try:
-            server = _LanHTTPServer(("0.0.0.0", port), OnlineGalleryHandler)
+            server = _LanHTTPServer((bind_host, port), OnlineGalleryHandler)
             break
         except OSError as e:
             if attempt < 14:
@@ -8810,12 +8979,12 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
             else:
                 raise e
 
-    local_ip = get_local_ip()
+    local_ip = bind_host if generic else get_local_ip()
     print(f"================================================================")
     print(f"🚀 Device Share Hub - 电脑在线相册服务已就绪")
-    print(f"📡 局域网访问地址: http://{local_ip}:{port}")
+    print(f"📡 访问地址: http://{local_ip}:{port}")
     print(f"📂 作品真源目录: {library_root}")
-    print(f"🛡️ 纯净首发保障: 仅限「已发送0次」与根目录直出成品，排除忽略项")
+    print(f"📁 成品库模式: {library_profile}")
     print(f"================================================================")
 
     # 立即启动 HTTP 监听循环（避免首次预热扫描耗时阻塞探活心跳）
@@ -8823,21 +8992,20 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     serve_thread.start()
 
     # 启动纯静默 ADB 隧道守护（0 弹窗 0 黑框）
-    if enable_adb:
+    if enable_adb and not generic:
         start_adb_reverse_daemon(port)
 
     # 启动局域网信标广播：手机端零扫描、秒级发现，IP 变化自动跟随
-    start_lan_beacon(port)
-
-    # 启动电脑 Windows 剪贴板自动监视守护：电脑 Ctrl+C 自动秒同步至在线手机
-    start_clipboard_watcher(port)
+    if not generic:
+        start_lan_beacon(port)
+        start_clipboard_watcher(port)
 
     # 首次预热扫描
     works = scanner.scan(force=True)
     print(f"✨ 初始加载完成，共发现 {len(works)} 套存量成品作品")
 
     bridge = None
-    if RemoteCatalogBridge is not None:
+    if not generic and RemoteCatalogBridge is not None:
         try:
             state_dir = Path(os.environ.get("LOCALAPPDATA", os.path.dirname(os.path.abspath(__file__)))) / "DeviceShareHub" / "remote_catalog"
 
@@ -8914,8 +9082,11 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=None, help="Port")
     parser.add_argument("--root", type=str, default=None, help="Library root")
     parser.add_argument("--enable-adb", action="store_true", default=False, help="Enable legacy ADB reverse daemon")
+    parser.add_argument("--library-profile", choices=("legacy", "generic"), default="legacy")
     args = parser.parse_args()
+    if args.library_profile == "generic" and not (args.root or args.pos_root):
+        parser.error("--library-profile generic requires --root")
 
     target_port = args.port or args.pos_port or DEFAULT_PORT
     target_root = args.root or args.pos_root or DEFAULT_LIBRARY_ROOT
-    run_service(target_port, target_root, enable_adb=args.enable_adb)
+    run_service(target_port, target_root, enable_adb=args.enable_adb, library_profile=args.library_profile)
