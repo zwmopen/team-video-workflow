@@ -100,14 +100,15 @@ class MemoryBucket {
 function createRelay() {
   const storage = new MemoryStorage();
   const bucket = new MemoryBucket();
+  const sockets = [];
   const context = {
     storage,
-    acceptWebSocket() {},
+    acceptWebSocket(socket) { sockets.push(socket); },
     getWebSockets() {
-      return [];
+      return sockets;
     },
   };
-  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }), storage, bucket };
+  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }), storage, bucket, sockets };
 }
 
 async function jsonRequest(path, body, token = null, method = "POST") {
@@ -121,7 +122,7 @@ async function jsonRequest(path, body, token = null, method = "POST") {
 }
 
 async function bootstrap() {
-  const { relay, storage, bucket } = createRelay();
+  const { relay, storage, bucket, sockets } = createRelay();
   const admin = await generateIdentity();
   const member = await generateIdentity();
   const now = Date.now();
@@ -180,6 +181,7 @@ async function bootstrap() {
     relay,
     storage,
     bucket,
+    sockets,
     admin,
     member,
     adminCertificate,
@@ -815,6 +817,11 @@ test("batch multi-recipient transfer reuses one R2 blob and deletes only after a
 
 test("authenticated remote online album enforces device roles, serves thumbs/manifest, pulls HD original, and cleans R2 on ACK/alarm", async () => {
   const state = await bootstrap();
+  const socketEvents = [];
+  state.sockets.push({
+    deserializeAttachment: () => ({ deviceId: state.memberCertificate.deviceId }),
+    send: (message) => socketEvents.push(JSON.parse(message)),
+  });
   const adminToken = await createAdminSession(state);
   const workspaceId = state.adminCertificate.workspaceId;
 
@@ -866,6 +873,15 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   assert.equal(res.status, 201);
   const { pull } = await res.json();
 
+  // Mobile clients may retry only this explicit temporary state. A missing or expired
+  // pull has a different code and must not be treated as readiness polling.
+  res = await state.relay.fetch(new Request(`https://relay.test/v1/catalog/pulls/${pull.pullId}/file`, {
+    headers: { Authorization: `Bearer ${state.token}` },
+  }));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).code, "pull_not_ready");
+  assert.equal(await state.bucket.head(`${workspaceId}/pulls/${pull.pullId}.bin`), null);
+
   res = await state.relay.fetch(new Request("https://relay.test/v1/catalog/pulls/pending", {
     headers: { Authorization: `Bearer ${adminToken}` },
   }));
@@ -885,6 +901,7 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   }));
   assert.equal(res.status, 200);
 
+  assert.ok(socketEvents.some((event) => event.type === "catalog-pull-ready" && event.pullId === pull.pullId));
   let pullDl = await state.relay.fetch(new Request(`https://relay.test/v1/catalog/pulls/${pull.pullId}/file`, {
     headers: { Authorization: `Bearer ${state.token}` },
   }));
@@ -924,4 +941,52 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   assert.ok(myDev, "stats.devices should track per-device traffic");
   assert.equal(myDev.deviceName, "测试手机 A");
   assert.ok(myDev.monthBytes >= 4096 + 128);
+});
+
+
+test("hot list cache avoids repeat history scans and invalidates on mutations", async () => {
+  const { relay, storage } = createRelay();
+  let scans = 0;
+  const originalList = storage.list.bind(storage);
+  storage.list = async (options) => { scans += 1; return originalList(options); };
+  const now = Date.now();
+  const session = { role: "admin", workspaceId: "ws_test", deviceId: "device_a" };
+  for (let i = 0; i < 1000; i += 1) {
+    await storage.put("pull:old" + i, { pullId: "old" + i, status: "completed", expiresAt: now + 60000 });
+  }
+  await relay.putStored("pull:a", { pullId: "a", status: "requested", expiresAt: now + 60000, createdAt: now });
+  for (let i = 0; i < 20; i += 1) {
+    const body = await (await relay.listPendingCatalogPulls(session)).json();
+    assert.deepEqual(body.pulls.map(p => p.pullId), ["a"]);
+  }
+  assert.equal(scans, 1);
+  await relay.putStored("pull:a", { pullId: "a", status: "ready", expiresAt: now + 60000, createdAt: now });
+  assert.deepEqual((await (await relay.listPendingCatalogPulls(session)).json()).pulls, []);
+  assert.equal(scans, 2);
+  await relay.putStored("pull:b", { pullId: "b", status: "requested", expiresAt: now + 60000, createdAt: now });
+  assert.equal((await (await relay.listPendingCatalogPulls(session)).json()).pulls[0].pullId, "b");
+  await relay.deleteStored("pull:b");
+  assert.deepEqual((await (await relay.listPendingCatalogPulls(session)).json()).pulls, []);
+  assert.equal(scans, 4);
+});
+
+test("P2P list cache retains permission filtering and excludes signal payloads", async () => {
+  const { relay, storage } = createRelay();
+  let scans = 0;
+  const originalList = storage.list.bind(storage);
+  storage.list = async (options) => { scans += 1; return originalList(options); };
+  const now = Date.now();
+  const record = { sessionId: "p1", workspaceId: "ws_test", initiatorDeviceId: "a", responderDeviceId: "b",
+    createdAt: now, expiresAt: now + 60000, state: "open", signals: [{ payload: "private" }] };
+  await relay.putStored("p2p:p1", record);
+  const get = async (deviceId) => (await (await relay.listP2PSessions({ workspaceId: "ws_test", deviceId })).json()).sessions;
+  assert.equal((await get("a"))[0].sessionId, "p1");
+  assert.equal((await get("b"))[0].signals, undefined);
+  assert.deepEqual(await get("c"), []);
+  assert.equal(scans, 1);
+  await relay.putStored("p2p:p1", { ...record, state: "closed" });
+  assert.equal((await get("a"))[0].state, "closed");
+  await relay.deleteStored(["p2p:p1"]);
+  assert.deepEqual(await get("a"), []);
+  assert.equal(scans, 3);
 });

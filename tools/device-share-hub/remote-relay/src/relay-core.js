@@ -1,3 +1,4 @@
+import { logRelayRequest } from "./request-log.js";
 import {
   MAX_BATCH_RECIPIENTS,
   CATALOG_PULL_TTL_MS,
@@ -29,7 +30,6 @@ const MAX_TRANSFER_BYTES = 20 * 1024 * 1024 * 1024;
 export default {
   /** @param {Request} request @param {Env} env */
   async fetch(request, env) {
-    const requestId = crypto.randomUUID();
     const startedAt = Date.now();
     const url = new URL(request.url);
     if (url.pathname === "/v1/health") {
@@ -41,14 +41,13 @@ export default {
       request.headers.get("X-Workspace-Id") ||
       (await workspaceIdFromJson(request));
     if (!validId(workspaceId)) {
+      logRelayRequest(request.method, url.pathname, 400, startedAt);
       return problem(400, "invalid_workspace", "工作区身份无效");
     }
 
     let response = await forwardToWorkspace(env.WORKSPACES.getByName(workspaceId), request);
     response = await materializeR2WithRange(response, env, request);
-    console.log(JSON.stringify({ level: "info", event: "relay_request", requestId,
-      method: request.method, path: url.pathname, status: response.status,
-      durationMs: Date.now() - startedAt }));
+    logRelayRequest(request.method, url.pathname, response.status, startedAt);
     return response;
   },
 };
@@ -72,6 +71,9 @@ export class WorkspaceRelayCore {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    /** @type {Map<string, {expiresAt: number, values: any[]}>} */
+    this.hotListCache = new Map();
+    this.hotListRevision = 0;
   }
 
   async fetch(request) {
@@ -263,8 +265,8 @@ export class WorkspaceRelayCore {
       createdAt: existing?.createdAt || Date.now(),
       certificateSerial: certificate.serial,
     };
-    await this.ctx.storage.put("workspace", workspace);
-    await this.ctx.storage.put(`member:${certificate.deviceId}`, {
+    await this.putStored("workspace", workspace);
+    await this.putStored(`member:${certificate.deviceId}`, {
       certificate,
       certificateSignature: body.certificateSignature,
       revokedAt: null,
@@ -287,7 +289,7 @@ export class WorkspaceRelayCore {
       nonce: randomId(32),
       expiresAt: Date.now() + CHALLENGE_TTL_MS,
     };
-    await this.ctx.storage.put(`challenge:${challengeId}`, challenge);
+    await this.putStored(`challenge:${challengeId}`, challenge);
     await this.scheduleCleanup(challenge.expiresAt);
     return json(challenge, 201);
   }
@@ -353,8 +355,8 @@ export class WorkspaceRelayCore {
       return problem(403, "challenge_signature_invalid", "设备未能证明自己的身份");
     }
 
-    await this.ctx.storage.delete(`challenge:${body.challengeId}`);
-    await this.ctx.storage.put(`member:${certificate.deviceId}`, {
+    await this.deleteStored(`challenge:${body.challengeId}`);
+    await this.putStored(`member:${certificate.deviceId}`, {
       certificate,
       certificateSignature: body.certificateSignature,
       revokedAt: null,
@@ -370,7 +372,7 @@ export class WorkspaceRelayCore {
       tokenHash,
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
-    await this.ctx.storage.put(`session:${tokenHash}`, session);
+    await this.putStored(`session:${tokenHash}`, session);
     await this.scheduleCleanup(session.expiresAt);
     return json({ token, expiresAt: session.expiresAt, deviceId: session.deviceId }, 201);
   }
@@ -384,7 +386,7 @@ export class WorkspaceRelayCore {
     const session = await this.getStored(`session:${tokenHash}`);
     if (!session) return null;
     if (session.expiresAt < Date.now()) {
-      await this.ctx.storage.delete(`session:${tokenHash}`);
+      await this.deleteStored(`session:${tokenHash}`);
       return null;
     }
     const member = await this.getStored(`member:${session.deviceId}`);
@@ -468,7 +470,7 @@ export class WorkspaceRelayCore {
     const inventory = normalizeInventory(body);
     const presence = { seenAt };
     if (inventory) presence.inventory = inventory;
-    await this.ctx.storage.put(`presence:${session.deviceId}`, presence);
+    await this.putStored(`presence:${session.deviceId}`, presence);
     await this.scheduleCleanup(seenAt + 60_000);
     return json({ ok: true, deviceId: session.deviceId, seenAt, inventory: inventory || null });
   }
@@ -521,7 +523,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt: now + P2P_SESSION_TTL_MS,
     };
-    await this.ctx.storage.put(`p2p:${p2p.sessionId}`, p2p);
+    await this.putStored(`p2p:${p2p.sessionId}`, p2p);
     await bumpStats(this.ctx, { p2pAttempts: 1, classAOps: 1 });
     await this.scheduleCleanup(p2p.expiresAt);
     this.sendToDevice(recipientDeviceId, {
@@ -537,8 +539,8 @@ export class WorkspaceRelayCore {
   }
 
   async listP2PSessions(session) {
-    const sessions = await this.listStored("p2p:");
-    const visible = [...sessions.values()]
+    const sessions = await this.listHotStored("p2p:");
+    const visible = sessions
       .filter((value) => this.canAccessP2PSession(session, value) && value.expiresAt > Date.now())
       .sort((left, right) => right.createdAt - left.createdAt)
       .slice(0, 50)
@@ -584,7 +586,7 @@ export class WorkspaceRelayCore {
     };
     p2p.signals.push(signal);
     p2p.state = nextP2PState(p2p.state, signalType);
-    await this.ctx.storage.put(`p2p:${sessionId}`, p2p);
+    await this.putStored(`p2p:${sessionId}`, p2p);
     if (signalType === "connected") {
       await bumpStats(this.ctx, { p2pConnected: 1 });
     } else if (signalType === "failed") {
@@ -603,7 +605,7 @@ export class WorkspaceRelayCore {
     }
     p2p.state = reason === "failed" ? "failed" : "closed";
     p2p.closedAt = Date.now();
-    await this.ctx.storage.put(`p2p:${sessionId}`, p2p);
+    await this.putStored(`p2p:${sessionId}`, p2p);
     const target = session.deviceId === p2p.initiatorDeviceId
       ? p2p.responderDeviceId : p2p.initiatorDeviceId;
     this.sendToDevice(target, {
@@ -666,7 +668,7 @@ export class WorkspaceRelayCore {
       return problem(404, "device_missing", "设备未登记或已经撤销");
     }
     member.channels = { ...(member.channels || {}), remote: body.allowed };
-    await this.ctx.storage.put(`member:${deviceId}`, member);
+    await this.putStored(`member:${deviceId}`, member);
     this.sendToDevice(deviceId, {
       type: "remote-permission",
       allowed: body.allowed,
@@ -691,7 +693,7 @@ export class WorkspaceRelayCore {
     if (!member) return problem(404, "device_missing", "设备尚未登记");
     member.revokedAt = member.revokedAt || Date.now();
     member.revocationVersion = Math.max(0, Number(member.revocationVersion) || 0) + 1;
-    await this.ctx.storage.put(`member:${deviceId}`, member);
+    await this.putStored(`member:${deviceId}`, member);
     this.sendToDevice(deviceId, {
       type: "device-revoked",
       message: "这台设备的传送权限已被电脑撤销",
@@ -753,7 +755,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt: Math.min(requestedExpiry, now + MAX_TRANSFER_TTL_MS),
     };
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     await this.scheduleCleanup(transfer.expiresAt);
     return json(
       {
@@ -824,7 +826,7 @@ export class WorkspaceRelayCore {
     } else {
       await this.env.REMOTE_OBJECTS.put(key, request.body, options);
     }
-    await this.ctx.storage.put(uploadKey(transferId, index), {
+    await this.putStored(uploadKey(transferId, index), {
       bytes: objectBytes(expected),
       sha256: objectSha256(expected),
       uploadedAt: Date.now(),
@@ -857,7 +859,7 @@ export class WorkspaceRelayCore {
     }
     transfer.status = "ready";
     transfer.committedAt = Date.now();
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     await bumpStats(this.ctx, { transfers: 1 });
     this.sendToDevice(transfer.recipientDeviceId, {
       type: "transfer-ready",
@@ -909,7 +911,7 @@ export class WorkspaceRelayCore {
     await this.deleteTransferObjects(transfer);
     transfer.status = "completed";
     transfer.completedAt = Date.now();
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     this.sendToDevice(transfer.senderDeviceId, {
       type: "transfer-completed",
       transferId,
@@ -926,7 +928,7 @@ export class WorkspaceRelayCore {
     await this.deleteTransferObjects(transfer);
     transfer.status = "cancelled";
     transfer.cancelledAt = Date.now();
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     const other =
       session.deviceId === transfer.senderDeviceId
         ? transfer.recipientDeviceId
@@ -942,7 +944,7 @@ export class WorkspaceRelayCore {
       const expiringValues = await this.listStored(prefix);
       for (const [key, value] of expiringValues) {
         if (value.expiresAt <= now) {
-          await this.ctx.storage.delete(key);
+          await this.deleteStored(key);
         } else {
           nextExpiry =
             nextExpiry === null ? value.expiresAt : Math.min(nextExpiry, value.expiresAt);
@@ -951,7 +953,7 @@ export class WorkspaceRelayCore {
     }
     const presence = await this.listStored("presence:");
     for (const [key, value] of presence) {
-      if (Number(value.seenAt || 0) < now - 60_000) await this.ctx.storage.delete(key);
+      if (Number(value.seenAt || 0) < now - 60_000) await this.deleteStored(key);
       else nextExpiry = nextExpiry === null ? value.seenAt + 60_000 : Math.min(nextExpiry, value.seenAt + 60_000);
     }
 
@@ -966,7 +968,7 @@ export class WorkspaceRelayCore {
         await this.deleteTransferObjects(transfer);
         transfer.status = "expired";
         transfer.expiredAt = now;
-        await this.ctx.storage.put(key, transfer);
+        await this.putStored(key, transfer);
         this.sendToDevice(transfer.senderDeviceId, {
           type: "transfer-expired",
           transferId: transfer.transferId,
@@ -989,7 +991,7 @@ export class WorkspaceRelayCore {
         }
         pull.status = "expired";
         pull.expiredAt = now;
-        await this.ctx.storage.put(key, pull);
+        await this.putStored(key, pull);
         this.sendToDevice(pull.requesterDeviceId, {
           type: "catalog-pull-expired",
           pullId: pull.pullId,
@@ -1064,7 +1066,7 @@ export class WorkspaceRelayCore {
     const uploaded = await this.listStored(`upload:${transfer.transferId}:`);
     const keys = [...uploaded.keys()];
     for (let index = 0; index < keys.length; index += 128) {
-      await this.ctx.storage.delete(keys.slice(index, index + 128));
+      await this.deleteStored(keys.slice(index, index + 128));
     }
 
     if (transfer.batchId) {
@@ -1077,7 +1079,7 @@ export class WorkspaceRelayCore {
         if (batch.activeTransferIds.length === 0 && !batch.objectsDeleted) {
           batch.objectsDeleted = true;
           batch.deletedAt = Date.now();
-          await this.ctx.storage.put(batchKey, batch);
+          await this.putStored(batchKey, batch);
           await this.env.REMOTE_OBJECTS.delete(
             batch.objects.map((item) =>
               batchObjectKey(batch.workspaceId, batch.batchId, item.index),
@@ -1086,7 +1088,7 @@ export class WorkspaceRelayCore {
           await adjustR2Active(this.ctx, -batch.objects.length, -batch.totalBytes);
           await bumpStats(this.ctx, { classAOps: batch.objects.length });
         } else {
-          await this.ctx.storage.put(batchKey, batch);
+          await this.putStored(batchKey, batch);
         }
       }
       return;
@@ -1181,7 +1183,7 @@ export class WorkspaceRelayCore {
         createdAt: now,
         expiresAt,
       };
-      await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+      await this.putStored(`transfer:${transferId}`, transfer);
       transferMappings.push({ recipientDeviceId: rid, transferId });
     }
 
@@ -1200,7 +1202,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt,
     };
-    await this.ctx.storage.put(`batch:${batchId}`, batch);
+    await this.putStored(`batch:${batchId}`, batch);
     await this.scheduleCleanup(expiresAt);
     return json(
       {
@@ -1264,7 +1266,7 @@ export class WorkspaceRelayCore {
       await adjustR2Active(this.ctx, 1, objectBytes(expected));
     }
     for (const transferId of batch.transferIds) {
-      await this.ctx.storage.put(uploadKey(transferId, index), {
+      await this.putStored(uploadKey(transferId, index), {
         bytes: objectBytes(expected),
         sha256: objectSha256(expected),
         uploadedAt,
@@ -1292,14 +1294,14 @@ export class WorkspaceRelayCore {
     }
     batch.status = "ready";
     batch.committedAt = Date.now();
-    await this.ctx.storage.put(`batch:${batchId}`, batch);
+    await this.putStored(`batch:${batchId}`, batch);
     await bumpStats(this.ctx, { transfers: batch.transferIds.length });
     for (const transferId of batch.transferIds) {
       const transfer = await this.getStored(`transfer:${transferId}`);
       if (!transfer || transfer.status !== "uploading") continue;
       transfer.status = "ready";
       transfer.committedAt = batch.committedAt;
-      await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+      await this.putStored(`transfer:${transferId}`, transfer);
       this.sendToDevice(transfer.recipientDeviceId, {
         type: "transfer-ready",
         transferId,
@@ -1369,7 +1371,7 @@ export class WorkspaceRelayCore {
       sizeBytes: bytes.byteLength,
       workCount: parsed.works.length,
     };
-    await this.ctx.storage.put("catalog:meta", meta);
+    await this.putStored("catalog:meta", meta);
     await bumpStats(this.ctx, { classAOps: 1 });
     this.broadcast({ type: "catalog-updated", ...meta }, session.deviceId);
     return json({ ok: true, ...meta });
@@ -1432,7 +1434,7 @@ export class WorkspaceRelayCore {
       await this.env.REMOTE_OBJECTS.delete(evictedKeys);
       await bumpStats(this.ctx, { classAOps: evictedKeys.length });
     }
-    await this.ctx.storage.put("catalog:thumbLru", lru);
+    await this.putStored("catalog:thumbLru", lru);
     await bumpStats(this.ctx, { classAOps: 1 });
     await adjustR2Active(this.ctx, objDelta, bytesDelta);
     return json({ ok: true, key: thumbKey, size: bytes.byteLength, evicted: evictedKeys.length });
@@ -1474,7 +1476,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt: now + CATALOG_PULL_TTL_MS,
     };
-    await this.ctx.storage.put(`pull:${pullId}`, pull);
+    await this.putStored(`pull:${pullId}`, pull);
     await this.scheduleCleanup(pull.expiresAt);
     await this.sendToAdmins({ type: "catalog-pull-requested", pull });
     return json({ ok: true, pull }, 201);
@@ -1485,8 +1487,8 @@ export class WorkspaceRelayCore {
       return problem(403, "admin_required", "仅管理电脑可拉取待响应原图请求");
     }
     const now = Date.now();
-    const pulls = await this.listStored("pull:");
-    const pending = [...pulls.values()]
+    const pulls = await this.listHotStored("pull:");
+    const pending = pulls
       .filter((item) => item.status === "requested" && item.expiresAt > now)
       .sort((a, b) => a.createdAt - b.createdAt)
       .slice(0, 64);
@@ -1527,7 +1529,7 @@ export class WorkspaceRelayCore {
     pull.uploadedSize = contentLength;
     pull.sha256 = /^[0-9a-f]{64}$/.test(shaHeader) ? shaHeader : "";
     pull.readyAt = Date.now();
-    await this.ctx.storage.put(`pull:${pullId}`, pull);
+    await this.putStored(`pull:${pullId}`, pull);
     await bumpStats(
       this.ctx,
       { classAOps: 1, objects: 1, bytes: contentLength, r2Bytes: contentLength },
@@ -1571,7 +1573,7 @@ export class WorkspaceRelayCore {
     }
     pull.status = "completed";
     pull.completedAt = Date.now();
-    await this.ctx.storage.put(`pull:${pullId}`, pull);
+    await this.putStored(`pull:${pullId}`, pull);
     return json({ ok: true, pullId, status: "completed", r2Deleted: true });
   }
 
@@ -1589,7 +1591,7 @@ export class WorkspaceRelayCore {
       deviceName: session.deviceName || session.deviceId,
       usedAt: Date.now(),
     };
-    await this.ctx.storage.put(`use-event:${event.usedAt}:${event.eventId}`, event);
+    await this.putStored(`use-event:${event.usedAt}:${event.eventId}`, event);
     await this.sendToAdmins({ type: "catalog-work-used", event });
     return json({ ok: true, eventId: event.eventId });
   }
@@ -1607,7 +1609,7 @@ export class WorkspaceRelayCore {
     }
     if (keysToDelete.length > 0) {
       for (let i = 0; i < keysToDelete.length; i += 128) {
-        await this.ctx.storage.delete(keysToDelete.slice(i, i + 128));
+        await this.deleteStored(keysToDelete.slice(i, i + 128));
       }
     }
     return json({ ok: true, events });
@@ -1644,7 +1646,7 @@ export class WorkspaceRelayCore {
     await Promise.all(
       [...sessions.entries()]
         .filter(([, value]) => value.deviceId === deviceId)
-        .map(([key]) => this.ctx.storage.delete(key)),
+        .map(([key]) => this.deleteStored(key)),
     );
   }
 
@@ -1656,7 +1658,7 @@ export class WorkspaceRelayCore {
       p2p.state = "failed";
       p2p.failedAt = Date.now();
       p2p.failureReason = reason;
-      await this.ctx.storage.put(key, p2p);
+      await this.putStored(key, p2p);
       const target = p2p.initiatorDeviceId === deviceId
         ? p2p.responderDeviceId : p2p.initiatorDeviceId;
       this.sendToDevice(target, {
@@ -1679,6 +1681,56 @@ export class WorkspaceRelayCore {
   /** @param {string} key @returns {Promise<any>} */
   async getStored(key) {
     return this.ctx.storage.get(key);
+  }
+
+  // Only active list projections, never raw historical rows or P2P signals.
+  // Storage remains authoritative: related mutations invalidate before and after.
+  /** @param {string | string[]} keys */
+  invalidateHotLists(keys) {
+    for (const key of Array.isArray(keys) ? keys : [keys]) {
+      const prefix = key.startsWith("pull:") ? "pull:" : key.startsWith("p2p:") ? "p2p:" : null;
+      if (prefix !== null) {
+        this.hotListRevision += 1;
+        this.hotListCache.delete(prefix);
+      }
+    }
+  }
+
+  /** @param {string} key @param {any} value */
+  async putStored(key, value) {
+    this.invalidateHotLists(key);
+    try {
+      return await this.ctx.storage.put(key, value);
+    } finally {
+      this.invalidateHotLists(key);
+    }
+  }
+
+  /** @param {string | string[]} keys */
+  async deleteStored(keys) {
+    this.invalidateHotLists(keys);
+    try {
+      if (Array.isArray(keys)) return await this.ctx.storage.delete(keys);
+      return await this.ctx.storage.delete(keys);
+    } finally {
+      this.invalidateHotLists(keys);
+    }
+  }
+
+  /** @param {"pull:" | "p2p:"} prefix @returns {Promise<any[]>} */
+  async listHotStored(prefix) {
+    const cached = this.hotListCache.get(prefix);
+    if (cached && cached.expiresAt > Date.now()) return cached.values;
+    const revision = this.hotListRevision;
+    const stored = await this.listStored(prefix);
+    const now = Date.now();
+    const values = [...stored.values()]
+      .filter(value => value.expiresAt > now && (prefix !== "pull:" || value.status === "requested"))
+      .map(value => prefix === "p2p:" ? this.publicP2PSession(value) : value);
+    if (revision === this.hotListRevision && values.length <= 512) {
+      this.hotListCache.set(prefix, { expiresAt: now + 15_000, values });
+    }
+    return values;
   }
 
   /** @param {string} prefix @returns {Promise<Map<string, any>>} */

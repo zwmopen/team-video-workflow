@@ -1,3 +1,7 @@
+# 2026-11-30 V19 中继隔离候选
+
+Worker 文件由 #44 0510205 与 #45 6d19c12 的无冲突合成结果集成。Node 22.14.0 语法检查及 19/19 协议测试通过。Android 同一文件的变更仍待人工合并。活跃索引、到期清理、额度保护、实际账户用量和 24 小时对照仍待验收。本次为本地候选。
+
 # 2026-11-29 Cloudflare 生产回滚与 Analytics 对账
 
 Cloudflare API 已回读版本 9 于 2026-11-29 06:39:19Z 以 100% 部署，06:40:37Z 回滚至版本 8。版本 9 短时 Worker 请求以 HTTP 404 为主；GraphQL 官方 Adaptive 请求估算与用户此前引用值未能对账，历史版本 API 也不提供版本 9 源码。Telemetry dry query 的路由聚合主要指向 `/v1/catalog/pulls/{id}/file`；当前 Android 对 404/409 每 650ms 重试、最长 45 秒，Worker 在 pull 未 ready 时返回 404，这构成证据支持的候选请求放大机制，但尚不能证明 v9 精确源码或逐条客户端版本。详见[路由级根因核查增补](CLOUDFLARE_V9_404_ROUTE_ROOT_CAUSE_ADDENDUM_2026-11-29.md)和[生产版本回滚与 Analytics 口径核对](CLOUDFLARE_PRODUCTION_RECONCILIATION_2026-11-29.md)。当前没有对生产 Worker 或设备实施变更。

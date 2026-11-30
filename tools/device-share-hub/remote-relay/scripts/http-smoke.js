@@ -110,6 +110,63 @@ const memberCertificateSignature = await sign(admin.pair.privateKey, memberCerti
 const memberToken = await createSession(memberCertificate, memberCertificateSignature, member);
 const adminToken = await createSession(adminCertificate, adminCertificateSignature, admin);
 
+// Opt-in comparison runs against the local Worker only and counts real HTTP calls.
+const measured = process.env.RELAY_IDLE_PROBE === "1";
+if (measured) assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:/);
+let notifications;
+if (measured) {
+  const { WebSocket } = await import("undici");
+  const socket = new WebSocket(baseUrl.replace(/^http/, "ws") + "/v1/socket", {
+    headers: { Authorization: `Bearer ${memberToken}`, "X-Workspace-Id": adminCertificate.workspaceId },
+  });
+  const waiters = new Map();
+  const received = new Map();
+  socket.addEventListener("message", ({ data }) => {
+    const event = JSON.parse(data);
+    received.set(event.type, event);
+    waiters.get(event.type)?.(event);
+  });
+  const waitFor = async (type) => {
+    if (received.has(type)) return received.get(type);
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`Missing ${type}`)), 3500);
+      waiters.set(type, (event) => { clearTimeout(timeout); resolve(event); });
+    });
+  };
+  const ready = await waitFor("ready");
+  assert.equal(ready.deviceId, memberCertificate.deviceId);
+  const workspaceId = adminCertificate.workspaceId;
+  const read = async () => {
+    const start = performance.now();
+    const response = await request("/v1/p2p/sessions", { workspaceId, token: memberToken });
+    assert.equal(response.status, 200);
+    await response.json();
+    return performance.now() - start;
+  };
+  const report = {};
+  for (const [mode, interval] of [["baseline", 1500], ["candidate", 15000]]) {
+    const durations = [];
+    const until = performance.now() + 16000;
+    while (performance.now() < until) {
+      durations.push(await read());
+      await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(0, until - performance.now()))));
+    }
+    durations.sort((a, b) => a - b);
+    report[mode] = { requests: durations.length, p95Ms: Math.round(durations.at(-1)) };
+  }
+  const offeredAt = performance.now();
+  const offer = await request("/v1/p2p/sessions", {
+    method: "POST", workspaceId, token: adminToken,
+    body: { recipientDeviceId: memberCertificate.deviceId },
+  });
+  assert.equal(offer.status, 201);
+  const offered = (await offer.json()).p2p;
+  assert.equal((await waitFor("p2p-session-ready")).sessionId, offered.sessionId);
+  report.notificationMs = Math.round(performance.now() - offeredAt);
+  report.afterWakeHttpMs = Math.round(await read());
+  console.log("Local idle HTTP probe", JSON.stringify(report));
+  notifications = { waitFor, socket };
+}
 const publicWork = crypto.getRandomValues(new Uint8Array(64));
 const publicWorkSha256 = Buffer.from(
   await crypto.subtle.digest("SHA-256", publicWork),
@@ -142,6 +199,11 @@ response = await request(`/v1/transfers/${transferId}/commit`, {
   body: {},
 });
 assert.equal(response.status, 200);
+
+if (notifications) {
+  assert.equal((await notifications.waitFor("transfer-ready")).transferId, transferId);
+  notifications.socket.close();
+}
 
 for (let attempt = 0; attempt < 5; attempt += 1) {
   response = await request(`/v1/transfers/${transferId}/objects/0`, {
