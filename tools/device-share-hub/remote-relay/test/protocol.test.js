@@ -1093,3 +1093,26 @@ test("relay fails closed for R2 routes before reading or mutating bucket data", 
     enabled: false, reason: "r2_usage_unavailable", accountBillingUsage: null,
   });
 });
+
+
+test("transfer statistics preserve selected months and unknown billing data", async () => {
+  const { relay, storage, token } = await bootstrap({ allowR2DataPlane: false });
+  await storage.put("stats:month:2025-12", { bytes: 321, classAOps: 2 });
+  await storage.put("stats:devices:month:2025-12", { friend: { deviceName: "Friend", bytes: 321 } });
+  await storage.put("stats:r2Active", { bytes: 36, objects: 1 });
+  const read = async month => relay.fetch(await jsonRequest("/v1/stats?month=" + month, {}, token, "GET"));
+  const invalid = await read("2025-13");
+  assert.equal(invalid.status, 400);
+  const past = await (await read("2025-12")).json();
+  assert.equal(past.monthKey, "2025-12");
+  assert.equal(past.month.bytes, 321);
+  assert.equal(past.devices[0].monthBytes, 321);
+  assert.equal(past.r2.activeBytes, 36);
+  assert.equal(past.r2.estimatedCostUsd, null);
+  assert.equal(past.r2.quotas.storageUsageRatio, null);
+  const missing = await (await read("2026-01")).json();
+  assert.equal(missing.month, null);
+  assert.deepEqual(missing.devices, []);
+  assert.equal(missing.r2.activeBytes, 36);
+  assert.equal(missing.r2Protection.accountBillingUsage, null);
+});

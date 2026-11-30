@@ -193,3 +193,22 @@ def test_local_usage_snapshot_does_not_require_cloud_read(tmp_path, monkeypatch)
     assert calls == []
     bridge.get_combined_transfer_stats(include_cloud=True)
     assert calls == [True]
+
+
+def test_local_history_selects_period_without_fabricating_missing_data(tmp_path):
+    history_file = tmp_path / "transfer_stats.json"
+    history_file.write_text(json.dumps({
+        "months": {"2025-12": {"totalBytes": 321, "lanBytes": 321}},
+        "deviceMonths": {"2025-12": {"friend": {"bytes": 321}}},
+    }), encoding="utf8")
+    bridge = RemoteCatalogBridge(state_dir=tmp_path)
+    bridge._cached_cloud_stats = {"monthKey": "2026-11", "month": {"bytes": 100}}
+    history = bridge.get_combined_transfer_stats(month_key="2025-12")
+    assert history["local"]["monthKey"] == "2025-12"
+    assert history["local"]["monthKnown"]
+    assert history["devices"][0]["monthBytes"] == 321
+    assert history["cloud"] is None
+    absent = bridge.get_combined_transfer_stats(month_key="2026-01")
+    assert absent["local"]["month"] == {}
+    assert not absent["local"]["monthKnown"]
+    assert absent["devices"] == []

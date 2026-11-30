@@ -142,7 +142,7 @@ export class WorkspaceRelayCore {
       }
 
       if (method === "GET" && url.pathname === "/v1/stats") {
-        return await this.getStats();
+        return await this.getStats(url.searchParams.get("month"));
       }
       if (method === "POST" && url.pathname === "/v1/stats/channel") {
         return await this.recordChannelStats(request, session);
@@ -1309,8 +1309,11 @@ export class WorkspaceRelayCore {
     return json({ ok: true, status: "ready", batchId, recipientCount: batch.transferIds.length });
   }
 
-  async getStats() {
-    const stats = await buildStatsPayload(this.ctx);
+  async getStats(month) {
+    if (month !== null && !/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/.test(month)) {
+      return problem(400, "invalid_stats_month", "传输统计的月份格式无效");
+    }
+    const stats = await buildStatsPayload(this.ctx, month);
     return json({
       ok: true,
       ...stats,

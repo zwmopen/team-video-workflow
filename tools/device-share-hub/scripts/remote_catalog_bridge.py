@@ -205,11 +205,12 @@ class LocalTransferStatsStore:
                         days.pop(old_k, None)
             self._save_locked()
 
-    def snapshot(self) -> Dict[str, Any]:
+    def snapshot(self, month_key: Optional[str] = None) -> Dict[str, Any]:
         day_k = time.strftime("%Y-%m-%d", time.gmtime())
-        month_k = time.strftime("%Y-%m", time.gmtime())
+        current_month = day_k[:7]
+        month_k = month_key or current_month
         with self._lock:
-            d_devs = self._data.get("deviceDays", {}).get(day_k, {}) or {}
+            d_devs = self._data.get("deviceDays", {}).get(day_k, {}) if month_k == current_month else {}
             m_devs = self._data.get("deviceMonths", {}).get(month_k, {}) or {}
             dev_keys = sorted(set(d_devs.keys()) | set(m_devs.keys()))
             devices: List[Dict[str, Any]] = []
@@ -232,11 +233,13 @@ class LocalTransferStatsStore:
                     "lastActiveAt": int(m.get("lastActiveAt") or d.get("lastActiveAt") or 0),
                 })
             devices.sort(key=lambda x: x["monthBytes"], reverse=True)
+            month = self._data.get("months", {}).get(month_k) or {}
             return {
                 "dayKey": day_k,
                 "monthKey": month_k,
                 "today": dict(self._data.get("days", {}).get(day_k, {})),
-                "month": dict(self._data.get("months", {}).get(month_k, {})),
+                "month": dict(month),
+                "monthKnown": bool(month),
                 "devices": devices,
             }
 
@@ -724,10 +727,13 @@ class RemoteCatalogBridge:
             self._last_error = str(exc)
         return self._cached_cloud_stats
 
-    def get_combined_transfer_stats(self, *, include_cloud: bool = False) -> Dict[str, Any]:
-        local_snap = self.stats_store.snapshot()
+    def get_combined_transfer_stats(self, *, include_cloud: bool = False, month_key: Optional[str] = None) -> Dict[str, Any]:
+        local_snap = self.stats_store.snapshot(month_key)
         # Local usage remains readable when cloud sign-in is slow or unavailable.
-        cloud = self.fetch_cloud_stats() if include_cloud else self._cached_cloud_stats
+        current = local_snap["monthKey"] == local_snap["dayKey"][:7]
+        cloud = self.fetch_cloud_stats() if include_cloud and current else self._cached_cloud_stats
+        if cloud and cloud.get("monthKey") != local_snap["monthKey"]:
+            cloud = None
         merged_by_id: Dict[str, Dict[str, Any]] = {}
         for row in local_snap.get("devices") or []:
             did = str(row.get("deviceId") or "")

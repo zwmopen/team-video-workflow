@@ -8,7 +8,7 @@
 export const MAX_BATCH_RECIPIENTS = 32;
 export const CATALOG_PULL_TTL_MS = 10 * 60 * 1000;
 export const MAX_CATALOG_THUMBS = 1_200;
-export const R2_FREE_STORAGE_BYTES = 10 * 1024 * 1024 * 1024;
+export const R2_FREE_STORAGE_GB_MONTH = 10;
 export const R2_FREE_CLASS_A_OPS = 1_000_000;
 export const R2_FREE_CLASS_B_OPS = 10_000_000;
 
@@ -195,14 +195,15 @@ export async function adjustR2Active(ctx, objDelta, bytesDelta) {
   await ctx.storage.put("stats:r2Active", next);
 }
 
-/** @param {DurableObjectState} ctx */
-export async function buildStatsPayload(ctx) {
+/** @param {DurableObjectState} ctx @param {string|null} selectedMonth */
+export async function buildStatsPayload(ctx, selectedMonth = null) {
   const now = Date.now();
+  const period = selectedMonth ?? monthKey(now);
   const day = /** @type {Record<string, number>} */ (
     (await ctx.storage.get(`stats:day:${todayKey(now)}`)) || {}
   );
   const month = /** @type {Record<string, number>} */ (
-    (await ctx.storage.get(`stats:month:${monthKey(now)}`)) || {}
+    (await ctx.storage.get(`stats:month:${period}`)) || null
   );
   const r2Active = /** @type {{ objects?: number, bytes?: number }} */ (
     (await ctx.storage.get("stats:r2Active")) || { objects: 0, bytes: 0 }
@@ -213,31 +214,16 @@ export async function buildStatsPayload(ctx) {
   const activeBytes = Number(r2Active.bytes || 0) + Number(catalogMeta?.sizeBytes || 0);
   const activeObjects = Number(r2Active.objects || 0) + (catalogMeta ? 1 : 0);
 
-  const classAOps = Number(month.classAOps || 0);
-  const classBOps = Number(month.classBOps || 0);
-  const storageRatio = activeBytes / R2_FREE_STORAGE_BYTES;
-  const classARatio = classAOps / R2_FREE_CLASS_A_OPS;
-  const classBRatio = classBOps / R2_FREE_CLASS_B_OPS;
-
-  const billableStorageGb = Math.max(0, (activeBytes - R2_FREE_STORAGE_BYTES) / (1024 * 1024 * 1024));
-  const billableClassAM = Math.max(0, (classAOps - R2_FREE_CLASS_A_OPS) / 1_000_000);
-  const billableClassBM = Math.max(0, (classBOps - R2_FREE_CLASS_B_OPS) / 1_000_000);
-  const estimatedR2Usd = Number(
-    (billableStorageGb * 0.015 + billableClassAM * 4.5 + billableClassBM * 0.36).toFixed(4),
-  );
-
-  const warnings = [];
-  if (storageRatio >= 0.8) warnings.push(`R2 当前存储已达免费额度 ${(storageRatio * 100).toFixed(1)}%`);
-  if (classARatio >= 0.8) warnings.push(`R2 Class A 请求已达免费额度 ${(classARatio * 100).toFixed(1)}%`);
-  if (classBRatio >= 0.8) warnings.push(`R2 Class B 请求已达免费额度 ${(classBRatio * 100).toFixed(1)}%`);
-
   const devDayMap = /** @type {Record<string, any>} */ (
     (await ctx.storage.get(`stats:devices:day:${todayKey(now)}`)) || {}
   );
   const devMonthMap = /** @type {Record<string, any>} */ (
-    (await ctx.storage.get(`stats:devices:month:${monthKey(now)}`)) || {}
+    (await ctx.storage.get(`stats:devices:month:${period}`)) || {}
   );
-  const allDevIds = new Set([...Object.keys(devDayMap), ...Object.keys(devMonthMap)]);
+  const allDevIds = new Set(Object.keys(devMonthMap));
+  if (period === monthKey(now)) {
+    for (const id of Object.keys(devDayMap)) allDevIds.add(id);
+  }
   const devices = [...allDevIds]
     .map((id) => {
       const d = devDayMap[id] || {};
@@ -262,7 +248,7 @@ export async function buildStatsPayload(ctx) {
 
   return {
     dayKey: todayKey(now),
-    monthKey: monthKey(now),
+    monthKey: period,
     today: {
       transfers: Number(day.transfers || 0),
       objects: Number(day.objects || 0),
@@ -272,7 +258,7 @@ export async function buildStatsPayload(ctx) {
       lanBytes: Number(day.lanBytes || 0),
       usbBytes: Number(day.usbBytes || 0),
     },
-    month: {
+    month: month ? {
       transfers: Number(month.transfers || 0),
       objects: Number(month.objects || 0),
       bytes: Number(month.bytes || 0),
@@ -280,29 +266,29 @@ export async function buildStatsPayload(ctx) {
       p2pBytes: Number(month.p2pBytes || 0),
       lanBytes: Number(month.lanBytes || 0),
       usbBytes: Number(month.usbBytes || 0),
-      classAOpsEst: classAOps,
-      classBOpsEst: classBOps,
+      classAOpsEst: Number(month.classAOps || 0),
+      classBOpsEst: Number(month.classBOps || 0),
       p2pAttempts: Number(month.p2pAttempts || 0),
       p2pConnected: Number(month.p2pConnected || 0),
       r2FallbackCount: Number(month.r2FallbackCount || 0),
-    },
+    } : null,
     r2: {
       activeObjects,
       activeBytes,
       egressFreeNote: "R2 出站下载流量免费（不按 GB 计费）",
       quotas: {
-        storageLimitBytes: R2_FREE_STORAGE_BYTES,
-        storageUsageRatio: Number(storageRatio.toFixed(6)),
+        storageLimitGbMonth: R2_FREE_STORAGE_GB_MONTH,
+        storageUsageRatio: null,
         classALimit: R2_FREE_CLASS_A_OPS,
-        classAUsageRatio: Number(classARatio.toFixed(6)),
+        classAUsageRatio: null,
         classBLimit: R2_FREE_CLASS_B_OPS,
-        classBUsageRatio: Number(classBRatio.toFixed(6)),
+        classBUsageRatio: null,
       },
-      estimatedCostUsd: estimatedR2Usd,
+      estimatedCostUsd: null,
       isEstimate: true,
-      billingNote: "预估费用仅供参考（不含 Workers/DO 超出免费额度部分），实际账单以 Cloudflare 控制台为准",
-      warnings,
-      quotaAlert80: warnings.length > 0,
+      billingNote: "当前仅有项目用量。账号级账期统计尚未验证。",
+      warnings: [],
+      quotaAlert80: false,
     },
     devices,
   };

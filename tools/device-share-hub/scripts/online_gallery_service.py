@@ -5818,14 +5818,17 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/online/transfer-stats":
+            month_key = query.get("month", [None])[0]
+            if month_key is not None and not re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", month_key):
+                return self.send_json(400, {"ok": False, "code": "invalid_stats_month"})
             if self.managed is not None and not self._local_admin_request():
-                self._send_managed_lan_stats()
+                self._send_managed_lan_stats(month_key)
                 return
             if OnlineGalleryHandler.bridge is not None:
                 include_cloud = query.get("includeCloud") == ["1"] and self._local_admin_request()
-                self.send_json(200, OnlineGalleryHandler.bridge.get_combined_transfer_stats(include_cloud=include_cloud))
+                self.send_json(200, OnlineGalleryHandler.bridge.get_combined_transfer_stats(include_cloud=include_cloud, month_key=month_key))
             else:
-                snap = _get_active_transfer_stats_store().snapshot()
+                snap = _get_active_transfer_stats_store().snapshot(month_key)
                 self.send_json(200, {
                     "ok": True,
                     "local": snap,
@@ -8459,8 +8462,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             _save_zhipu_api_key(str(req.get("zhipuApiKey") or ""))
         self.send_json(200, {"ok": True, "engines": _probe_live_engines(force=True)})
 
-    def _send_managed_lan_stats(self) -> None:
-        snapshot = _get_active_transfer_stats_store().snapshot()
+    def _send_managed_lan_stats(self, month_key: Optional[str] = None) -> None:
+        snapshot = _get_active_transfer_stats_store().snapshot(month_key)
         approved = getattr(self, "_stats_device_approved", False)
         devices = snapshot.pop("devices", [])
         if not approved:
