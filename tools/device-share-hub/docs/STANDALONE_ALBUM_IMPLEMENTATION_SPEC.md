@@ -1,4 +1,4 @@
-# 团队工作相册｜独立化实施规格 V14（2026-11-30）
+# 团队工作相册｜独立化实施规格 V15（2026-11-30）
 
 ## 0. 用户确认硬锁：本节为唯一优先验收口径
 
@@ -273,3 +273,25 @@
 - Cloudflare 配置候选：生产常规 invocation logs 关闭（核对现有 wrangler 及实际部署）；高频正常事件日志去除，稀疏聚合指标、错误去重限流、必要安全审计保留；生产诊断采样候选 1%–5%，临时调试有时限，避免假设采样后错误完整。保留账号级 Workers/DO/rows read/write/duration/observability/R2 真实账期计量，与项目级数据分别展示。优先用官方 Analytics 低频统计而非每客户端刷新；确认当前套餐及官方 spending limits 可用性再配置，禁止擅自变更账户、停用其他 Worker 或开启付费。
 - 建议量化门槛（候选，必须测真实）：1PC+2手机、24h 空闲稳定在线、网络断开/差网独立场景；作品规模 0/500/5000/50000 文件与历史任务 0/1000/10000 对照。稳定空闲业务 HTTP/目录/任务轮询为0，Cloudflare 数据库无周期作品/历史全扫；空闲读写量不随文件/历史规模增长。项目正常日目标 Workers <1000、DO计费请求 <1000、rowsRead <10000（不含其他应用；初次注册/重连、活跃工作负载单列），相对现状至少90%下降作为阶段门槛，95–99%为优化目标而非保证。100张图片/一个文件夹批传仅按连接会话协商，统计实际握手、信令、数据面、缓存命中、重复任务、路由状态码、rowsRead/write、日志量、网络与电量；弱网/离线不产生请求风暴。固定同窗口同负载比较候选与生产，所有三端真实设备及 P2P/R2关闭回归通过再提出受控发布。不得以构建通过或短期单元测试宣称生产根治。
 - 参考：LocalSend https://github.com/localsend/protocol ，PairDrop https://github.com/schlagmichdoch/PairDrop/blob/master/docs/faq.md ，Syncthing https://docs.syncthing.net/specs/bep-v1.html ，Cloudflare https://developers.cloudflare.com/durable-objects/best-practices/websockets/ 、https://developers.cloudflare.com/durable-objects/platform/pricing/ 、https://developers.cloudflare.com/workers/observability/logs/workers-logs/ 。借鉴机制而非引入全部依赖。
+
+
+## P20. 开源机制吸收、海量作品索引和可选资源包（P0实施路线）
+
+用户要求吸收 LocalSend、PairDrop、Syncthing 的成熟机制，解决真实云端读取放大，同时避免主包膨胀；几十万张图片必须按需加载，不能因文件数量增长而提高空闲云端消耗。本节不改变已锁定 UI，不新建重复传输引擎，不直接引入三套完整软件。
+
+### 开源参考与映射
+- LocalSend：官方协议 https://github.com/localsend/protocol/blob/main/v1.md 、核心模块说明 https://github.com/localsend/localsend/blob/main/AGENTS.md 。参考 UDP 组播宣布/HTTP单播注册、设备去重、逐网络接口监听、可信 HTTPS 指纹校验、一次传送会话与流式文件。映射现有 OnlineService.java discoveryLoop/httpLoop 和 Windows LAN 服务；保留原授权及 V2 协议，不复制其设备信任模型，不默认实现外部 LocalSend 兼容。断外网的同LAN与USB必须完整可用，禁止使用 Cloudflare 发现。LocalSend 主仓库 Apache-2.0，若直接复用代码须核对具体文件和许可证、NOTICE；机制独立实现优先。
+- PairDrop：上游 https://github.com/schlagmichdoch/PairDrop 、docs/technical-documentation.md、docs/host-your-own.md、docs/faq.md，核对当前实际网络源码与提交后记录引用。参考持久配对、WebSocket信令、ICE/STUN/TURN职责、批量传送及流控；现有 Android WebRTC、Windows libdatachannel、iOS 引擎和 Worker 信令继续使用，先消除逐任务轮询和不必要重建。PairDrop 源码仓库 GPL-3.0（package.json 声明可能不同，须核对具体文件），不直接复制、链接或嵌入 GPL 实现；独立实现公开协议思想。不能接入其公共配对服务或 TURN 未获授权的中继。现有设备签名证书及权限不得降级。
+- Syncthing：官方 BEP https://docs.syncthing.net/specs/bep-v1.html ，文件监听/扫描 https://docs.syncthing.net/users/syncing ，发现 https://docs.syncthing.net/specs/globaldisco-v3.html ，中继 https://docs.syncthing.net/users/relaying.html 。吸收 index ID + 单调递增 sequence、Index Update、块级完整性、流控/临时文件原子提交；不是照搬双向目录同步或自动删除。官方代码 MPL-2.0，如实际引入文件须保留相应许可及源文件义务；当前独立实现机制，不嵌入 Go 运行时或完整 Syncthing。其全球发现和可选 relay 依赖不同服务器而非 Cloudflare，不意味着完全无公共基础设施或保证 NAT 穿透。
+
+### 本地索引和按需浏览
+- Windows 电脑作为目录真源，优先复用现有索引；不足才新增本地 SQLite 表及必要索引，按 workspace/root/category/work ID 和稳定排序键查询。记录 indexEpoch（索引重建时更换）、sequence（单调递增）、变更日志（新增/修改/删除目录项）、文件稳定ID、大小、mtime、内容版本；事务写入，rename识别不安全时按删除+新增元数据处理；文件监听按目录合并防抖、遗漏时本地低优先级重扫，保持真实文件和缓存可恢复。不得在空闲时全量计算文件哈希或缩略图。原始文件不迁移，数据库可重建。
+- P2P/LAN/USB 数据面请求示例（协议名称为设计参考，须兼容现有协议版本）：HELLO/indexEpoch/sequence、LIST_CATEGORIES、LIST_WORKS(category, cursor, limit, snapshotRevision)、LIST_ASSETS(workId, cursor, limit)、GET_THUMBNAILS(batchIds, knownVersion)、GET_ORIGINAL(fileId, expectedVersion, offset)、GET_CHANGES(sinceSequence, limit)、CANCEL、ACK。真实授权按工作区、设备和对象校验；游标须有稳定排序/快照或冲突重试，不能由任意路径读取磁盘。增量游标失效后仅重新分页获取所需范围。变更记录有保留上限，禁止无界积累；删除记录只使缓存失效，不自动删除用户本地原图。
+- 手机列表虚拟化：首屏只取必要分类/作品元数据，建议每页30–60套（实测调整），进入作品再取图片列表，缩略图仅视口+有限预取（建议1屏），图片滑出快速滚动取消尚未开始的低优先级请求；相同ID+版本 single-flight 去重；仅点击高清/保存时拉原图。缓存使用可回收磁盘 LRU、内存上限、解码尺寸与并发上限，按设备/workspace/文件版本隔离；默认预算候选 256MB 磁盘/32MB 解码内存，实际按设备测试调整，不限制原作品目录，不删用户已保存文件。断网显示缓存及更新时间，未缓存不反复重试。
+- 不将全部目录、缩略图、原图上传 R2（默认关闭）；现有 relay-core.js catalog manifest、thumb、pull 路由必须迁移或提供兼容的按需 P2P 数据面，禁用时不隐式调用旧云路径。现有历史/活动队列/到期扫描热点按 P19 优先修复；仅缓存15秒不是最终方案。
+- 验收以0/500/5000/50000/300000张模拟或真实非敏感数据测试：冷启动与增量索引耗时、CPU/RAM、SQLite与缓存大小、首屏/滚动延迟、请求数与字节、断线恢复、同页重复请求、缓存命中、读取权限、原图哈希。空闲云端流量与作品规模解耦；30万张只新增10张时不重传全目录；50张/100张批传按连接复用，区别 ICE 重连。实际指标与基线报告，不承诺未经测量的性能。
+
+### 无 Cloudflare 可选路径与安装包
+- 保证纯局域网/USB 核心不依赖外网或可选包；现有连接开关关闭 P2P 与 R2 后可直接使用纯LAN/USB。跨网发现可选自建信令（需公网可达的服务器）或已验证可达的固定地址/VPN组网（另行明确授权和依赖）；无需 Cloudflare 不等于无需任何可达性/发现基础设施。Syncthing 自身默认可借助公共发现与中继，禁用中继后可能无法在严格 NAT 下连通；不擅自增加公共服务调用、端口暴露或收费TURN。
+- 轻量索引、分页、增量、局域网发现、弱网治理为主程序必须具备的基础功能，不设为插件；已存在 WebRTC 优先复用，只有实际包体归因证明收益且不影响必需能力时才提出拆分。可选资源包候选为 Windows 独立自建信令服务、独立完整文件同步引擎（仅确有备份/同步需求时）、非核心重量级图像加工资源。不把外部可执行程序塞入所有端的基础包，不默认启动或下载；iOS 不承诺运行时动态原生代码插件，Android 同样遵从分发与签名约束。可选包明确功能、版本、平台、下载/安装后尺寸、依赖、许可、签名/校验、启停、卸载、资源上限及隔离数据；不能绕过权限或自动同步删除。第三方参考仓库不计入产品包体；用已有 audit-package-size.py 对每端实际产物做改造前后压缩/安装大小归因，未实测不报增量。
+- 实施顺序：先 P0 活跃队列和到期索引、事件驱动与R2保护；再本地目录分页/增量与P2P数据面；再手机虚拟化缓存和大库压力测试；最后评估可选自建信令/组网与模块拆包。执行者首先合并审阅 #44/#45 候选与最新 main，避免重复主实现。当前只完成开源研究及实施任务文档，未执行代码移植、未完成真实安装包测量及生产改造；PC桥离线，不视为本地任务已派发。
