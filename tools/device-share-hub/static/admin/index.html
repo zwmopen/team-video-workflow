@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>团队工作相册</title>
+<style>
+:root{
+  font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+  --bg:#f3f4f5;--card:#fff;--ink:#242628;--soft:#eceef0;--active:#dfe2e5;--line:#e4e6e9;--muted:#6b7077;--green:#34a36f;--red:#b45d5d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink)}
+body.dark{--bg:#222326;--card:#2d2e32;--ink:#edf0f2;--soft:#37393e;--active:#494c51;--line:#414348;--muted:#b0b4bb}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;border-radius:10px;background:var(--soft);padding:9px 12px}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:2px solid var(--green)}
+input,select{border:1px solid var(--line);border-radius:9px;background:var(--card);padding:9px 11px;min-width:0}
+h2,h3,p{margin:0}
+h2{font-size:18px}
+small,.muted{color:var(--muted);font-size:12px}
+.wrap{max-width:1600px;margin:auto;padding:18px}
+body.embedded .wrap{padding:10px}
+.panel{border:1px solid var(--line);border-radius:18px;background:var(--card);overflow:hidden}
+.row{display:flex;align-items:center;gap:10px}
+.spacer{flex:1;min-width:0}
+.header{padding:18px;border-bottom:1px solid var(--line)}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px}
+.selected{background:var(--active);font-weight:600}
+.body{padding:18px;min-height:520px}
+.ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex:none}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:5px}
+.off{background:#a5a8ae}
+.err{background:var(--red)}
+.badge{color:white;background:#c94b4b;border-radius:100px;font-size:11px;padding:2px 6px}
+.card{border:1px solid var(--line);border-radius:14px;padding:13px;margin:9px 0}
+.iconbox{width:44px;height:44px;background:var(--soft);border-radius:12px;display:grid;place-items:center;flex:none}
+.perm{width:108px;display:flex;align-items:center;justify-content:center;gap:5px}
+.rw{background:#e8f4ed;color:#34a36f}
+.ban{background:#f7e9e9;color:var(--red)}
+.menu{width:156px;margin:6px 0 0 auto;border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:0 6px 16px #0000000d;background:var(--card)}
+.menu button{width:100%;display:flex;align-items:center;gap:8px;background:transparent;text-align:left}
+.menu .selected{background:var(--soft)}
+.transfer{display:grid;grid-template-columns:minmax(145px,1fr) minmax(0,2.5fr);gap:18px;margin-top:15px}
+.drop{border:1px dashed #b6bbc1;background:var(--bg);border-radius:14px;min-height:220px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:10px}
+.drop.dragover{border-color:var(--green);background:rgba(52,163,111,.08)}
+.drop .ico{width:34px;height:34px}
+.devices{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:8px;max-height:420px;overflow:auto;padding:2px}
+.devices.list{grid-template-columns:1fr}
+.device{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;background:var(--bg);border:1px solid var(--line);border-radius:12px;min-height:94px;padding:10px;cursor:pointer;min-width:0;user-select:none}
+.device.dragover{border-color:var(--green);box-shadow:0 0 0 2px rgba(52,163,111,.25)}
+.device .ico{width:24px;height:24px}
+.device strong{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+.device.on{background:#e8f4ed;border-color:#34a36f;color:#247748}
+.devices.list .device{flex-direction:row;justify-content:flex-start;min-height:48px}
+.dark .rw,.dark .device.on{background:#263c32;color:#76c89b}
+.dark .ban{background:#472e32;color:#e69a9a}
+.pill{border-radius:999px}
+.line{display:flex;align-items:center;gap:10px;min-height:49px;padding:10px 0;border-bottom:1px solid var(--line)}
+.line:last-child{border:0}
+.switch{width:44px;height:26px;border-radius:13px;background:#c1c4c8;position:relative;padding:0;flex:none}
+.switch:after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;background:white;border-radius:50%;transition:transform .15s}
+.switch.on{background:#34c759}
+.switch.on:after{transform:translateX(18px)}
+.switch[disabled]{opacity:.55;cursor:wait}
+.sep{height:1px;background:var(--line);margin:18px 0}
+.bar{height:5px;background:var(--soft);border-radius:10px;overflow:hidden;margin-top:6px}
+.bar i{display:block;width:0;height:100%;background:var(--green);transition:width .18s}
+.overlay{position:fixed;inset:0;background:#0004;display:grid;place-items:center;padding:18px;z-index:20}
+.dialog{background:var(--card);width:min(100%,410px);border-radius:16px;padding:17px;box-shadow:0 8px 24px #0002;max-height:85vh;overflow:auto}
+.dialog h3{margin-bottom:12px}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#25272a;color:white;border-radius:10px;padding:10px 15px;z-index:30}
+.footer{border-top:1px solid var(--line);padding:10px 18px;color:var(--muted);font-size:12px}
+.empty{border:1px dashed var(--line);border-radius:14px;padding:28px 14px;text-align:center;color:var(--muted);margin-top:12px}
+@media(max-width:700px){
+  .wrap{padding:8px}
+  .header,.body{padding:12px}
+  .transfer{grid-template-columns:minmax(95px,1fr) minmax(0,2fr);gap:8px}
+  .devices{grid-template-columns:repeat(auto-fill,minmax(94px,1fr))}
+  .device{padding:6px}
+  .perm{width:94px}
+  .card{padding:9px}
+  .row{gap:6px}
+}
+</style>
+</head>
+<body>
+<div class="wrap"><main class="panel" id="app"></main></div>
+<div id="modal"></div>
+<script>
+const CSRF_TOKEN = "__ADMIN_CSRF__";
+const $=id=>document.getElementById(id);
+const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths={
+  phone:'M7 2h10v20H7z M10 18h4',
+  image:'M3 3h18v18H3z M3 16l6-6 4 4 3-3 5 5 M15 7h.01',
+  right:'M9 5l7 7-7 7',
+  down:'M5 9l7 7 7-7',
+  check:'M4 12l5 5L20 6',
+  edit:'M4 20l4-1L20 7l-4-4L4 15z M14 5l4 4',
+  eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6',
+  ban:'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M5 5l14 14',
+  folder:'M3 6h7l2 2h9v12H3z',
+  upload:'M12 17V3 M7 8l5-5 5 5 M3 15v6h18v-6',
+  grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  list:'M4 5h16 M4 12h16 M4 19h16',
+  file:'M5 2h9l5 5v15H5z M14 2v6h5 M8 13h8 M8 17h8',
+  download:'M12 3v14 M7 12l5 5 5-5 M3 18v3h18v-3'
+};
+const ic=n=>'<svg class="ico" viewBox="0 0 24 24"><path d="'+paths[n]+'"/></svg>';
+
+const tabs=['权限管理','文件传送','日志','设置'];
+const PERM_LABELS={unconfirmed:'确认',rw:'可读可写',ro:'只读',banned:'禁止'};
+const LOG_FILTERS=[['all','全部'],['device','设备'],['transfer','传送'],['change','修改'],['runtime','运行']];
+const LOG_CAT_LABEL={device:'设备',transfer:'传送',change:'修改',runtime:'运行'};
+
+let tab=0,openId='',grid=true,query='',selected=new Set(),logCat='all',logQuery='',adv=false;
+let pendingFiles=[]; // [{name, relName, file}]
+let devices=[],transfers=[],logs=[],settings={},serviceInfo={ok:true,port:45835,ip:'127.0.0.1',totalWorks:0,profile:'folders'};
+let busyKeys=new Set(),backupPreview=null,backupRaw=null;
+
+if(new URLSearchParams(location.search).get('embedded')==='1'){document.body.classList.add('embedded')}
+try{if(localStorage.getItem('dsh_admin_dark')==='1')document.body.classList.add('dark')}catch{}
+window.addEventListener('message',e=>{
+  if(e.data&&e.data.type==='THEME_CHANGE'){
+    const dark=String(e.data.theme||e.data.resolvedTheme||'').includes('dark');
+    document.body.classList.toggle('dark',dark);
+  }
+});
+
+function toast(s){
+  let t=document.createElement('div');
+  t.className='toast';
+  t.textContent=s;
+  document.body.append(t);
+  setTimeout(()=>t.remove(),2200);
+}
+function closeM(){$('modal').innerHTML='';backupPreview=null;backupRaw=null}
+function modal(t,b){$('modal').innerHTML='<div class="overlay" onclick="if(event.target===this)closeM()"><div class="dialog"><h3>'+E(t)+'</h3>'+b+'</div></div>'}
+
+async function api(path,opts={}){
+  const headers={'X-CSRF-Token':CSRF_TOKEN,...(opts.headers||{})};
+  const resp=await fetch(path,{...opts,headers});
+  const data=await resp.json().catch(()=>({ok:false,error:'响应解析失败'}));
+  if(!resp.ok||data.ok===false){
+    throw new Error(data.error||data.message||('HTTP '+resp.status));
+  }
+  return data;
+}
+
+async function loadState(refreshPhones=false){
+  try{
+    const [devRes,txRes,logRes,setRes]=await Promise.all([
+      api('/api/admin/devices'+(refreshPhones?'?refresh=1':'')),
+      api('/api/admin/transfers'),
+      api('/api/admin/logs?category='+encodeURIComponent(logCat)+'&q='+encodeURIComponent(logQuery)),
+      api('/api/admin/settings')
+    ]);
+    devices=devRes.devices||[];
+    transfers=txRes.tasks||[];
+    logs=logRes.events||[];
+    settings=setRes.settings||{};
+    serviceInfo=setRes.service||serviceInfo;
+    // prune selected offline/removed
+    const onlineIds=new Set(devices.filter(d=>d.online).map(d=>d.deviceId));
+    selected=new Set([...selected].filter(id=>onlineIds.has(id)));
+  }catch(err){
+    serviceInfo={...serviceInfo,ok:false,error:err.message};
+  }
+  render();
+}
+
+function header(){
+  const pendingTotal=devices.reduce((a,d)=>a+(Number(d.pendingCount)||0),0);
+  const dotCls=serviceInfo.ok?'dot':'dot err';
+  const statusTxt=serviceInfo.ok?(settings.library_enabled===false?'相册已停 · 传送可用':'服务运行中'):('服务异常 · '+(serviceInfo.error||'未连接'));
+  return '<header class="header"><div class="row">'+ic('image')+'<b>团队工作相册</b><span class="spacer"></span><small><i class="'+dotCls+'"></i>'+E(statusTxt)+'</small></div><div class="tabs">'+tabs.map((t,i)=>'<button class="'+(tab===i?'selected':'')+'" onclick="switchTab('+i+')">'+t+(i===0&&pendingTotal>0?' <span class="badge">'+pendingTotal+'</span>':'')+'</button>').join('')+'</div></header>';
+}
+
+function switchTab(i){
+  tab=i;
+  openId='';
+  render();
+  loadState(i===0||i===1);
+}
+
+function permClass(p){return p==='rw'?'rw':p==='banned'?'ban':''}
+
+async function setPerm(deviceId,perm){
+  try{
+    await api('/api/admin/devices/'+encodeURIComponent(deviceId)+'/permission',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({permission:perm})
+    });
+    openId='';
+    toast('已设为「'+PERM_LABELS[perm]+'」');
+    await loadState(false);
+  }catch(err){
+    toast('权限更新失败：'+err.message);
+  }
+}
+
+function auth(){
+  const onlineCount=devices.filter(d=>d.online).length;
+  const listHtml=devices.length?devices.map(d=>{
+    const perm=d.permission||'unconfirmed';
+    const isOpen=openId===d.deviceId;
+    return '<div class="card"><div class="row"><span class="iconbox">'+ic('phone')+'</span><div class="spacer"><div class="row"><b>'+E(d.displayName||d.originalName)+'</b>'+(d.pendingCount?'<span class="badge">'+d.pendingCount+'</span>':'')+'</div><small><i class="dot '+(!d.online?'off':'')+'"></i>'+(d.online?'在线':'离线')+' · '+E(d.shortId)+(d.alias&&d.alias!==d.originalName?' · 原名 '+E(d.originalName):'')+'</small></div><button class="perm '+permClass(perm)+'" onclick="openId=openId===\''+E(d.deviceId)+'\'?\'\':\''+E(d.deviceId)+'\';render()">'+(perm==='unconfirmed'?'确认':E(PERM_LABELS[perm])+ic('down'))+'</button></div>'+(isOpen?'<div class="menu">'+[['rw','edit'],['ro','eye'],['banned','ban']].map(([p,ico])=>'<button class="'+permClass(p)+' '+(perm===p?'selected':'')+'" onclick="setPerm(\''+E(d.deviceId)+'\',\''+p+'\')">'+ic(ico)+E(PERM_LABELS[p])+'<span class="spacer"></span>'+(perm===p?ic('check'):'')+'</button>').join('')+'</div>':'')+'</div>';
+  }).join(''):'<div class="empty">暂未发现手机设备。请确认手机打开「团队工作相册」并连接同一局域网或 USB。</div>';
+  return '<div class="row"><h2>设备列表</h2><span class="spacer"></span><small>'+onlineCount+' 台在线</small><button style="padding:5px 10px" onclick="loadState(true)">刷新</button></div>'+listHtml;
+}
+
+function visibleDevices(){
+  const q=query.trim().toLowerCase();
+  return devices.filter(d=>d.online&&(!q||(d.displayName+d.originalName+d.shortId).toLowerCase().includes(q)));
+}
+
+function openRename(deviceId){
+  const d=devices.find(x=>x.deviceId===deviceId);
+  if(!d)return;
+  modal('重命名设备','<input id="aliasInput" value="'+E(d.displayName||d.originalName)+'" style="width:100%"><p class="muted" style="margin:8px 0">本机备注 · 原名 '+E(d.originalName)+'</p><div class="row"><button onclick="closeM()">取消</button><button onclick="saveAlias(\''+E(d.deviceId)+'\',\'\')">恢复原名</button><span class="spacer"></span><button class="selected" onclick="saveAlias(\''+E(d.deviceId)+'\',$(\'aliasInput\').value)">确定</button></div>');
+  setTimeout(()=>$('aliasInput')?.focus(),20);
+}
+
+async function saveAlias(deviceId,alias){
+  try{
+    await api('/api/admin/devices/'+encodeURIComponent(deviceId)+'/alias',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({alias:String(alias||'').trim()})
+    });
+    closeM();
+    toast(alias.trim()?'已保存本机设备备注':'已恢复设备原名');
+    await loadState(false);
+  }catch(err){
+    toast('重命名失败：'+err.message);
+  }
+}
+
+function contextDevice(deviceId,e){
+  e.preventDefault();
+  modal('设备操作','<button class="row" style="width:100%" onclick="openRename(\''+E(deviceId)+'\')">'+ic('edit')+' 重命名设备</button>');
+}
+
+async function collectDataTransfer(dt){
+  const out=[];
+  const items=dt&&dt.items?Array.from(dt.items):[];
+  async function walkEntry(entry,prefix){
+    if(entry.isFile){
+      await new Promise(res=>entry.file(f=>{out.push({name:f.name,relName:prefix?prefix+'/'+f.name:f.name,file:f});res()},res));
+    }else if(entry.isDirectory){
+      const reader=entry.createReader();
+      const readAll=()=>new Promise(res=>reader.readEntries(res,()=>res([])));
+      let batch=await readAll();
+      while(batch.length){
+        for(const child of batch)await walkEntry(child,prefix?prefix+'/'+entry.name:entry.name);
+        batch=await readAll();
+      }
+    }
+  }
+  if(items.some(it=>typeof it.webkitGetAsEntry==='function')){
+    for(const it of items){
+      const entry=it.webkitGetAsEntry();
+      if(entry)await walkEntry(entry,'');
+    }
+  }
+  if(!out.length&&dt&&dt.files){
+    for(const f of Array.from(dt.files)){
+      out.push({name:f.name,relName:f.webkitRelativePath||f.name,file:f});
+    }
+  }
+  return out;
+}
+
+function takeFileList(fileList){
+  pendingFiles=Array.from(fileList||[]).map(f=>({name:f.name,relName:f.webkitRelativePath||f.name,file:f}));
+  render();
+}
+
+async function dropOnCommon(e){
+  e.preventDefault();
+  e.currentTarget.classList.remove('dragover');
+  pendingFiles=await collectDataTransfer(e.dataTransfer);
+  render();
+}
+
+async function dropOnDevice(e,deviceId){
+  e.preventDefault();
+  e.currentTarget.classList.remove('dragover');
+  const dropped=await collectDataTransfer(e.dataTransfer);
+  if(!dropped.length)return;
+  pendingFiles=dropped;
+  selected=new Set([deviceId]);
+  await sendFilesToSelected();
+}
+
+function formatBytes(n){
+  if(n<1024)return n+' B';
+  if(n<1024*1024)return (n/1024).toFixed(1)+' KB';
+  if(n<1024*1024*1024)return (n/1048576).toFixed(1)+' MB';
+  return (n/1073741824).toFixed(2)+' GB';
+}
+
+async function sendFilesToSelected(){
+  if(!pendingFiles.length||!selected.size)return;
+  const targets=[...selected];
+  const filesPayload=[];
+  try{
+    for(const item of pendingFiles){
+      const buf=await item.file.arrayBuffer();
+      const bytes=new Uint8Array(buf);
+      let bin='';
+      for(let i=0;i<bytes.length;i+=8192){bin+=String.fromCharCode(...bytes.subarray(i,i+8192))}
+      filesPayload.push({name:item.name,relName:item.relName,size:item.file.size,dataB64:btoa(bin)});
+    }
+    await api('/api/admin/transfers/send',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({targetIds:targets,files:filesPayload,channel:'LAN'})
+    });
+    toast('已加入传送队列（'+targets.length+' 台设备）');
+    pendingFiles=[];
+    await loadState(false);
+  }catch(err){
+    toast('发起传送失败：'+err.message);
+  }
+}
+
+async function cancelTask(taskId){
+  try{await api('/api/admin/transfers/'+encodeURIComponent(taskId)+'/cancel',{method:'POST'});await loadState(false)}
+  catch(err){toast('取消失败：'+err.message)}
+}
+async function retryTask(taskId){
+  try{await api('/api/admin/transfers/'+encodeURIComponent(taskId)+'/retry',{method:'POST'});await loadState(false)}
+  catch(err){toast('重试失败：'+err.message)}
+}
+
+function selectOne(id){selected.has(id)?selected.delete(id):selected.add(id);updateTransferDOM()}
+function selectAll(){
+  const vis=visibleDevices();
+  if(vis.length&&vis.every(d=>selected.has(d.deviceId)))vis.forEach(d=>selected.delete(d.deviceId));
+  else vis.forEach(d=>selected.add(d.deviceId));
+  updateTransferDOM();
+}
+function deviceCardsHtml(){
+  const vis=visibleDevices();
+  if(!vis.length)return '<div class="empty" style="grid-column:1/-1">当前没有在线设备</div>';
+  return vis.map(d=>'<div class="device '+(selected.has(d.deviceId)?'on':'')+'" tabindex="0" title="'+E(d.displayName)+'（原名 '+E(d.originalName)+'）· 右键重命名" onclick="selectOne(\''+E(d.deviceId)+'\')" onkeydown="if(event.key===\'Enter\')selectOne(\''+E(d.deviceId)+'\')" oncontextmenu="contextDevice(\''+E(d.deviceId)+'\',event)" ondragover="event.preventDefault();this.classList.add(\'dragover\')" ondragleave="this.classList.remove(\'dragover\')" ondrop="dropOnDevice(event,\''+E(d.deviceId)+'\')">'+ic('phone')+'<strong>'+E(d.displayName)+'</strong><small><i class="dot"></i>在线</small></div>').join('');
+}
+function updateTransferDOM(){
+  if($('devices'))$('devices').innerHTML=deviceCardsHtml();
+  if($('count'))$('count').textContent='已选 '+selected.size+' 台';
+  if($('send')){
+    $('send').textContent='发送至已选设备 ('+selected.size+')';
+    $('send').disabled=!pendingFiles.length||!selected.size;
+  }
+}
+
+function transfer(){
+  const onlineCount=devices.filter(d=>d.online).length;
+  const fileText=pendingFiles.length?(pendingFiles.slice(0,3).map(f=>f.relName).join('、')+(pendingFiles.length>3?' 等 '+pendingFiles.length+' 项':'')):'尚未选择文件';
+  const queueHtml=transfers.length?transfers.map(t=>{
+    const targetsTxt=(t.targets||[]).map(x=>x.name).join('、');
+    const stLabel=t.status==='completed'?'已完成':t.status==='failed'?('失败：'+(t.error||'未知错误')):t.status==='cancelled'?'已取消':t.status==='running'?'传送中':'排队中';
+    const spd=t.speedBps>0?(' · '+formatBytes(t.speedBps)+'/s'):'';
+    return '<div class="card" style="padding:10px 12px"><div class="row">'+ic('file')+'<div class="spacer"><b>'+E(t.fileName)+'</b><p class="muted">'+E(targetsTxt)+' · '+E(t.channel||'LAN')+' · '+formatBytes(t.totalBytes||0)+spd+' · '+E(stLabel)+'</p><div class="bar"><i style="width:'+Math.min(100,t.progressPct||0)+'%;'+(t.status==='failed'?'background:var(--red)':'')+'"></i></div></div><b>'+(t.progressPct||0)+'%</b>'+(t.status==='running'||t.status==='queued'?'<button style="padding:5px 9px" onclick="cancelTask(\''+E(t.taskId)+'\')">取消</button>':(t.status==='failed'||t.status==='cancelled'?'<button style="padding:5px 9px" onclick="retryTask(\''+E(t.taskId)+'\')">重试</button>':''))+'</div></div>';
+  }).join(''):'<div class="drop" style="min-height:95px"><small>暂无传送任务，可拖入文件或拖到右侧设备</small></div>';
+
+  return '<div class="row"><h2>文件传送</h2><span class="spacer"></span><small>'+onlineCount+' 台设备在线</small><button style="padding:5px 10px" onclick="loadState(true)">扫描设备</button></div><div class="transfer"><div><div class="drop" ondragover="event.preventDefault();this.classList.add(\'dragover\')" ondragleave="this.classList.remove(\'dragover\')" ondrop="dropOnCommon(event)">'+ic('upload')+'<b>拖入文件</b><small>支持文件或文件夹</small><div class="row"><button class="pill" onclick="$(\'pick\').click()">选择文件</button><button class="pill" onclick="$(\'pickDir\').click()">选文件夹</button></div><input id="pick" type="file" multiple hidden onchange="takeFileList(this.files)"><input id="pickDir" type="file" webkitdirectory directory multiple hidden onchange="takeFileList(this.files)"><small>'+E(fileText)+'</small></div><p class="muted" style="margin:10px 0">选择右侧设备后发送，或直接拖到设备卡片</p><button id="send" style="width:100%" '+(!pendingFiles.length||!selected.size?'disabled':'')+' onclick="sendFilesToSelected()">发送至已选设备 ('+selected.size+')</button></div><div><div class="row"><b>在线设备</b><span class="spacer"></span><button class="'+(grid?'selected':'')+'" onclick="grid=true;render()">'+ic('grid')+'</button><button class="'+(!grid?'selected':'')+'" onclick="grid=false;render()">'+ic('list')+'</button></div><input style="width:100%;margin:9px 0" placeholder="搜索设备" value="'+E(query)+'" oninput="query=this.value;updateTransferDOM()"><div class="row" style="margin-bottom:7px"><button onclick="selectAll()">全选 / 取消全选</button><span class="spacer"></span><small id="count">已选 '+selected.size+' 台</small></div><div id="devices" class="devices '+(!grid?'list':'')+'">'+deviceCardsHtml()+'</div></div></div><div class="sep"></div><div class="row"><b>传送队列</b><span class="spacer"></span><small>'+(transfers.length?transfers.length+' 条记录':'暂无传送任务')+'</small></div><div style="margin-top:12px">'+queueHtml+'</div>';
+}
+
+async function exportLogs(){
+  try{
+    const data=await api('/api/admin/logs/export');
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+    a.download='album-diagnostic-logs.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('已导出脱敏诊断日志');
+  }catch(err){toast('导出日志失败：'+err.message)}
+}
+
+function logpage(){
+  return '<div class="row"><h2>运行日志</h2><span class="spacer"></span><button onclick="exportLogs()" title="导出脱敏诊断日志">'+ic('download')+'</button></div><div class="row" style="margin:12px 0;flex-wrap:wrap">'+LOG_FILTERS.map(([v,lbl])=>'<button class="pill '+(logCat===v?'selected':'')+'" onclick="logCat=\''+v+'\';loadState(false)">'+lbl+'</button>').join('')+'<span class="spacer"></span><input style="width:200px" placeholder="搜索日志" value="'+E(logQuery)+'" oninput="logQuery=this.value" onkeydown="if(event.key===\'Enter\')loadState(false)"></div>'+(logs.length?logs.map(l=>'<div class="line"><div class="spacer"><small>'+E(l.time)+' · '+E(LOG_CAT_LABEL[l.category]||l.category)+(l.deviceId?' · '+E(l.deviceId):'')+'</small><p style="margin-top:4px">'+E(l.message)+'</p>'+(l.detail?'<small>'+E(l.detail)+'</small>':'')+'</div><small>'+E(l.status)+'</small></div>').join(''):'<div class="empty">当前筛选条件下暂无日志</div>');
+}
+
+async function saveSetting(patch,keyForBusy){
+  if(keyForBusy&&busyKeys.has(keyForBusy))return;
+  if(keyForBusy)busyKeys.add(keyForBusy);
+  render();
+  try{
+    const res=await api('/api/admin/settings',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(patch)
+    });
+    settings=res.settings||settings;
+    serviceInfo=res.service||serviceInfo;
+    toast('设置已保存并生效');
+  }catch(err){
+    toast('保存失败：'+err.message);
+    await loadState(false);
+  }finally{
+    if(keyForBusy)busyKeys.delete(keyForBusy);
+    render();
+  }
+}
+
+async function pickFolder(field){
+  try{
+    const res=await api('/api/admin/pick-folder',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({field,current:settings[field]||''})
+    });
+    if(res.selected){
+      await saveSetting({[field]:res.selected},field);
+    }
+  }catch(err){toast('选择目录失败：'+err.message)}
+}
+
+function sw(t,k,d){
+  const on=Boolean(settings[k]);
+  const busy=busyKeys.has(k);
+  return '<div class="line"><div class="spacer"><b>'+t+'</b><p class="muted" style="margin-top:4px">'+d+'</p></div><button class="switch '+(on?'on':'')+'" '+(busy?'disabled':'')+' role="switch" aria-checked="'+on+'" aria-label="'+t+'" onclick="saveSetting({\''+k+'\':'+(!on)+'},\''+k+'\')"></button></div>';
+}
+
+function openBackupModal(){
+  modal('备份本机设置','<p class="muted">仅导出本机设置、目录路径、设备别名与授权关系；不包含日志、传输历史、作品文件或缓存。</p><div class="row" style="margin-top:14px"><button onclick="doExportBackup()">保存备份</button><button onclick="$(\'importPick\').click()">导入备份</button><input id="importPick" type="file" accept=".json,application/json" hidden onchange="handleBackupFile(this.files[0])"></div><div id="backupPreviewBox" style="margin-top:12px"></div>');
+}
+
+async function doExportBackup(){
+  try{
+    const data=await api('/api/admin/backup/export',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(data.backup,null,2)],{type:'application/json'}));
+    a.download='album-settings-backup.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('设置备份已保存');
+    closeM();
+  }catch(err){toast('导出备份失败：'+err.message)}
+}
+
+async function handleBackupFile(file){
+  if(!file)return;
+  try{
+    backupRaw=JSON.parse(await file.text());
+    const pv=await api('/api/admin/backup/import',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({preview:true,backup:backupRaw})
+    });
+    backupPreview=pv;
+    const box=$('backupPreviewBox');
+    if(!box)return;
+    const missing=pv.missingPaths||[];
+    box.innerHTML='<div class="card" style="margin:6px 0"><p><b>差异预览</b> · 差异 '+pv.diffs.length+' 项 · 别名 '+pv.aliasCount+' · 授权 '+pv.authCount+'</p>'+(pv.remoteNotice?'<p class="muted" style="margin-top:6px">'+E(pv.remoteNotice)+'</p>':'')+(missing.length?'<div style="margin-top:8px"><small style="color:var(--red)">以下原路径在本机不存在，请填新路径：</small>'+missing.map(m=>'<input id="ov_'+m.field+'" placeholder="'+E(m.field==='root'?'新的成品库目录':'新的接收目录')+'" style="width:100%;margin-top:6px">').join('')+'</div>':'')+'<div class="row" style="margin-top:12px"><button onclick="closeM()">取消</button><span class="spacer"></span><button class="selected" onclick="confirmImportBackup()">确认导入并应用</button></div></div>';
+  }catch(err){
+    toast('备份校验失败：'+err.message);
+  }
+}
+
+async function confirmImportBackup(){
+  if(!backupRaw)return;
+  const overrides={};
+  if($('ov_root'))overrides.root=$('ov_root').value;
+  if($('ov_receive_dir'))overrides.receive_dir=$('ov_receive_dir').value;
+  try{
+    await api('/api/admin/backup/import',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({apply:true,backup:backupRaw,overrides})
+    });
+    closeM();
+    toast('设置备份已导入并生效');
+    await loadState(false);
+  }catch(err){
+    toast('导入失败：'+err.message);
+  }
+}
+
+function toggleDark(){
+  const dark=!document.body.classList.contains('dark');
+  document.body.classList.toggle('dark',dark);
+  try{localStorage.setItem('dsh_admin_dark',dark?'1':'0')}catch{}
+  render();
+}
+
+function settingsPage(){
+  const prof=settings.profile||'folders';
+  return '<h2>基础设置</h2><div style="max-width:750px">'
+    +'<label style="display:block;margin:13px 0">设备名称<input style="display:block;width:100%;margin-top:7px" value="'+E(settings.device_name||'')+'" onchange="saveSetting({device_name:this.value},\'device_name\')"></label>'
+    +sw('在线相册','library_enabled','允许授权设备读取成品库（关闭后独立文件传送仍可用）')
+    +'<label style="display:block;margin:13px 0">成品库路径<div class="row" style="margin-top:7px"><input style="flex:1" value="'+E(settings.root||'')+'" onchange="saveSetting({root:this.value},\'root\')"><button onclick="pickFolder(\'root\')" title="选择目录">'+ic('folder')+'</button></div></label>'
+    +'<label style="display:block;margin:13px 0">文件接收目录<div class="row" style="margin-top:7px"><input style="flex:1" value="'+E(settings.receive_dir||'')+'" onchange="saveSetting({receive_dir:this.value},\'receive_dir\')"><button onclick="pickFolder(\'receive_dir\')" title="选择目录">'+ic('folder')+'</button></div></label>'
+    +sw('开机自启','autostart','电脑启动后自动运行后台服务')
+    +sw('服务保活','keep_alive','异常退出后有界自动恢复（手动停止不会误拉起）')
+    +sw('远程连接','remote_bridge','允许跨网络设备经已配置信令连接')
+    +'<div class="line" style="cursor:pointer" onclick="openBackupModal()"><span class="iconbox">'+ic('file')+'</span><div class="spacer"><b>备份本机设置</b><p class="muted">路径、设备授权及功能偏好（导出或导入）</p></div>'+ic('right')+'</div>'
+    +'<div class="line" style="cursor:pointer" onclick="adv=!adv;render()">高级设置<span class="spacer"></span>'+ic(adv?'down':'right')+'</div>'
+    +(adv?'<div style="padding:8px 0 4px 8px">'
+      +'<div class="line"><span class="spacer"><b>成品库模式</b><p class="muted">通用两级目录或旧业务工作流兼容</p></span><select onchange="saveSetting({profile:this.value},\'profile\')"><option value="folders" '+(prof==='folders'?'selected':'')+'>通用两级目录</option><option value="legacy" '+(prof==='legacy'?'selected':'')+'>旧业务兼容模式</option></select></div>'
+      +'<div class="line"><span class="spacer"><b>网络与连接策略</b><p class="muted">默认 USB → 局域网 → P2P（R2 默认关闭）</p></span><select onchange="saveSetting({network_policy:this.value},\'network_policy\')"><option value="auto" '+(settings.network_policy==='auto'?'selected':'')+'>自动选择</option><option value="lan_only" '+(settings.network_policy==='lan_only'?'selected':'')+'>仅局域网/USB</option></select></div>'
+      +'<div class="line"><span class="spacer"><b>深浅外观</b><p class="muted">本地预览及独立窗口配色</p></span><button onclick="toggleDark()">'+(document.body.classList.contains('dark')?'切换浅色':'切换深色')+'</button></div>'
+      +'<div class="line"><span class="spacer"><b>实况工坊 / 图片加工引擎</b><p class="muted">本机可选FFmpeg资源包</p></span><button onclick="saveSetting({processing:'+(!settings.processing)+'},\'processing\')">'+(settings.processing?'已启用（点击关闭）':'未启用（点击开启）')+'</button></div>'
+      +'</div>':'')
+    +'</div>';
+}
+
+function render(){
+  $('app').innerHTML=header()+'<div class="body">'+[auth,transfer,logpage,settingsPage][tab]()+'</div><footer class="footer row">团队工作相册<span class="spacer"></span>本机服务 · '+E(serviceInfo.port||45835)+' · '+E((settings.profile||'folders')==='legacy'?'兼容模式':'通用两级')+'</footer>';
+}
+
+render();
+loadState(true);
+setInterval(()=>{if(tab===0||tab===1)loadState(false)},5000);
+</script>
+</body>
+</html>

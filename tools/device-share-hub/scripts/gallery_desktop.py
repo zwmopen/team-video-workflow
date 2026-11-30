@@ -348,6 +348,22 @@ def main():
                 save_settings(config)
         serve(config, preview=bool(args.local_preview))
     else:
+        config = load_settings()
+        current, occupied = service_state(config["port"])
+        if current:
+            webbrowser.open(f"http://127.0.0.1:{config['port']}/admin")
+            return
+        if not occupied and config.get("root") and Path(config["root"]).is_dir():
+            proc = start_background()
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                cur, _ = service_state(config["port"])
+                if cur:
+                    webbrowser.open(f"http://127.0.0.1:{config['port']}/admin")
+                    return
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.25)
         gui()
 
 

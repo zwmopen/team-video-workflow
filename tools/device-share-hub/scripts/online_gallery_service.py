@@ -394,7 +394,9 @@ def code_freshness() -> Dict[str, Any]:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import phone_sync  # noqa: E402
 
+import gallery_settings
 from gallery_settings import VERSION as GALLERY_DESKTOP_VERSION, settings_owner
+import admin_console
 
 DEFAULT_PORT = 45835
 # 2026-11-16 切换到统一新根
@@ -5113,7 +5115,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if self.managed is not None:
                 with AUTHORIZED_DEVICES_LOCK:
                     approval = load_authorized_devices().get(device_id, {})
-                pub = approval.get("signing_public_key") if approval.get("approved_at") else None
+                perm = admin_console.normalize_permission(approval)
+                pub = approval.get("signing_public_key") if perm in ("rw", "ro") else None
+            else:
+                perm = "rw"
             if not pub or key in cls.lan_nonces:
                 return False
             payload = {"method": method, "targetHash": hashlib.sha256(self.path.encode("utf-8")).hexdigest(), "deviceId": device_id,
@@ -5127,17 +5132,51 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 if len(cls.lan_nonces) >= 4096:
                     return False
             cls.lan_nonces[key] = now + 65000
+            self._lan_device_id = device_id
+            self._lan_permission = perm
             return True
 
-    def _local_admin_request(self):
+    def _local_admin_request(self, allow_embedded_page=False):
         from ipaddress import ip_address
         host = self.headers.get("Host", "").lower()
         port = getattr(self.server, "server_port", DEFAULT_PORT)
         origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", f"http://[::1]:{port}"}
-        return (ip_address(self.client_address[0]).is_loopback
-                and "http://" + host in origins
-                and self.headers.get("Origin", "http://" + host) in origins
+        if not ip_address(self.client_address[0]).is_loopback or ("http://" + host) not in origins:
+            return False
+        if allow_embedded_page:
+            return self.headers.get("Sec-Fetch-Site", "") not in ("cross-site",)
+        return (self.headers.get("Origin", "http://" + host) in origins
                 and self.headers.get("Sec-Fetch-Site", "") not in ("cross-site", "same-site"))
+
+    def _require_admin_csrf(self):
+        token = self.headers.get("X-CSRF-Token", "")
+        if not token or not secrets.compare_digest(token, self.pairing_csrf):
+            self.send_json(403, {"ok": False, "error": "管理会话令牌无效，请刷新页面"})
+            return False
+        return True
+
+    @classmethod
+    def _admin_event_log(cls):
+        log = getattr(cls, "_event_log_instance", None)
+        if log is None:
+            log_dir = Path(os.environ.get("DSH_GALLERY_LOG_DIR") or (gallery_settings.APP_DIR / "logs"))
+            log = admin_console.AdminEventLog(log_dir / "admin-events.jsonl")
+            cls._event_log_instance = log
+        return log
+
+    @classmethod
+    def _transfer_queue(cls):
+        mgr = getattr(cls, "_transfer_mgr_instance", None)
+        if mgr is None:
+            staging = Path(os.environ.get("DSH_GALLERY_STAGING_DIR") or (gallery_settings.APP_DIR / "staging"))
+            def _rec(**kw):
+                try:
+                    _get_active_transfer_stats_store().record(**kw)
+                except Exception:
+                    pass
+            mgr = admin_console.TransferQueueManager(cls._admin_event_log(), staging, stats_recorder=_rec)
+            cls._transfer_mgr_instance = mgr
+        return mgr
 
     managed = None
     managed_read_routes = frozenset({
@@ -5145,13 +5184,22 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         "/api/online/image", "/api/online/video", "/api/online/live-video",
         "/api/online/recycle", "/api/online/live-config", "/api/online/live-engine-status",
     })
+    managed_write_routes = frozenset({
+        "/api/online/use-work", "/api/online/reset-work", "/api/online/restore",
+        "/api/online/remark-garbage", "/api/online/update-copy",
+    })
 
     def _allow_managed_request(self, path, method):
         cfg = self.managed
         if method == "GET" and path == "/api/online/ping":
             return True
+        if method == "GET" and path in ("/admin", "/device-permissions") and self._local_admin_request(allow_embedded_page=True):
+            return True
         if self._local_admin_request():
             return True
+        if path.startswith("/api/admin/"):
+            self.send_json(403, {"ok": False, "error": "仅允许本机管理界面访问"})
+            return False
         if self._is_managed_lan_client():
             if method == "GET" and path in ("/", "/api/online/status"):
                 features = ["livePhoto", "remoteEnroll"]
@@ -5161,7 +5209,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     features.append("autoLiveOnShare")
                 self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery",
                                      "ip": get_local_ip(), "port": self.server.server_port,
-                                     "version": "1.2.17", "totalWorks": self.scanner.snapshot_count(),
+                                     "version": "1.2.18", "totalWorks": self.scanner.snapshot_count(),
+                                     "libraryEnabled": cfg.get("library_enabled", True),
                                      "features": features,
                                      "approvalRequired": cfg["access"] == "approval"})
                 return False
@@ -5176,15 +5225,23 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if method == "POST" and path == "/api/online/transfer-stats/report":
                 return self._allow_legacy_request(path, method)
             if method == "GET" and path in self.managed_read_routes:
+                if cfg.get("library_enabled") is False:
+                    self.send_json(403, {"ok": False, "code": "library_disabled",
+                                         "message": "电脑端已关闭在线相册读取"})
+                    return False
                 if self.scanner.library_profile == "generic" and path == "/api/online/live-video":
                     self.send_json(404, {"ok": False, "code": "live_video_unavailable"})
                     return False
                 if cfg["access"] == "direct" or self._approved_lan_request("GET"):
                     return True
-            if method == "POST" and path == "/api/online/remote-enroll":
+            if method == "POST" and path in ("/api/online/remote-enroll", "/api/online/request-access"):
                 return True
-            if cfg["legacy_writes"] and method == "POST" and path == "/api/online/reset-work":
-                return self._allow_legacy_request(path, method)
+            if cfg.get("legacy_writes") and method == "POST" and path in self.managed_write_routes:
+                if cfg.get("library_enabled") is False:
+                    self.send_json(403, {"ok": False, "code": "library_disabled",
+                                         "message": "电脑端已关闭在线相册"})
+                    return False
+                return True
         self.send_json(403, {"ok": False, "code": "device_approval_required" if method == "GET" else "device_readonly",
                              "message": "请在电脑批准此设备，或在电脑执行此操作。"})
         return False
@@ -5205,11 +5262,16 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     def _allow_legacy_request(self, path, method):
         if method == "GET" and path == "/api/online/ping":
             return True
-        if (method == "POST" and path == "/api/online/remote-enroll"
+        if method == "GET" and path in ("/admin", "/device-permissions") and self._local_admin_request(allow_embedded_page=True):
+            return True
+        if (method == "POST" and path in ("/api/online/remote-enroll", "/api/online/request-access")
                 and self._is_trusted_lan_client()):
             return True
         if self._local_admin_request():
             return True
+        if path.startswith("/api/admin/"):
+            self.send_json(403, {"ok": False, "error": "仅允许本机管理界面访问"})
+            return False
         if (method == "GET" and path in self.lan_read_routes and self._is_trusted_lan_client()
                 and self._approved_lan_request("GET")):
             return True
@@ -5223,6 +5285,25 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             self.send_json(403, {"ok": False, "code": "device_approval_required",
                                  "message": "此设备需经电脑批准，通过远程相册访问作品"})
         return False
+
+    def _admin_console_page(self, query):
+        admin_html = Path(__file__).resolve().parent.parent / "static" / "admin" / "index.html"
+        if not admin_html.is_file():
+            return self._pairing_page()
+        html_text = admin_html.read_text(encoding="utf-8").replace("__ADMIN_CSRF__", self.pairing_csrf)
+        data = html_text.encode("utf-8")
+        embedded = query.get("embedded", ["0"])[0] == "1"
+        ancestors = "'self' http://127.0.0.1:4300 http://localhost:4300" if embedded else "'none'"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; frame-ancestors {ancestors}",
+        )
+        self.end_headers()
+        self.wfile.write(data)
 
     def _pairing_page(self):
         with AUTHORIZED_DEVICES_LOCK:
@@ -5311,7 +5392,15 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"ok": False, "message": "云端授权服务不可用"})
             if device and device.get("approval_key"):
                 device["approved_at"] = int(time.time()) if action == "approve" else 0
+                device["permission"] = "rw" if action == "approve" else "banned"
+                device["pending_count"] = 0
                 save_authorized_devices(devices)
+                self._admin_event_log().record(
+                    "device",
+                    f"{device.get('device_name', device_id)} 权限已设为{'可读可写' if action == 'approve' else '禁止'}",
+                    status="成功",
+                    device_id=device_id,
+                )
         with type(self).lan_permissions_lock:
             type(self).lan_members_expires = 0
         self.send_response(303)
@@ -5686,8 +5775,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(403, {"ok": False, "message": "请在电脑设置中启用图片加工"})
             if not (self.managed["processing"] and self.managed["auto_live"]):
                 query.pop("auto_live", None)
-        if path == "/device-permissions":
-            return self._pairing_page()
+        if path in ("/admin", "/device-permissions"):
+            return self._admin_console_page(query)
+        if path.startswith("/api/admin/"):
+            return self._handle_admin_get(path, query)
 
         if path == "/api/online/ping":
             # 极速轻量探活端点：纯内存响应，完全与耗时图片 I/O 与全盘扫描隔离
@@ -7313,9 +7404,27 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(403, {"ok": False, "message": "此版本使用本机加工引擎"})
         if path == "/device-permissions":
             return self._pairing_change()
+        if path.startswith("/api/admin/"):
+            return self._handle_admin_post(path)
 
-        if path == "/api/online/remote-enroll":
-            if self.bridge is None and self.managed is None:
+        if (self.managed is not None and not self._local_admin_request()
+                and path in ("/api/online/use-work", "/api/online/restore", "/api/online/remark-garbage", "/api/online/update-copy")):
+            content_length = int(self.headers.get("Content-Length", "0") or 0)
+            if not 0 < content_length <= 2 * 1024 * 1024:
+                return self.send_json(400, {"ok": False, "message": "请求格式无效"})
+            body_bytes = self.rfile.read(content_length)
+            if not self._approved_lan_request("POST", body_bytes):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑相册批准这台手机"})
+            if getattr(self, "_lan_permission", "ro") != "rw":
+                return self.send_json(403, {"ok": False, "code": "device_readonly",
+                                            "message": "该设备当前为只读权限，禁止修改电脑成品库"})
+            # Put body back on rfile so downstream handlers read seamlessly
+            self.rfile = BytesIO(body_bytes)
+
+        if path in ("/api/online/remote-enroll", "/api/online/request-access"):
+            is_access_req = (path == "/api/online/request-access")
+            if not is_access_req and self.bridge is None and self.managed is None:
                 self.send_json(503, {"ok": False, "error": "远程中继桥接未启动"})
                 return
             content_length = int(self.headers.get("Content-Length", 0))
@@ -7326,6 +7435,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 req = json.loads(raw_body) if raw_body.strip() else {}
                 device_id = str(req.get("deviceId") or "").strip()
                 device_name = str(req.get("deviceName") or "手机相册").strip()[:48]
+                request_id = str(req.get("requestId") or "").strip()[:64]
                 signing_key = req.get("signingPublicKey")
                 if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id) or not isinstance(signing_key, dict):
                     return self.send_json(400, {"ok": False, "error": "设备身份无效"})
@@ -7339,6 +7449,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     item = devices.get(device_id, {})
                     if item.get("approval_key") and item["approval_key"] != key:
                         return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
+                    perm = admin_console.normalize_permission(item)
+                    if perm == "banned":
+                        return self.send_json(403, {"ok": False, "code": "device_banned",
+                                                    "message": "该设备已被禁止访问电脑成品库"})
                     if not item.get("approval_key"):
                         cutoff = int(time.time()) - 24 * 60 * 60
                         devices = {did: device for did, device in devices.items()
@@ -7346,17 +7460,58 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                    or device.get("requested_at", 0) >= cutoff}
                         if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
                             return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
-                        devices[device_id] = {"device_name": device_name, "approval_key": key, "approved_at": 0,
-                                              "signing_public_key": signing_key, "requested_at": int(time.time())}
+                        pending_init = 1 if (request_id or is_access_req) else 0
+                        req_ids = [request_id] if request_id else []
+                        devices[device_id] = {
+                            "device_name": device_name,
+                            "approval_key": key,
+                            "approved_at": 0,
+                            "permission": "unconfirmed",
+                            "pending_count": pending_init,
+                            "request_ids": req_ids,
+                            "signing_public_key": signing_key,
+                            "requested_at": int(time.time()),
+                            "host_id": gallery_settings.get_host_id(),
+                        }
+                        item = devices[device_id]
                         save_authorized_devices(devices)
-                    elif self.managed is not None and not item.get("signing_public_key"):
-                        item["signing_public_key"] = signing_key
-                        save_authorized_devices(devices)
-                    if not item.get("approved_at"):
+                        self._admin_event_log().record(
+                            "device",
+                            f"{device_name} 申请访问权限",
+                            status="待处理",
+                            device_id=device_id,
+                        )
+                    else:
+                        changed = False
+                        if self.managed is not None and not item.get("signing_public_key"):
+                            item["signing_public_key"] = signing_key
+                            changed = True
+                        if device_name and item.get("device_name") != device_name:
+                            item["device_name"] = device_name
+                            changed = True
+                        if perm == "unconfirmed" and request_id:
+                            req_ids = list(item.get("request_ids") or [])
+                            if request_id not in req_ids:
+                                req_ids.append(request_id)
+                                item["request_ids"] = req_ids[-64:]
+                                item["pending_count"] = int(item.get("pending_count") or 0) + 1
+                                changed = True
+                                self._admin_event_log().record(
+                                    "device",
+                                    f"{device_name} 申请访问权限（第 {item['pending_count']} 次）",
+                                    status="待处理",
+                                    device_id=device_id,
+                                )
+                        if changed:
+                            devices[device_id] = item
+                            save_authorized_devices(devices)
+                        perm = admin_console.normalize_permission(item)
+                    if perm not in ("rw", "ro"):
                         return self.send_json(403, {"ok": False, "code": "approval_pending",
+                                                    "pendingCount": int(item.get("pending_count") or 0),
                                                     "message": "请在电脑的设备权限页面批准"})
-                if self.bridge is None:
-                    return self.send_json(200, {"ok": True, "localApproved": True})
+                if is_access_req or self.bridge is None:
+                    return self.send_json(200, {"ok": True, "localApproved": True, "permission": perm})
                 try:
                     enrolled = self.bridge.enroll_mobile_device(
                         device_id=device_id,
@@ -7367,7 +7522,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 except (OSError, RuntimeError):
                     if self.managed is None:
                         raise
-                    return self.send_json(200, {"ok": True, "localApproved": True})
+                    return self.send_json(200, {"ok": True, "localApproved": True, "permission": perm})
                 self.send_json(200, enrolled)
             except ValueError as ve:
                 self.send_json(400, {"ok": False, "error": str(ve)})
@@ -7786,6 +7941,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if not self._local_admin_request() and not self._approved_lan_request("POST", body):
                 return self.send_json(403, {"ok": False, "code": "device_approval_required",
                                             "message": "请在电脑相册批准这台手机，再重置作品状态"})
+            if not self._local_admin_request() and getattr(self, "_lan_permission", "rw") != "rw":
+                return self.send_json(403, {"ok": False, "code": "device_readonly",
+                                            "message": "该设备当前为只读权限，禁止重置作品状态"})
             try:
                 req = json.loads(body)
             except (ValueError, UnicodeError):
@@ -8398,6 +8556,334 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         self.send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
+
+    def _aggregate_admin_devices(self, refresh=False):
+        with AUTHORIZED_DEVICES_LOCK:
+            auth_map = load_authorized_devices()
+        lan_by_id = {}
+        try:
+            lan_list = self.phone_cache.get(force=refresh)
+        except Exception:
+            lan_list = []
+        for d in lan_list:
+            did = str(d.get("deviceId") or d.get("id") or "").strip()
+            if did:
+                lan_by_id[did] = d
+
+        cloud_by_id = {}
+        if self.bridge:
+            try:
+                status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=4)
+                if status == 200:
+                    for item in json.loads(raw).get("devices", []):
+                        if item.get("role") == "member" and not item.get("revoked"):
+                            cloud_by_id[item["deviceId"]] = item
+            except Exception:
+                pass
+
+        all_ids = list(dict.fromkeys((*lan_by_id.keys(), *auth_map.keys(), *cloud_by_id.keys())))
+        result = []
+        for did in all_ids:
+            auth_item = auth_map.get(did, {})
+            lan_item = lan_by_id.get(did)
+            cloud_item = cloud_by_id.get(did)
+            original_name = str(
+                (lan_item or {}).get("name")
+                or (cloud_item or {}).get("name")
+                or auth_item.get("device_name")
+                or "手机相册"
+            ).strip()
+            alias = str(auth_item.get("alias") or "").strip()
+            perm = admin_console.normalize_permission(auth_item)
+            if cloud_item is not None and "remoteAllowed" in cloud_item and perm == "unconfirmed":
+                perm = "rw" if cloud_item.get("remoteAllowed") else "unconfirmed"
+            online = bool((lan_item and lan_item.get("online", True)) or (cloud_item and cloud_item.get("online")))
+            result.append({
+                "deviceId": did,
+                "shortId": admin_console.short_device_id(did),
+                "originalName": original_name,
+                "alias": alias,
+                "displayName": alias or original_name,
+                "online": online,
+                "ip": (lan_item or {}).get("ip") or auth_item.get("last_seen_ip") or "",
+                "port": int((lan_item or {}).get("port") or 45833),
+                "permission": perm,
+                "pendingCount": int(auth_item.get("pending_count") or 0),
+                "lastSeen": (lan_item or {}).get("lastSeen") or "",
+            })
+        result.sort(key=lambda x: (0 if x["online"] else 1, -(x["pendingCount"]), x["displayName"]))
+        return result
+
+    def _current_admin_settings_snapshot(self):
+        try:
+            cfg = gallery_settings.load_settings()
+        except Exception:
+            cfg = dict(gallery_settings.DEFAULTS)
+        if self.managed is not None:
+            cfg.update({k: v for k, v in self.managed.items() if k in cfg})
+        if self.scanner is not None and self.scanner.root:
+            cfg["root"] = self.scanner.root
+        cfg["autostart"] = admin_console.query_autostart_enabled()
+        return cfg
+
+    def _handle_admin_get(self, path, query):
+        if path == "/api/admin/devices":
+            refresh = query.get("refresh", ["0"])[0] == "1"
+            return self.send_json(200, {"ok": True, "devices": self._aggregate_admin_devices(refresh=refresh)})
+        if path == "/api/admin/transfers":
+            return self.send_json(200, {"ok": True, "tasks": self._transfer_queue().list_tasks()})
+        if path == "/api/admin/logs":
+            cat = query.get("category", ["all"])[0]
+            q = query.get("q", [""])[0]
+            return self.send_json(200, {"ok": True, "events": self._admin_event_log().query(cat, q)})
+        if path == "/api/admin/logs/export":
+            return self.send_json(200, {"ok": True, **self._admin_event_log().export_redacted()})
+        if path == "/api/admin/settings":
+            cfg = self._current_admin_settings_snapshot()
+            return self.send_json(200, {
+                "ok": True,
+                "settings": cfg,
+                "service": {
+                    "ok": True,
+                    "port": getattr(self.server, "server_port", DEFAULT_PORT),
+                    "ip": get_local_ip(),
+                    "totalWorks": self.scanner.snapshot_count() if self.scanner else 0,
+                    "hostId": gallery_settings.get_host_id(),
+                },
+            })
+        return self.send_json(404, {"ok": False, "error": "未知管理接口"})
+
+    def _handle_admin_post(self, path):
+        if not self._require_admin_csrf():
+            return
+        if path.startswith("/api/admin/devices/") and path.endswith("/permission"):
+            device_id = urllib.parse.unquote(path.split("/")[4])
+            req = self._read_json_body()
+            if req is None:
+                return
+            perm = str(req.get("permission") or "").strip().lower()
+            if perm not in ("rw", "ro", "banned"):
+                return self.send_json(400, {"ok": False, "error": "权限选项必须是 可读可写 / 只读 / 禁止"})
+            with AUTHORIZED_DEVICES_LOCK:
+                devices = load_authorized_devices()
+                item = dict(devices.get(device_id, {}))
+                if self.bridge:
+                    try:
+                        q_id = urllib.parse.quote(device_id, safe="")
+                        self.bridge._http(
+                            f"/v1/devices/{q_id}/remote",
+                            "POST",
+                            json_body={"allowed": perm in ("rw", "ro")},
+                            token=self.bridge.ensure_session(),
+                            timeout=4,
+                        )
+                    except Exception:
+                        pass
+                item["permission"] = perm
+                item["approved_at"] = int(time.time()) if perm in ("rw", "ro") else 0
+                if perm == "banned":
+                    item["banned_at"] = int(time.time())
+                item["pending_count"] = 0
+                item["host_id"] = gallery_settings.get_host_id()
+                devices[device_id] = item
+                save_authorized_devices(devices)
+            with type(self).lan_permissions_lock:
+                type(self).lan_members_expires = 0
+            label = {"rw": "可读可写", "ro": "只读", "banned": "禁止"}[perm]
+            self._admin_event_log().record(
+                "device",
+                f"{item.get('alias') or item.get('device_name') or device_id} 权限已设为「{label}」",
+                status="成功",
+                device_id=device_id,
+            )
+            return self.send_json(200, {"ok": True, "deviceId": device_id, "permission": perm})
+
+        if path.startswith("/api/admin/devices/") and path.endswith("/alias"):
+            device_id = urllib.parse.unquote(path.split("/")[4])
+            req = self._read_json_body()
+            if req is None:
+                return
+            alias = re.sub(r"[\x00-\x1f\x7f]", "", str(req.get("alias") or "")).strip()[:48]
+            with AUTHORIZED_DEVICES_LOCK:
+                devices = load_authorized_devices()
+                item = dict(devices.get(device_id, {}))
+                if alias:
+                    item["alias"] = alias
+                else:
+                    item.pop("alias", None)
+                devices[device_id] = item
+                save_authorized_devices(devices)
+            self._admin_event_log().record(
+                "change",
+                f"设备 {admin_console.short_device_id(device_id)} 备注已" + (f"设为「{alias}」" if alias else "恢复原名"),
+                status="成功",
+                device_id=device_id,
+            )
+            return self.send_json(200, {"ok": True, "deviceId": device_id, "alias": alias})
+
+        if path == "/api/admin/transfers/send":
+            req = self._read_json_body()
+            if req is None:
+                return
+            target_ids = list(req.get("targetIds") or [])
+            files = list(req.get("files") or [])
+            channel = str(req.get("channel") or "LAN")
+            all_devs = {d["deviceId"]: d for d in self._aggregate_admin_devices(refresh=False)}
+            targets = [all_devs[tid] for tid in target_ids if tid in all_devs and all_devs[tid].get("online")]
+            if not targets:
+                return self.send_json(400, {"ok": False, "error": "所选设备当前不在线或不存在"})
+            staging = Path(os.environ.get("DSH_GALLERY_STAGING_DIR") or (gallery_settings.APP_DIR / "staging")) / uuid.uuid4().hex[:10]
+            staging.mkdir(parents=True, exist_ok=True)
+            specs = []
+            for idx, item in enumerate(files):
+                rel = str(item.get("relName") or item.get("name") or f"file_{idx}").replace("\\", "/").lstrip("/")
+                safe_parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+                rel_clean = "/".join(safe_parts) or f"file_{idx}"
+                if "path" in item and Path(str(item["path"])).is_file():
+                    fp = Path(str(item["path"]))
+                    specs.append({"name": fp.name, "relName": rel_clean, "path": str(fp), "size": fp.stat().st_size})
+                elif "dataB64" in item:
+                    raw = base64.b64decode(item["dataB64"])
+                    dst = staging / f"{idx}_{Path(rel_clean).name}"
+                    dst.write_bytes(raw)
+                    specs.append({"name": dst.name, "relName": rel_clean, "path": str(dst), "size": len(raw)})
+            try:
+                task = self._transfer_queue().enqueue_transfer(targets, specs, channel=channel, text=str(req.get("text") or ""))
+                return self.send_json(200, {"ok": True, "task": task})
+            except ValueError as exc:
+                return self.send_json(400, {"ok": False, "error": str(exc)})
+
+        if path.startswith("/api/admin/transfers/") and path.endswith("/cancel"):
+            tid = urllib.parse.unquote(path.split("/")[4])
+            ok = self._transfer_queue().cancel_task(tid)
+            return self.send_json(200 if ok else 404, {"ok": ok})
+
+        if path.startswith("/api/admin/transfers/") and path.endswith("/retry"):
+            tid = urllib.parse.unquote(path.split("/")[4])
+            try:
+                task = self._transfer_queue().retry_task(tid)
+            except ValueError as exc:
+                return self.send_json(400, {"ok": False, "error": str(exc)})
+            if task is None:
+                return self.send_json(404, {"ok": False, "error": "任务不存在"})
+            return self.send_json(200, {"ok": True, "task": task})
+
+        if path == "/api/admin/settings":
+            req = self._read_json_body()
+            if req is None:
+                return
+            current = self._current_admin_settings_snapshot()
+            candidate = dict(current)
+            for k, v in req.items():
+                if k in gallery_settings.DEFAULTS:
+                    candidate[k] = v
+            if candidate.get("remote_bridge") and self.bridge is None and not os.environ.get("ALBUM_RELAY_ENDPOINT"):
+                if req.get("remote_bridge") is True and not current.get("remote_bridge"):
+                    # Only allow turning remote on if bridge is actually available or relay key exists
+                    relay_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "DeviceShareHub" / "remote_catalog"
+                    if not (relay_dir / "admin-identity.json").is_file():
+                        return self.send_json(400, {"ok": False, "error": "尚未配置远程中继工作区，无法开启远程连接"})
+            if "autostart" in req:
+                actual_auto, err = admin_console.set_autostart_enabled(bool(req["autostart"]))
+                if err:
+                    return self.send_json(500, {"ok": False, "error": err})
+                candidate["autostart"] = actual_auto
+            if "keep_alive" in req:
+                actual_ka, err = admin_console.set_keep_alive_state(bool(req["keep_alive"]))
+                if err:
+                    return self.send_json(500, {"ok": False, "error": err})
+                candidate["keep_alive"] = actual_ka
+            if "root" in req and str(req["root"] or "").strip():
+                rpath = Path(str(req["root"]).strip())
+                if not rpath.is_absolute() or not rpath.is_dir():
+                    return self.send_json(400, {"ok": False, "error": "成品库目录不存在或不是有效目录"})
+                candidate["root"] = str(rpath.resolve())
+            if "receive_dir" in req and str(req["receive_dir"] or "").strip():
+                rdir = Path(str(req["receive_dir"]).strip())
+                if not rdir.is_absolute():
+                    return self.send_json(400, {"ok": False, "error": "接收目录必须是完整路径"})
+                rdir.mkdir(parents=True, exist_ok=True)
+                candidate["receive_dir"] = str(rdir.resolve())
+            try:
+                gallery_settings.save_settings(candidate)
+            except ValueError as exc:
+                return self.send_json(400, {"ok": False, "error": str(exc)})
+            if self.managed is not None:
+                self.managed.update(candidate)
+            if "root" in req and candidate.get("root") and self.scanner is not None and self.scanner.root != candidate["root"]:
+                self.scanner.root = candidate["root"]
+                self.scanner.scan(force=True)
+            if "profile" in req and self.scanner is not None:
+                target_prof = "generic" if candidate["profile"] == "folders" else "legacy"
+                if self.scanner.library_profile != target_prof:
+                    self.scanner.library_profile = target_prof
+                    self.scanner.scan(force=True)
+            self._admin_event_log().record("change", "本机设置已保存", status="成功")
+            return self.send_json(200, {
+                "ok": True,
+                "settings": self._current_admin_settings_snapshot(),
+                "service": {
+                    "ok": True,
+                    "port": getattr(self.server, "server_port", DEFAULT_PORT),
+                    "ip": get_local_ip(),
+                    "totalWorks": self.scanner.snapshot_count() if self.scanner else 0,
+                    "hostId": gallery_settings.get_host_id(),
+                },
+            })
+
+        if path == "/api/admin/pick-folder":
+            req = self._read_json_body()
+            if req is None:
+                return
+            initial = str(req.get("current") or str(Path.home()))
+            selected = ""
+            try:
+                import tkinter as tk
+                from tkinter import filedialog
+                root_tk = tk.Tk()
+                root_tk.withdraw()
+                root_tk.attributes("-topmost", True)
+                selected = filedialog.askdirectory(initialdir=initial if Path(initial).is_dir() else str(Path.home())) or ""
+                root_tk.destroy()
+            except Exception as exc:
+                return self.send_json(500, {"ok": False, "error": f"打开目录选择器失败：{exc}"})
+            return self.send_json(200, {"ok": True, "selected": str(Path(selected)) if selected else ""})
+
+        if path == "/api/admin/backup/export":
+            with AUTHORIZED_DEVICES_LOCK:
+                devs = load_authorized_devices()
+            backup = admin_console.build_settings_backup(self._current_admin_settings_snapshot(), devs)
+            self._admin_event_log().record("change", "已导出本机设置备份", status="成功")
+            return self.send_json(200, {"ok": True, "backup": backup})
+
+        if path == "/api/admin/backup/import":
+            req = self._read_json_body()
+            if req is None:
+                return
+            backup_obj = req.get("backup")
+            current = self._current_admin_settings_snapshot()
+            with AUTHORIZED_DEVICES_LOCK:
+                devs = load_authorized_devices()
+            try:
+                if req.get("preview"):
+                    pv = admin_console.preview_settings_backup(backup_obj, current, devs)
+                    return self.send_json(200, pv)
+                res = admin_console.apply_settings_backup(
+                    backup_obj,
+                    current,
+                    load_authorized_devices,
+                    save_authorized_devices,
+                    gallery_settings.save_settings,
+                    path_overrides=req.get("overrides") or {},
+                )
+            except (ValueError, RuntimeError) as exc:
+                return self.send_json(400, {"ok": False, "error": str(exc)})
+            if self.managed is not None:
+                self.managed.update(res["appliedSettings"])
+            self._admin_event_log().record("change", "已导入设置备份并应用", status="成功")
+            return self.send_json(200, res)
+
+        return self.send_json(404, {"ok": False, "error": "未知管理接口"})
 
     def _read_json_body(self) -> Optional[Dict[str, Any]]:
         content_length = int(self.headers.get("Content-Length", 0) or 0)
@@ -9240,8 +9726,8 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                 mark_work_used_fn=_bridge_mark_used,
                 get_source_file_fn=_bridge_get_image_path,
             )
-            bridge.catalog_direct_allowed = lambda device_id: bool(
-                load_authorized_devices().get(device_id, {}).get("approved_at")
+            bridge.catalog_direct_allowed = lambda device_id: (
+                admin_console.normalize_permission(load_authorized_devices().get(device_id)) in ("rw", "ro")
             )
             OnlineGalleryHandler.bridge = bridge
             bridge.start()
