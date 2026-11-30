@@ -278,13 +278,19 @@ final class RemoteRelayClient {
                 }
                 throw error
             }
-            guard (200..<300).contains(responseStatus), let source = downloadedURL else {
+            guard (200..<300).contains(responseStatus) else {
+                let errorCode = catalogPullErrorCode(from: downloadedURL)
+                if let source = downloadedURL { try? FileManager.default.removeItem(at: source) }
+                if responseStatus == 404, errorCode == "pull_not_ready" {
+                    throw RemoteRelayError.catalogPullNotReady
+                }
                 if attempt < 3 && (responseStatus >= 500 || responseStatus == 0) {
                     Thread.sleep(forTimeInterval: 0.6 * Double(attempt))
                     continue
                 }
                 throw RemoteRelayError.remote("远程文件下载失败 \(responseStatus)")
             }
+            guard let source = downloadedURL else { throw RemoteRelayError.invalidResponse }
 
             do {
                 if responseStatus == 206 && existingLen > 0 {
@@ -324,6 +330,24 @@ final class RemoteRelayClient {
                 }
             }
         }
+    }
+
+    private static func catalogPullErrorCode(from fileURL: URL?) -> String? {
+        guard let fileURL = fileURL,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let size = attributes[.size] as? NSNumber,
+              size.intValue <= 8 * 1024,
+              let data = try? Data(contentsOf: fileURL),
+              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        return body["code"] as? String ?? body["error"] as? String
+    }
+
+    private static func catalogPullRetryDelay(attempt: Int) -> TimeInterval {
+        if attempt <= 0 { return 0.65 }
+        if attempt == 1 { return 1.3 }
+        return 2.0
     }
 
     static func fetchStats(_ session: Session) throws -> [String: Any] {
@@ -376,22 +400,25 @@ final class RemoteRelayClient {
             throw RemoteRelayError.invalidResponse
         }
         let fileURLString = "\(session.endpoint)/v1/catalog/pulls/\(pullId)/file"
-        let deadline = Date().addingTimeInterval(45)
-        var lastErr: Error?
+        let deadline = ProcessInfo.processInfo.systemUptime + 45
+        var retryIndex = 0
         var succeeded = false
-        while Date() < deadline {
+        while ProcessInfo.processInfo.systemUptime < deadline {
             do {
                 try downloadWithRangeAndVerify(urlString: fileURLString, session: session,
                                                destination: destination, expectedBytes: -1, expectedSha256: nil)
                 succeeded = true
                 break
-            } catch {
-                lastErr = error
-                Thread.sleep(forTimeInterval: 0.65)
+            } catch RemoteRelayError.catalogPullNotReady {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                if remaining <= 0 { break }
+                let delay = catalogPullRetryDelay(attempt: retryIndex)
+                retryIndex += 1
+                Thread.sleep(forTimeInterval: min(delay, remaining))
             }
         }
         guard succeeded else {
-            throw lastErr ?? RemoteRelayError.remote("等待电脑上传高清原图超时")
+            throw RemoteRelayError.remote("等待电脑上传高清原图超时：45 秒内电脑端仍未就绪")
         }
         if let size = try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
             TransferUsageHistory.shared.record(bytes: Int64(size), channel: .cloud)
@@ -531,6 +558,7 @@ enum RemoteRelayError: LocalizedError {
     case endpointUnavailable
     case approvalRequired
     case catalogThumbnailMissing
+    case catalogPullNotReady
     case remote(String)
 
     var errorDescription: String? {
@@ -547,6 +575,7 @@ enum RemoteRelayError: LocalizedError {
         case .responseTooLarge: return "远程服务响应过大。"
         case .endpointUnavailable: return "远程中继入口暂时不可用。"
         case .catalogThumbnailMissing: return "远程缩略图尚未准备好。"
+        case .catalogPullNotReady: return "按需原图仍在电脑上传中。"
         case .remote(let detail): return detail
         }
     }

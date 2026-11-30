@@ -137,3 +137,40 @@ def test_direct_original_reader_accepts_only_the_registered_image(tmp_path):
     assert direct._read_original({"workId": "work-one", "fileName": "__src__:P1.jpg"}) == source.read_bytes()
     assert direct._read_original({"workId": "work-one", "fileName": "private.txt"}) is None
     assert direct._read_original({"workId": "work-one", "fileName": "__src__:unknown.jpg"}) is None
+
+
+def test_healthy_pull_socket_reconciles_once_and_only_scans_on_work(tmp_path, monkeypatch):
+    snapshots = []
+    bridge = RemoteCatalogBridge(
+        state_dir=tmp_path,
+        get_works_fn=lambda: (snapshots.append(True) or 1, [], "library"),
+    )
+    bridge._pull_socket_ready.set()
+    bridge._pull_reconcile.set()
+    http_requests, served, waits = [], [], []
+    monkeypatch.setattr(bridge, "ensure_session", lambda: "offline-test")
+
+    def request(path, **kwargs):
+        http_requests.append(path)
+        return 200, {}, b'{"pulls":[]}'
+
+    def serve(token, works, root, pulls):
+        served.extend(pulls)
+
+    def wait(timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            bridge._notified_pulls.put_nowait({"pullId": "delivered"})
+            bridge._pull_event.set()
+        else:
+            bridge.stop()
+
+    monkeypatch.setattr(bridge, "_http", request)
+    monkeypatch.setattr(bridge, "_serve_catalog_pulls", serve)
+    monkeypatch.setattr(bridge._pull_event, "wait", wait)
+    bridge._run_pulls()
+
+    assert http_requests == ["/v1/catalog/pulls/pending"]
+    assert waits == [None, None]
+    assert snapshots == [True]
+    assert served == [{"pullId": "delivered"}]

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import queue
+import random
 import sys
 import threading
 import time
@@ -274,6 +275,8 @@ class RemoteCatalogBridge:
         self._last_error: str = ""
         self._stop_event = threading.Event()
         self._pull_event = threading.Event()
+        self._pull_socket_ready = threading.Event()
+        self._pull_reconcile = threading.Event()
         self._notified_pulls = queue.Queue(maxsize=64)
         self._served_pulls: Dict[str, float] = {}
         self._thread: Optional[threading.Thread] = None
@@ -800,26 +803,56 @@ class RemoteCatalogBridge:
             self._stop_event.wait(4.0)
 
     def _run_pulls(self) -> None:
-        next_poll = 0.0
+        socket_ready = False
+        deadline = time.monotonic()
+        attempts = 0
         while not self._stop_event.is_set():
             self._pull_event.clear()
+            ready = self._pull_socket_ready.is_set()
+            if ready != socket_ready:
+                socket_ready = ready
+                attempts = 0
+                deadline = None if ready else time.monotonic() + 3
+            reconcile = self._pull_reconcile.is_set()
+            if reconcile:
+                self._pull_reconcile.clear()
+                # A connection opened, or an event queue overflowed. Fetch missed jobs once.
+                deadline = time.monotonic()
+                attempts = 0
             pending = []
             while True:
                 try:
                     pending.append(self._notified_pulls.get_nowait())
                 except queue.Empty:
                     break
-            try:
-                token = self.ensure_session()
-                _, works, root = self.get_works_fn()
-                if pending:
-                    self._serve_catalog_pulls(token, works, root, pending)
-                if time.monotonic() >= next_poll:
-                    next_poll = time.monotonic() + 3.0
-                    self._fulfill_catalog_pulls(token, works, root)
-            except Exception:
-                pass  # The fallback poll picks up requests left pending during a disconnect.
-            self._pull_event.wait(max(0.1, min(3.0, next_poll - time.monotonic())) if next_poll else 3.0)
+            check_pending = deadline is not None and time.monotonic() >= deadline
+            if pending or check_pending:
+                try:
+                    token = self.ensure_session()
+                    if check_pending:
+                        state, _, raw = self._http("/v1/catalog/pulls/pending", method="GET", token=token)
+                        if state != 200:
+                            raise RuntimeError(f"Pending pull recovery failed (HTTP {state})")
+                        pending.extend(json.loads(raw.decode("utf-8")).get("pulls") or [])
+                    if pending and self.get_works_fn:
+                        _, works, root = self.get_works_fn()
+                        self._serve_catalog_pulls(token, works, root, pending)
+                except Exception:
+                    attempts += 1
+                    # Recover from a transient failure without keeping an open socket busy.
+                    deadline = None if ready and attempts >= 5 else self._pull_retry_at(attempts)
+                else:
+                    if check_pending:
+                        attempts = 0 if pending else attempts + 1
+                        deadline = None if ready else self._pull_retry_at(attempts)
+            if not self._stop_event.is_set():
+                wait = None if deadline is None else max(0, deadline - time.monotonic())
+                self._pull_event.wait(wait)
+
+    @staticmethod
+    def _pull_retry_at(attempts: int) -> float:
+        interval = min(60, 3 * 2 ** min(attempts, 5))
+        return time.monotonic() + interval * random.uniform(0.85, 1.0)
 
     def _listen_for_pulls(self) -> None:
         while not self._stop_event.is_set():
@@ -842,6 +875,10 @@ class RemoteCatalogBridge:
                     if not raw:
                         break
                     event = json.loads(raw)
+                    if event.get("type") == "ready":
+                        self._pull_socket_ready.set()
+                        self._pull_reconcile.set()
+                        self._pull_event.set()
                     if self._catalog_direct is not None and event.get("type") == "p2p-signal":
                         self._catalog_direct.receive_offer(event)
                     pull = event.get("pull")
@@ -849,11 +886,13 @@ class RemoteCatalogBridge:
                         try:
                             self._notified_pulls.put_nowait(pull)
                         except queue.Full:
-                            pass  # The HTTPS poll will recover outstanding requests.
+                            self._pull_reconcile.set()
                         self._pull_event.set()
             except Exception:
                 pass  # Socket availability is independent of the HTTPS fallback.
             finally:
+                self._pull_socket_ready.clear()
+                self._pull_event.set()
                 if connection is not None:
                     connection.close(timeout=0)
             self._stop_event.wait(3.0)

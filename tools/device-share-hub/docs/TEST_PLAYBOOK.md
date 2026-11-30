@@ -1,3 +1,7 @@
+# 2026-11-30 V19 原图候选本地复核
+
+Python test_remote_catalog_bridge.py 在关闭环境附加 pytest 插件时 5 通过、1 跳过。新增测试证明连接就绪补查一次、无待办不读取作品快照、实际通知后只读取一次。Java 使用 JDK 22 和 JUnit 4.13.2 直接复核 CatalogPullReadySignalTest、CatalogPullRetryPolicyTest、RelayPollScheduleTest，6 项通过。Gradle 完整 Android 构建因 NDK 目录不完整在项目配置阶段失败。iOS 需 macOS/Xcode。上述证据不覆盖 Cloudflare 生产流量。
+
 # 2026-11-30 V19 中继候选复核
 
 在 remote-relay 运行 npm run check 和 npm test。Node 22.14.0，本地 19/19，覆盖 P2P 信令隔离、权限撤销、R2 既有流程、列表缓存失效及日志采样。该复核使用本地测试存储，不证明生产请求数、DO 计费或 80% 门槛达标。

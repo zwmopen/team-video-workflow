@@ -364,29 +364,35 @@ public final class RemoteRelayClient {
         String pullId = pull.getString("pullId");
         String fileUrl = session.endpoint + "/v1/catalog/pulls/" + pullId + "/file";
 
-        // Poll up to 45s for PC bridge to upload original into R2
-        long deadline = System.currentTimeMillis() + 45_000L;
+        // Register before the first read so a ready event can wake this download. The existing
+        // presence socket is reused; bounded HTTP retries cover missed or unavailable events.
+        CatalogPullReadySignal.Waiter readyEvent = CatalogPullReadySignal.register(session.workspaceId, pullId);
+        long deadline = android.os.SystemClock.elapsedRealtime() + CatalogPullRetryPolicy.DEADLINE_MS;
         Exception lastErr = null;
         boolean downloaded = false;
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                downloadWithResumeAndVerify(
-                        fileUrl,
-                        session.token,
-                        session.workspaceId,
-                        -1L,
-                        null,
-                        destFile);
-                downloaded = true;
-                break;
-            } catch (HttpStatusException hse) {
-                lastErr = hse;
-                if (hse.statusCode == 404 || hse.statusCode == 409) {
-                    Thread.sleep(650L);
-                    continue;
+        int retryIndex = 0;
+        try {
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    downloadWithResumeAndVerify(
+                            fileUrl,
+                            session.token,
+                            session.workspaceId,
+                            -1L,
+                            null,
+                            destFile);
+                    downloaded = true;
+                    break;
+                } catch (HttpStatusException hse) {
+                    lastErr = hse;
+                    if (!CatalogPullRetryPolicy.isNotReady(hse.statusCode, hse.errorCode)) throw hse;
+                    long remainingMs = deadline - android.os.SystemClock.elapsedRealtime();
+                    if (remainingMs <= 0) break;
+                    readyEvent.await(Math.min(CatalogPullRetryPolicy.retryDelayMillis(retryIndex++), remainingMs));
                 }
-                throw hse;
             }
+        } finally {
+            readyEvent.close();
         }
         if (!downloaded) {
             throw lastErr != null ? lastErr : new IllegalStateException("等待电脑上传原图超时（电脑可能不在线）");
@@ -435,7 +441,7 @@ public final class RemoteRelayClient {
                     continue;
                 }
                 if (code != 200 && code != 206) {
-                    throw new HttpStatusException(code, "HTTP " + code);
+                    throw pullDownloadStatusException(response, code);
                 }
                 String headerSha = response.header("X-Object-Sha256");
                 String wantSha = (expectedSha256 != null && !expectedSha256.isEmpty())
@@ -477,6 +483,22 @@ public final class RemoteRelayClient {
         }
     }
 
+    private static HttpStatusException pullDownloadStatusException(Response response, int statusCode) {
+        String errorCode = "";
+        String message = "HTTP " + statusCode;
+        try {
+            String body = response.peekBody(8 * 1024L).string();
+            JSONObject payload = new JSONObject(body);
+            errorCode = payload.optString("code", payload.optString("error", ""));
+            if (CatalogPullRetryPolicy.isNotReady(statusCode, errorCode)) {
+                message = payload.optString("message", "按需原图仍在电脑上传中");
+            }
+        } catch (Exception ignored) {
+            // Keep non-JSON and oversized error responses bounded and non-retriable.
+        }
+        return new HttpStatusException(statusCode, message, errorCode);
+    }
+
     private static byte[] downloadSmallBytes(String urlStr, String token, String workspaceId, int maxBytes) throws Exception {
         Request request = relayRequest(urlStr, token, workspaceId).build();
         try (Response response = relayHttp(request, false).newCall(request).execute()) {
@@ -497,6 +519,12 @@ public final class RemoteRelayClient {
                 return bos.toByteArray();
             }
         }
+    }
+
+    static okhttp3.WebSocket openPresenceSocket(Session session, okhttp3.WebSocketListener listener) {
+        Request request = relayRequest(session.endpoint + "/v1/socket", session.token, session.workspaceId).build();
+        return relayHttp(request, false).newBuilder().pingInterval(25, java.util.concurrent.TimeUnit.SECONDS)
+                .build().newWebSocket(request, listener);
     }
 
     static JSONObject p2pRequest(Session session, String suffix, JSONObject body) throws Exception {
