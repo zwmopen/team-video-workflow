@@ -46,7 +46,7 @@ EXIFTOOL_FALLBACKS = [
 ]
 APPLE_MAKERNOTE_TEMPLATE = r"C:\Users\z\.local\exiftool\t\images\Apple.jpg"
 DEFAULT_CACHE_LIMIT = 200
-DEFAULT_LIVE_CONFIG_FILE = r"D:\AICode\运行数据\江湖有旅人\live_motion_config.json"
+DEFAULT_LIVE_CONFIG_FILE = os.environ.get("DSH_GALLERY_LIVE_CONFIG") or r"D:\AICode\运行数据\江湖有旅人\live_motion_config.json"
 
 MOTION_PRESETS: List[Dict[str, str]] = [
     {"id": "natural_hold", "label": "自然手持微动（推荐）", "desc": "模拟真实持机拍摄的轻微呼吸稳态，最接近真机实拍"},
@@ -164,6 +164,9 @@ _XMP_OFFSET_RE = re.compile(
 
 def find_ffmpeg() -> Optional[str]:
     """查找本机可用的完整版本 ffmpeg 可执行文件（优先独立安装目录，避免命中 Electron 精简版）。"""
+    if os.environ.get("DSH_MANAGED_GALLERY") == "1":
+        configured = os.environ.get("DSH_GALLERY_ENGINE", "")
+        return configured if os.path.isfile(configured) else None
     for candidate in FFMPEG_FALLBACKS:
         if "TRAE SOLO" in candidate.upper():
             continue

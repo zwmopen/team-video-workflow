@@ -174,7 +174,7 @@ class RotatingLogStream(object):
 
 
 def _setup_streams():
-    log_dir = os.path.dirname(__file__)
+    log_dir = os.environ.get("DSH_GALLERY_LOG_DIR") or os.path.dirname(__file__)
     for stream_name, log_name in [("stdout", "online_gallery_service.log"), ("stderr", "online_gallery_service_err.log")]:
         stream = getattr(sys, stream_name, None)
         needs_redirect = False
@@ -5086,7 +5086,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if cls.lan_members_expires <= now:
                 cls.lan_members = {}
                 cls.lan_members_expires = now + 2000
-                if self.bridge:
+                if self.bridge and self.managed is None:
                     try:
                         status, _, raw = self.bridge._http("/v1/devices",
                             token=self.bridge.ensure_session(), timeout=4)
@@ -5123,7 +5123,50 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 and self.headers.get("Origin", "http://" + host) in origins
                 and self.headers.get("Sec-Fetch-Site", "") not in ("cross-site", "same-site"))
 
+    managed = None
+    managed_read_routes = frozenset({
+        "/api/online/categories", "/api/online/works", "/api/online/filter-options",
+        "/api/online/image", "/api/online/video", "/api/online/live-video",
+        "/api/online/recycle", "/api/online/live-config", "/api/online/live-engine-status",
+    })
+
+    def _allow_managed_request(self, path, method):
+        cfg = self.managed
+        if method == "GET" and path == "/api/online/ping":
+            return True
+        if self._local_admin_request():
+            return True
+        if self._is_managed_lan_client():
+            if method == "GET" and path in ("/", "/api/online/status"):
+                features = ["livePhoto", "remoteEnroll"]
+                if cfg["profile"] == "legacy":
+                    features.extend(("sourceCompare", "onlineRecycle", "lanUpdateRelay"))
+                if cfg["processing"] and cfg["auto_live"]:
+                    features.append("autoLiveOnShare")
+                self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery",
+                                     "ip": get_local_ip(), "port": self.server.server_port,
+                                     "version": "1.2.17", "totalWorks": self.scanner.snapshot_count(),
+                                     "features": features,
+                                     "approvalRequired": cfg["access"] == "approval"})
+                return False
+            if (method == "GET" and cfg["profile"] == "legacy"
+                    and (path in ("/latest.json", "/altstore.json") or path.startswith("/download/"))):
+                if cfg["access"] == "direct" or self._approved_lan_request("GET"):
+                    return True
+            if method == "GET" and path in self.managed_read_routes:
+                if cfg["access"] == "direct" or self._approved_lan_request("GET"):
+                    return True
+            if method == "POST" and path == "/api/online/remote-enroll":
+                return True
+            if cfg["legacy_writes"] and method == "POST" and path in self.lan_signed_post_routes:
+                return self._allow_legacy_request(path, method)
+        self.send_json(403, {"ok": False, "code": "device_approval_required" if method == "GET" else "device_readonly",
+                             "message": "请在电脑批准此设备，或在电脑执行此操作。"})
+        return False
+
     def _allow_gallery_request(self, path, method):
+        if self.managed is not None:
+            return self._allow_managed_request(path, method)
         if self.scanner is not None and self.scanner.library_profile == "generic":
             if (method == "GET" and path in {
                     "/", "/api/online/status", "/api/online/ping", "/api/online/categories",
@@ -5132,6 +5175,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return True
             self.send_json(403, {"ok": False, "code": "generic_preview_read_only"})
             return False
+        return self._allow_legacy_request(path, method)
+
+    def _allow_legacy_request(self, path, method):
         if method == "GET" and path == "/api/online/ping":
             return True
         if (method == "POST" and path == "/api/online/remote-enroll"
@@ -5158,7 +5204,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             devices = load_authorized_devices()
         cloud_status = ""
         cloud_devices = {}
-        if self.bridge:
+        if self.bridge and self.managed is None:
             try:
                 status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=5)
                 if status != 200:
@@ -5218,7 +5264,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if not secrets.compare_digest(form.get("csrf", [""])[0], self.pairing_csrf):
             return self.send_json(403, {"ok": False})
         device_id = form.get("device", [""])[0]
-        is_cloud_device = form.get("kind", [""])[0] == "cloud"
+        is_cloud_device = self.managed is None and form.get("kind", [""])[0] == "cloud"
         action = form.get("action", [""])[0]
         if action not in ("approve", "disable"):
             return self.send_json(400, {"ok": False})
@@ -5227,7 +5273,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             device = devices.get(device_id)
             if not is_cloud_device and (not device or not device.get("approval_key")):
                 return self.send_json(404, {"ok": False})
-            if self.bridge:
+            if self.bridge and self.managed is None:
                 quote = urllib.parse.quote(device_id, safe="")
                 try:
                     status, _, _ = self.bridge._http(f"/v1/devices/{quote}/remote", "POST",
@@ -5603,6 +5649,17 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query)
         if not self._allow_gallery_request(path, "GET"):
             return
+        if self.managed is not None:
+            if path == "/gallery-desktop/status":
+                return self.send_json(200, {
+                    "ok": True, "pid": os.getpid(), "root": self.scanner.root,
+                    "ip": get_local_ip(), "total": self.scanner.snapshot_count(),
+                    "desktopVersion": "0.1.0",
+                })
+            if not self.managed["processing"] and path in ("/live-studio", "/live-studio.html", "/api/online/live-export"):
+                return self.send_json(403, {"ok": False, "message": "请在电脑设置中启用图片加工"})
+            if not (self.managed["processing"] and self.managed["auto_live"]):
+                query.pop("auto_live", None)
         if path == "/device-permissions":
             return self._pairing_page()
 
@@ -5649,7 +5706,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/" or path == "/api/online/status":
-            if self.scanner.library_profile == "generic":
+            if self.scanner.library_profile == "generic" and self.managed is None:
                 self.send_json(200, {"ok": True, "libraryProfile": "generic", "readOnly": True,
                                      "totalWorks": self.scanner.snapshot_count(),
                                      "scanRevision": self.scanner.scan_status()["revision"]})
@@ -5659,7 +5716,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             total_works = self.scanner.snapshot_count()
             ip = get_local_ip()
             # 手机每次联上来都顺手回读一次它的本地分享次数（后台线程，不拖慢响应）
-            if self.scanner.library_profile == "legacy":
+            if self.managed is None or self.managed["legacy_writes"]:
                 self._maybe_background_phone_sync(self.client_address[0] if self.client_address else "")
             data = {
                 "ok": True,
@@ -6180,7 +6237,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.send_error(404, "Video not found")
                 return
             video_path = os.path.join(work["path"], name)
-            if os.path.islink(video_path):
+            if os.path.islink(video_path) or (isinstance(self.scanner, FolderScanner)
+                    and not self.scanner._safe_file(Path(video_path))):
                 self.send_error(404, "Video not found")
                 return
             try:
@@ -7179,11 +7237,19 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if not self._allow_gallery_request(path, "POST"):
             return
+        if self.managed is not None and path in (
+            "/api/online/live-config", "/api/online/live-process", "/api/online/live-generate",
+            "/api/online/live-engine-config", "/api/online/live-open-dir",
+        ):
+            if not self.managed["processing"]:
+                return self.send_json(403, {"ok": False, "message": "请在电脑设置中启用图片加工"})
+            if path in ("/api/online/live-generate", "/api/online/live-engine-config"):
+                return self.send_json(403, {"ok": False, "message": "此版本使用本机加工引擎"})
         if path == "/device-permissions":
             return self._pairing_change()
 
         if path == "/api/online/remote-enroll":
-            if OnlineGalleryHandler.bridge is None:
+            if self.bridge is None and self.managed is None:
                 self.send_json(503, {"ok": False, "error": "远程中继桥接未启动"})
                 return
             content_length = int(self.headers.get("Content-Length", 0))
@@ -7220,12 +7286,19 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     if not item.get("approved_at"):
                         return self.send_json(403, {"ok": False, "code": "approval_pending",
                                                     "message": "请在电脑的设备权限页面批准"})
-                enrolled = OnlineGalleryHandler.bridge.enroll_mobile_device(
-                    device_id=device_id,
-                    device_name=device_name,
-                    signing_pub_jwk=signing_key,
-                    agreement_pub_jwk=signing_key,
-                )
+                if self.bridge is None:
+                    return self.send_json(200, {"ok": True, "localApproved": True})
+                try:
+                    enrolled = self.bridge.enroll_mobile_device(
+                        device_id=device_id,
+                        device_name=device_name,
+                        signing_pub_jwk=signing_key,
+                        agreement_pub_jwk=req.get("agreementPublicKey") or signing_key,
+                    )
+                except (OSError, RuntimeError):
+                    if self.managed is None:
+                        raise
+                    return self.send_json(200, {"ok": True, "localApproved": True})
                 self.send_json(200, enrolled)
             except ValueError as ve:
                 self.send_json(400, {"ok": False, "error": str(ve)})
@@ -8282,6 +8355,21 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         motion_photo.save_live_config(req)
         self.send_json(200, {"ok": True, **_get_live_config_payload()})
 
+    def _is_managed_lan_client(self):
+        from ipaddress import IPv4Address, IPv4Network
+        import psutil
+        try:
+            address = IPv4Address(self.client_address[0])
+            private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
+            if not any(address in IPv4Network(network) for network in private):
+                return False
+            return any(address in IPv4Network((item.address, item.netmask), strict=False)
+                       for interface in psutil.net_if_addrs().values() for item in interface
+                       if item.family == socket.AF_INET and item.netmask
+                       and not item.address.startswith("127."))
+        except (ValueError, TypeError, OSError):
+            return False
+
     def _is_trusted_lan_client(self) -> bool:
         try:
             host = (self.client_address[0] if self.client_address else "").strip()
@@ -8953,14 +9041,18 @@ def _acquire_service_instance_mutex():
             pass
 
 def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_ROOT,
-                enable_adb: bool = False, *, library_profile: str = "legacy"):
+                enable_adb: bool = False, *, library_profile: str = "legacy", managed=None, local_preview=False):
+    if managed and managed["profile"] == "folders":
+        library_profile = "generic"
     generic = library_profile == "generic"
     if generic and not os.path.isdir(library_root):
         raise ValueError("Generic library root must be an existing directory")
-    _acquire_service_instance_mutex()
+    if not local_preview:
+        _acquire_service_instance_mutex()
 
     scanner = WorkScanner(library_root, library_profile=library_profile)
     OnlineGalleryHandler.scanner = scanner
+    OnlineGalleryHandler.managed = managed
 
     # 【DSH-117】默认 ThreadingHTTPServer 的 request_queue_size 只有 5：
     # 多部手机同时拉列表 + 缩略图时，第 6 个连接直接被内核拒掉，
@@ -8984,7 +9076,8 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
                     pass
             super().server_bind()
 
-    bind_host = "127.0.0.1" if generic else "0.0.0.0"
+    loopback_only = local_preview or (generic and managed is None)
+    bind_host = "127.0.0.1" if loopback_only else "0.0.0.0"
     server = None
     for attempt in range(15):
         try:
@@ -8996,7 +9089,7 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
             else:
                 raise e
 
-    local_ip = bind_host if generic else get_local_ip()
+    local_ip = bind_host if loopback_only else get_local_ip()
     print(f"================================================================")
     print(f"🚀 Device Share Hub - 电脑在线相册服务已就绪")
     print(f"📡 访问地址: http://{local_ip}:{port}")
@@ -9009,20 +9102,21 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     serve_thread.start()
 
     # 启动纯静默 ADB 隧道守护（0 弹窗 0 黑框）
-    if enable_adb and not generic:
+    if enable_adb and not loopback_only:
         start_adb_reverse_daemon(port)
 
     # 启动局域网信标广播：手机端零扫描、秒级发现，IP 变化自动跟随
-    if not generic:
+    if not loopback_only:
         start_lan_beacon(port)
-        start_clipboard_watcher(port)
+        if not generic and (managed is None or managed["legacy_writes"]):
+            start_clipboard_watcher(port)
 
     # 首次预热扫描
     works = scanner.scan(force=True)
     print(f"✨ 初始加载完成，共发现 {len(works)} 套存量成品作品")
 
     bridge = None
-    if not generic and RemoteCatalogBridge is not None:
+    if not loopback_only and RemoteCatalogBridge is not None and (managed is None or managed["remote_bridge"]):
         try:
             state_dir = Path(os.environ.get("LOCALAPPDATA", os.path.dirname(os.path.abspath(__file__)))) / "DeviceShareHub" / "remote_catalog"
 
@@ -9073,7 +9167,7 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     except Exception as e:
         import traceback
         traceback.print_exc()
-        with open(os.path.join(os.path.dirname(__file__), "crash.log"), "w", encoding="utf-8") as fp:
+        with open(os.path.join(os.environ.get("DSH_GALLERY_LOG_DIR") or os.path.dirname(__file__), "crash.log"), "w", encoding="utf-8") as fp:
             fp.write(traceback.format_exc())
     finally:
         if bridge is not None:
@@ -9087,7 +9181,7 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
             server.server_close()
         except Exception:
             pass
-        with open(os.path.join(os.path.dirname(__file__), "exit.log"), "w", encoding="utf-8") as fp:
+        with open(os.path.join(os.environ.get("DSH_GALLERY_LOG_DIR") or os.path.dirname(__file__), "exit.log"), "w", encoding="utf-8") as fp:
             fp.write(f"Exited at {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
 
 
