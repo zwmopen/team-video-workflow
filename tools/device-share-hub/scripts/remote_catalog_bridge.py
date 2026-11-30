@@ -877,6 +877,7 @@ class RemoteCatalogBridge:
                     event = json.loads(raw)
                     if event.get("type") == "ready":
                         self._pull_socket_ready.set()
+                    if event.get("type") in ("ready", "catalog-pull-reconcile"):
                         self._pull_reconcile.set()
                         self._pull_event.set()
                     if self._catalog_direct is not None and event.get("type") == "p2p-signal":

@@ -231,4 +231,37 @@ response = await request(`/v1/transfers/${transferId}/objects/0`, {
 });
 assert.equal(response.status, 404);
 
+if (process.env.RELAY_PULL_INDEX_SMOKE === "1") {
+  assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:/);
+  const workspaceId = adminCertificate.workspaceId;
+  const adminRequest = (path, options = {}) => request(path, { workspaceId, token: adminToken, ...options });
+  const memberRequest = (path, options = {}) => request(path, { workspaceId, token: memberToken, ...options });
+  const pendingPath = "/v1/catalog/pulls/pending";
+  assert.equal((await memberRequest(pendingPath)).status, 403);
+  assert.equal((await adminRequest("/v1/catalog", { method: "PUT", body: {
+    works: [{ workId: "album-index-smoke", title: "Index smoke", files: ["P1.jpg"] }],
+  } })).status, 200);
+  const add = await memberRequest("/v1/catalog/pull", { method: "POST", body: {
+    workId: "album-index-smoke", fileName: "P1.jpg",
+  } });
+  assert.equal(add.status, 201);
+  const { pull } = await add.json();
+  const list = await (await adminRequest(pendingPath)).json();
+  assert.equal(list.indexReady, true);
+  assert.deepEqual(list.pulls.map(record => record.pullId), [pull.pullId]);
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  const sha = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+  const filePath = `/v1/catalog/pulls/${pull.pullId}/file`;
+  const put = await fetch(`${baseUrl}${filePath}`, {
+    method: "PUT", headers: { Authorization: `Bearer ${adminToken}`,
+      "X-Workspace-Id": workspaceId, "X-Object-Sha256": sha,
+      "Content-Length": String(bytes.byteLength) }, body: bytes,
+  });
+  assert.equal(put.status, 200);
+  assert.deepEqual((await (await adminRequest(pendingPath)).json()).pulls, []);
+  const ack = await memberRequest(`/v1/catalog/pulls/${pull.pullId}/ack`, { method: "POST", body: {} });
+  assert.equal(ack.status, 200);
+  console.log("Local durable pull index smoke test passed");
+}
+
 console.log("Remote relay HTTP/DO/R2 smoke test passed");

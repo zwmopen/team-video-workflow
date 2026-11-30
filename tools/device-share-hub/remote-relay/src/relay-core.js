@@ -1,3 +1,4 @@
+import { CatalogPullIndex } from "./catalog-pull-index.js";
 import { logRelayRequest } from "./request-log.js";
 import {
   MAX_BATCH_RECIPIENTS,
@@ -73,6 +74,7 @@ export class WorkspaceRelayCore {
     this.env = env;
     /** @type {Map<string, {expiresAt: number, values: any[]}>} */
     this.hotListCache = new Map();
+    this.catalogPullIndex = new CatalogPullIndex(ctx.storage);
     this.hotListRevision = 0;
   }
 
@@ -982,25 +984,31 @@ export class WorkspaceRelayCore {
       }
     }
 
-    const pulls = await this.listStored("pull:");
-    for (const [key, pull] of pulls) {
-      if (pull.expiresAt <= now && !["completed", "expired"].includes(pull.status)) {
-        if (pull.uploadedSize > 0) {
-          await this.env.REMOTE_OBJECTS.delete(catalogPullKey(pull.workspaceId, pull.pullId));
-          await adjustR2Active(this.ctx, -1, -pull.uploadedSize);
-        }
-        pull.status = "expired";
-        pull.expiredAt = now;
-        await this.putStored(key, pull);
-        this.sendToDevice(pull.requesterDeviceId, {
-          type: "catalog-pull-expired",
-          pullId: pull.pullId,
-        });
-      } else if (pull.expiresAt > now && !["completed", "expired"].includes(pull.status)) {
-        nextExpiry = nextExpiry === null ? pull.expiresAt : Math.min(nextExpiry, pull.expiresAt);
+    const migration = await this.catalogPullIndex.migratePage();
+    for (const [indexKey, key] of await this.catalogPullIndex.due(now)) {
+      const pull = await this.getStored(key);
+      if (!pull || !["requested", "ready"].includes(pull.status) || pull.expiresAt > now) {
+        await this.ctx.storage.delete(indexKey);
+        continue;
       }
+      if (pull.uploadedSize > 0) {
+        await this.env.REMOTE_OBJECTS.delete(catalogPullKey(pull.workspaceId, pull.pullId));
+        await adjustR2Active(this.ctx, -1, -pull.uploadedSize);
+      }
+      pull.status = "expired";
+      pull.expiredAt = now;
+      await this.putStored(key, pull);
+      this.sendToDevice(pull.requesterDeviceId, { type: "catalog-pull-expired", pullId: pull.pullId });
     }
-    if (nextExpiry !== null) await this.ctx.storage.setAlarm(nextExpiry);
+    await this.scheduleCatalogIndex(migration, now);
+    const pullExpiry = await this.catalogPullIndex.nextExpiry();
+    if (pullExpiry !== null) await this.scheduleCleanup(Math.max(now + 1000, pullExpiry));
+    if (nextExpiry !== null) await this.scheduleCleanup(nextExpiry);
+  }
+
+  async scheduleCatalogIndex(migration, now) {
+    if (!migration.ready) await this.scheduleCleanup(now + 1000);
+    if (migration.completed) await this.sendToAdmins({ type: "catalog-pull-reconcile" });
   }
 
   webSocketMessage(socket, message) {
@@ -1487,12 +1495,10 @@ export class WorkspaceRelayCore {
       return problem(403, "admin_required", "仅管理电脑可拉取待响应原图请求");
     }
     const now = Date.now();
-    const pulls = await this.listHotStored("pull:");
-    const pending = pulls
-      .filter((item) => item.status === "requested" && item.expiresAt > now)
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .slice(0, 64);
-    return json({ ok: true, pulls: pending });
+    const migration = await this.catalogPullIndex.migratePage();
+    await this.scheduleCatalogIndex(migration, now);
+    const pulls = await this.catalogPullIndex.pending(now);
+    return json({ ok: true, pulls, indexReady: migration.ready });
   }
 
   async uploadCatalogPullFile(request, session, pullId) {
@@ -1688,7 +1694,7 @@ export class WorkspaceRelayCore {
   /** @param {string | string[]} keys */
   invalidateHotLists(keys) {
     for (const key of Array.isArray(keys) ? keys : [keys]) {
-      const prefix = key.startsWith("pull:") ? "pull:" : key.startsWith("p2p:") ? "p2p:" : null;
+      const prefix = key.startsWith("p2p:") ? "p2p:" : null;
       if (prefix !== null) {
         this.hotListRevision += 1;
         this.hotListCache.delete(prefix);
@@ -1698,6 +1704,7 @@ export class WorkspaceRelayCore {
 
   /** @param {string} key @param {any} value */
   async putStored(key, value) {
+    if (key.startsWith("pull:")) return this.catalogPullIndex.put(key, value);
     this.invalidateHotLists(key);
     try {
       return await this.ctx.storage.put(key, value);
@@ -1708,6 +1715,8 @@ export class WorkspaceRelayCore {
 
   /** @param {string | string[]} keys */
   async deleteStored(keys) {
+    const batch = Array.isArray(keys) ? keys : [keys];
+    if (batch.some(key => key.startsWith("pull:"))) return this.catalogPullIndex.delete(batch);
     this.invalidateHotLists(keys);
     try {
       if (Array.isArray(keys)) return await this.ctx.storage.delete(keys);
@@ -1717,7 +1726,7 @@ export class WorkspaceRelayCore {
     }
   }
 
-  /** @param {"pull:" | "p2p:"} prefix @returns {Promise<any[]>} */
+  /** @param {"p2p:"} prefix @returns {Promise<any[]>} */
   async listHotStored(prefix) {
     const cached = this.hotListCache.get(prefix);
     if (cached && cached.expiresAt > Date.now()) return cached.values;
@@ -1725,8 +1734,8 @@ export class WorkspaceRelayCore {
     const stored = await this.listStored(prefix);
     const now = Date.now();
     const values = [...stored.values()]
-      .filter(value => value.expiresAt > now && (prefix !== "pull:" || value.status === "requested"))
-      .map(value => prefix === "p2p:" ? this.publicP2PSession(value) : value);
+      .filter(value => value.expiresAt > now)
+      .map(value => this.publicP2PSession(value));
     if (revision === this.hotListRevision && values.length <= 512) {
       this.hotListCache.set(prefix, { expiresAt: now + 15_000, values });
     }

@@ -45,13 +45,21 @@ class MemoryStorage {
     return this.values.get(key);
   }
   async put(key, value) {
-    this.values.set(key, structuredClone(value));
+    const entries = typeof key === "string" ? [[key, value]] : Object.entries(key);
+    for (const [name, data] of entries) this.values.set(name, structuredClone(data));
+  }
+  async transaction(fn) {
+    return fn(this);
   }
   async delete(key) {
     for (const item of Array.isArray(key) ? key : [key]) this.values.delete(item);
   }
-  async list({ prefix }) {
-    return new Map([...this.values].filter(([key]) => key.startsWith(prefix)));
+  async list({ prefix = "", start = "", startAfter, end, limit = Infinity }) {
+    return new Map([...this.values]
+      .filter(([key]) => key.startsWith(prefix) && key >= start &&
+        (startAfter === undefined || key > startAfter) && (end === undefined || key < end))
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .slice(0, limit).map(([key, value]) => [key, structuredClone(value)]));
   }
   async getAlarm() {
     return this.alarm;
@@ -944,30 +952,56 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
 });
 
 
-test("hot list cache avoids repeat history scans and invalidates on mutations", async () => {
+test("pull index backfills bounded pages and never re-reads history after restart", async () => {
   const { relay, storage } = createRelay();
-  let scans = 0;
   const originalList = storage.list.bind(storage);
-  storage.list = async (options) => { scans += 1; return originalList(options); };
+  const scans = [];
+  storage.list = async options => {
+    if (options.prefix === "pull:") scans.push(options);
+    return originalList(options);
+  };
   const now = Date.now();
   const session = { role: "admin", workspaceId: "ws_test", deviceId: "device_a" };
+  const get = instance => instance.listPendingCatalogPulls(session).then(response => response.json());
   for (let i = 0; i < 1000; i += 1) {
     await storage.put("pull:old" + i, { pullId: "old" + i, status: "completed", expiresAt: now + 60000 });
   }
-  await relay.putStored("pull:a", { pullId: "a", status: "requested", expiresAt: now + 60000, createdAt: now });
-  for (let i = 0; i < 20; i += 1) {
-    const body = await (await relay.listPendingCatalogPulls(session)).json();
-    assert.deepEqual(body.pulls.map(p => p.pullId), ["a"]);
+  await storage.put("pull:z", { pullId: "z", status: "requested", expiresAt: now + 30000 });
+  await relay.putStored("pull:a", { pullId: "a", status: "requested", expiresAt: now + 60000 });
+  assert.equal((await get(relay)).indexReady, false);
+  assert.equal(scans.length, 1);
+  // Simulate a restart on the same durable storage in the middle of backfill.
+  const restarted = new WorkspaceRelayCore(relay.ctx, relay.env);
+  for (let i = 0; i < 6; i += 1) assert.equal((await get(restarted)).indexReady, false);
+  assert.deepEqual((await get(restarted)).pulls.map(p => p.pullId), ["z", "a"]);
+  assert.equal(scans.length, 8);
+  assert.ok(scans.every(call => call.limit === 128));
+  assert.ok(scans.slice(1).every(call => call.startAfter));
+  const cold = new WorkspaceRelayCore(relay.ctx, relay.env);
+  for (let i = 0; i < 20; i += 1) assert.equal((await get(cold)).pulls.length, 2);
+  await cold.putStored("pull:a", { pullId: "a", status: "ready", expiresAt: now + 60000 });
+  await cold.deleteStored("pull:z");
+  assert.deepEqual((await get(cold)).pulls, []);
+  assert.equal(scans.length, 8);
+  assert.equal((await storage.get("pull:old42")).status, "completed");
+});
+
+test("pull expiry index bounds activity and never returns already expired requests", async () => {
+  const { relay, storage } = createRelay();
+  const now = Date.now();
+  for (let i = 0; i < 65; i += 1) {
+    await relay.putStored("pull:due" + i, { pullId: "due" + i, status: "requested", expiresAt: now - 1000 });
   }
-  assert.equal(scans, 1);
-  await relay.putStored("pull:a", { pullId: "a", status: "ready", expiresAt: now + 60000, createdAt: now });
-  assert.deepEqual((await (await relay.listPendingCatalogPulls(session)).json()).pulls, []);
-  assert.equal(scans, 2);
-  await relay.putStored("pull:b", { pullId: "b", status: "requested", expiresAt: now + 60000, createdAt: now });
-  assert.equal((await (await relay.listPendingCatalogPulls(session)).json()).pulls[0].pullId, "b");
-  await relay.deleteStored("pull:b");
-  assert.deepEqual((await (await relay.listPendingCatalogPulls(session)).json()).pulls, []);
-  assert.equal(scans, 4);
+  await relay.putStored("pull:future", { pullId: "future", status: "requested", expiresAt: now + 60000 });
+  const listed = await relay.listPendingCatalogPulls({ role: "admin" }).then(response => response.json());
+  assert.deepEqual(listed.pulls.map(pull => pull.pullId), ["future"]);
+  await relay.alarm();
+  const incomplete = [...storage.values.entries()].filter(([key, value]) =>
+    key.startsWith("pull:due") && value.status === "requested");
+  assert.equal(incomplete.length, 1);
+  await relay.alarm();
+  assert.equal((await storage.get(incomplete[0][0])).status, "expired");
+  assert.equal((await storage.get("pull:future")).status, "requested");
 });
 
 test("P2P list cache retains permission filtering and excludes signal payloads", async () => {

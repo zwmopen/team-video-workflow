@@ -1,3 +1,7 @@
+# 2026-11-30 V19 原图索引验证
+
+Node 单测 20/20、类型和语法检查通过。使用 Wrangler dev --local 启动独立持久状态，RELAY_BASE_URL 指向 127.0.0.1 且设置 RELAY_PULL_INDEX_SMOKE=1 后运行 npm run test:http，实际本地 SQLite DO、模拟 R2 及签名会话验证成员拒绝待办读取、管理员索引回读、上传离开待办和 ACK。Python 5 通过、1 跳过。无生产流量和生产账期证明。
+
 # 2026-11-30 V19 原图候选本地复核
 
 Python test_remote_catalog_bridge.py 在关闭环境附加 pytest 插件时 5 通过、1 跳过。新增测试证明连接就绪补查一次、无待办不读取作品快照、实际通知后只读取一次。Java 使用 JDK 22 和 JUnit 4.13.2 直接复核 CatalogPullReadySignalTest、CatalogPullRetryPolicyTest、RelayPollScheduleTest，6 项通过。Gradle 完整 Android 构建因 NDK 目录不完整在项目配置阶段失败。iOS 需 macOS/Xcode。上述证据不覆盖 Cloudflare 生产流量。

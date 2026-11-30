@@ -1,3 +1,7 @@
+# V19 原图待办索引候选说明
+
+待办响应新增可选 indexReady。旧数据回填未结束时返回已索引待办，完成后通过现有管理端 WebSocket 发 catalog-pull-reconcile，仅唤醒一次补查。未修改原有注册、签名、文件及 ACK 形状。新建、状态修改和删除同步维护有序投影，过期批次最多 64 条。切回旧 Worker 后，旧写入不会维护投影，重新启用候选前应给投影安排一次全量有界回填并核对当前记录；本轮未发布此迁移。
+
 # 远程传送协议 V1
 
 状态：Cloudflare Worker、Durable Object 和 R2 已部署。Android 候选已通过蜂窝相册、独立 R2 收件，以及 Windows 协议测试发送器发起的蜂窝 WebRTC 直传。Windows 原生面板的自动回退和 iPhone 蜂窝仍需实测。
