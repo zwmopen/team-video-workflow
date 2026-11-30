@@ -1,11 +1,12 @@
 """Local settings shared by the desktop and command-line entry points."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
 
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "DeviceShareHub" / "Gallery"
 SETTINGS = APP_DIR / "settings.json"
@@ -14,6 +15,11 @@ DEFAULTS = {
     "processing": False, "auto_live": False, "remote_bridge": False,
     "legacy_writes": False,
 }
+
+
+def settings_owner():
+    config_directory = os.path.normcase(str(APP_DIR.resolve()))
+    return hashlib.sha256(config_directory.encode("utf-8")).hexdigest()
 
 
 def load_settings():

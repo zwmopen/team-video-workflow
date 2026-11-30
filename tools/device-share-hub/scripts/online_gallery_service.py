@@ -394,7 +394,7 @@ def code_freshness() -> Dict[str, Any]:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import phone_sync  # noqa: E402
 
-from gallery_settings import VERSION as GALLERY_DESKTOP_VERSION
+from gallery_settings import VERSION as GALLERY_DESKTOP_VERSION, settings_owner
 
 DEFAULT_PORT = 45835
 # 2026-11-16 切换到统一新根
@@ -5680,6 +5680,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "ok": True, "pid": os.getpid(), "root": self.scanner.root,
                     "ip": get_local_ip(), "total": self.scanner.snapshot_count(),
                     "desktopVersion": GALLERY_DESKTOP_VERSION,
+                    "settingsOwner": settings_owner(),
                 })
             if not self.managed["processing"] and path in ("/live-studio", "/live-studio.html", "/api/online/live-export"):
                 return self.send_json(403, {"ok": False, "message": "请在电脑设置中启用图片加工"})

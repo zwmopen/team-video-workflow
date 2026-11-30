@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
@@ -13,19 +14,36 @@ import webbrowser
 import psutil
 
 from gallery_resources import install_engine
-from gallery_settings import VERSION, APP_DIR, engine_path, load_settings, save_settings
+from gallery_settings import VERSION, APP_DIR, engine_path, load_settings, save_settings, settings_owner, validate
 
 
 LOOPBACK_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def status(port):
+def desktop_probe(port):
     try:
         with LOOPBACK_HTTP.open(f"http://127.0.0.1:{port}/gallery-desktop/status", timeout=1) as response:
             data = json.load(response)
             return data if data.get("desktopVersion") else None
     except (OSError, ValueError):
         return None
+
+
+def service_state(port):
+    reported = desktop_probe(port)
+    if reported is not None:
+        if reported.get("desktopVersion") == VERSION and reported.get("settingsOwner") == settings_owner():
+            return reported, True
+        return None, True
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return None, True
+    except OSError:
+        return None, False
+
+
+def status(port):
+    return service_state(port)[0]
 
 
 def service_command():
@@ -39,8 +57,10 @@ def start_background():
 
 
 def stop_background(port):
-    current = status(port)
+    current, occupied = service_state(port)
     if current is None:
+        if occupied:
+            raise RuntimeError(f"端口 {port} 已由其他服务使用，请到原程序停止。")
         return
     process = psutil.Process(current["pid"])
     args = process.cmdline()
@@ -81,7 +101,7 @@ def gui():
     from tkinter import filedialog, messagebox, ttk
 
     app = tk.Tk()
-    app.title(f"在线相册 {VERSION}")
+    app.title(f"团队工作相册 {VERSION}")
     app.geometry("620x510")
     app.minsize(550, 500)
     app.configure(bg="#e8eef2")
@@ -167,6 +187,9 @@ def gui():
         previous = config.copy()
         if start:
             try:
+                current, occupied = service_state(config["port"])
+                if occupied and current is None:
+                    raise ValueError(f"端口 {config['port']} 已由其他服务使用，请先在原程序中停止。")
                 root = Path(path.get()).expanduser()
                 if not path.get().strip() or not root.is_absolute() or not root.is_dir():
                     raise ValueError("请选择本机上可读取的相册文件夹")
@@ -281,9 +304,11 @@ def gui():
 
     def poll():
         if not busy and not downloading:
-            current = status(config["port"])
+            current, occupied = service_state(config["port"])
             if current:
                 hint.set(f"正在运行 · {current['total']} 组 · {current['ip']}:{config['port']}")
+            elif occupied:
+                hint.set(f"端口 {config['port']} 已由其他服务使用")
             else:
                 hint.set("已停止。保存设置后启动相册。")
         app.after(2500, poll)
@@ -298,6 +323,7 @@ def main():
     parser.add_argument("--serve", action="store_true", help="从本机设置启动后台服务")
     parser.add_argument("--root", help="指定相册目录，保存到本机设置")
     parser.add_argument("--access", choices=("direct", "approval"))
+    parser.add_argument("--port", type=int, help="指定服务监听端口")
     parser.add_argument("--local-preview", type=int, metavar="PORT", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.stop:
@@ -311,8 +337,15 @@ def main():
             config["access"] = args.access
         if args.local_preview:
             config.update(port=args.local_preview, remote_bridge=False, legacy_writes=False)
-        elif args.root or args.access:
-            save_settings(config)
+        else:
+            if args.port is not None:
+                config["port"] = args.port
+            if args.root or args.access or args.port is not None:
+                validate(config)
+                current, occupied = service_state(config["port"])
+                if occupied:
+                    parser.error(f"端口 {config['port']} 已有一个服务，请先停止它")
+                save_settings(config)
         serve(config, preview=bool(args.local_preview))
     else:
         gui()
