@@ -1,4 +1,5 @@
 import { CatalogPullIndex } from "./catalog-pull-index.js";
+import { P2PSessionIndex } from "./p2p-session-index.js";
 import {
   MAX_BATCH_RECIPIENTS,
   CATALOG_PULL_TTL_MS,
@@ -51,10 +52,8 @@ export class WorkspaceRelayCore {
     this.allowR2DataPlane = allowR2DataPlane;
     this.ctx = ctx;
     this.env = env;
-    /** @type {Map<string, {expiresAt: number, values: any[]}>} */
-    this.hotListCache = new Map();
     this.catalogPullIndex = new CatalogPullIndex(ctx.storage);
-    this.hotListRevision = 0;
+    this.p2pSessionIndex = new P2PSessionIndex(ctx.storage, value => this.publicP2PSession(value));
   }
 
   async fetch(request) {
@@ -509,7 +508,7 @@ export class WorkspaceRelayCore {
       expiresAt: now + P2P_SESSION_TTL_MS,
     };
     await this.putStored(`p2p:${p2p.sessionId}`, p2p);
-    await bumpStats(this.ctx, { p2pAttempts: 1, classAOps: 1 });
+    await bumpStats(this.ctx, { p2pAttempts: 1 });
     await this.scheduleCleanup(p2p.expiresAt);
     this.sendToDevice(recipientDeviceId, {
       type: "p2p-session-ready",
@@ -524,13 +523,12 @@ export class WorkspaceRelayCore {
   }
 
   async listP2PSessions(session) {
-    const sessions = await this.listHotStored("p2p:");
-    const visible = sessions
-      .filter((value) => this.canAccessP2PSession(session, value) && value.expiresAt > Date.now())
-      .sort((left, right) => right.createdAt - left.createdAt)
-      .slice(0, 50)
-      .map((value) => this.publicP2PSession(value));
-    return json({ sessions: visible, serverTime: Date.now() });
+    const now = Date.now();
+    const indexReady = await this.p2pSessionIndex.migratePage(now);
+    if (!indexReady) await this.scheduleCleanup(now + 1000);
+    const sessions = await this.p2pSessionIndex.forDevice(session.deviceId, now);
+    const visible = [...sessions.values()].filter(value => this.canAccessP2PSession(session, value));
+    return json({ sessions: visible, serverTime: now, indexReady });
   }
 
   async getP2PSession(session, sessionId) {
@@ -574,8 +572,6 @@ export class WorkspaceRelayCore {
     await this.putStored(`p2p:${sessionId}`, p2p);
     if (signalType === "connected") {
       await bumpStats(this.ctx, { p2pConnected: 1 });
-    } else if (signalType === "failed") {
-      await bumpStats(this.ctx, { r2FallbackCount: 1 });
     }
     const target = session.deviceId === p2p.initiatorDeviceId
       ? p2p.responderDeviceId : p2p.initiatorDeviceId;
@@ -585,7 +581,7 @@ export class WorkspaceRelayCore {
 
   async closeP2PSession(session, sessionId, reason) {
     const p2p = await this.getStored(`p2p:${sessionId}`);
-    if (!p2p || !this.canAccessP2PSession(session, p2p)) {
+    if (!p2p || !this.canAccessP2PSession(session, p2p) || p2p.expiresAt <= Date.now()) {
       return problem(404, "p2p_session_missing", "直连协商会话不存在");
     }
     p2p.state = reason === "failed" ? "failed" : "closed";
@@ -925,7 +921,7 @@ export class WorkspaceRelayCore {
   async alarm() {
     const now = Date.now();
     let nextExpiry = null;
-    for (const prefix of ["challenge:", "session:", "p2p:"]) {
+    for (const prefix of ["challenge:", "session:"]) {
       const expiringValues = await this.listStored(prefix);
       for (const [key, value] of expiringValues) {
         if (value.expiresAt <= now) {
@@ -966,6 +962,12 @@ export class WorkspaceRelayCore {
         nextExpiry = nextExpiry === null ? transfer.expiresAt : Math.min(nextExpiry, transfer.expiresAt);
       }
     }
+
+    const p2pIndexReady = await this.p2pSessionIndex.migratePage(now);
+    await this.p2pSessionIndex.deleteExpired(now);
+    const p2pExpiry = await this.p2pSessionIndex.nextExpiry();
+    if (p2pExpiry !== null) await this.scheduleCleanup(Math.max(now + 1000, p2pExpiry));
+    if (!p2pIndexReady) await this.scheduleCleanup(now + 1000);
 
     const migration = await this.catalogPullIndex.migratePage();
     for (const [indexKey, key] of await this.catalogPullIndex.due(now)) {
@@ -1676,57 +1678,22 @@ export class WorkspaceRelayCore {
     return this.ctx.storage.get(key);
   }
 
-  // Only active list projections, never raw historical rows or P2P signals.
-  // Storage remains authoritative: related mutations invalidate before and after.
-  /** @param {string | string[]} keys */
-  invalidateHotLists(keys) {
-    for (const key of Array.isArray(keys) ? keys : [keys]) {
-      const prefix = key.startsWith("p2p:") ? "p2p:" : null;
-      if (prefix !== null) {
-        this.hotListRevision += 1;
-        this.hotListCache.delete(prefix);
-      }
-    }
-  }
-
   /** @param {string} key @param {any} value */
   async putStored(key, value) {
     if (key.startsWith("pull:")) return this.catalogPullIndex.put(key, value);
-    this.invalidateHotLists(key);
-    try {
-      return await this.ctx.storage.put(key, value);
-    } finally {
-      this.invalidateHotLists(key);
-    }
+    if (key.startsWith("p2p:")) return this.p2pSessionIndex.put(key, value);
+    return this.ctx.storage.put(key, value);
   }
 
   /** @param {string | string[]} keys */
   async deleteStored(keys) {
     const batch = Array.isArray(keys) ? keys : [keys];
-    if (batch.some(key => key.startsWith("pull:"))) return this.catalogPullIndex.delete(batch);
-    this.invalidateHotLists(keys);
-    try {
-      if (Array.isArray(keys)) return await this.ctx.storage.delete(keys);
-      return await this.ctx.storage.delete(keys);
-    } finally {
-      this.invalidateHotLists(keys);
-    }
-  }
-
-  /** @param {"p2p:"} prefix @returns {Promise<any[]>} */
-  async listHotStored(prefix) {
-    const cached = this.hotListCache.get(prefix);
-    if (cached && cached.expiresAt > Date.now()) return cached.values;
-    const revision = this.hotListRevision;
-    const stored = await this.listStored(prefix);
-    const now = Date.now();
-    const values = [...stored.values()]
-      .filter(value => value.expiresAt > now)
-      .map(value => this.publicP2PSession(value));
-    if (revision === this.hotListRevision && values.length <= 512) {
-      this.hotListCache.set(prefix, { expiresAt: now + 15_000, values });
-    }
-    return values;
+    const pulls = batch.filter(key => key.startsWith("pull:"));
+    const p2p = batch.filter(key => key.startsWith("p2p:"));
+    const other = batch.filter(key => !key.startsWith("pull:") && !key.startsWith("p2p:"));
+    if (pulls.length) await this.catalogPullIndex.delete(pulls);
+    if (p2p.length) await this.p2pSessionIndex.delete(p2p);
+    if (other.length) await this.ctx.storage.delete(other);
   }
 
   /** @param {string} prefix @returns {Promise<Map<string, any>>} */

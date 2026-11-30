@@ -199,6 +199,13 @@ if (process.env.RELAY_LEGACY_R2_SMOKE === "1") {
     workspaceId, token: memberToken,
   });
   assert.equal(incoming.status, 200);
+  const p2pList = await request("/v1/p2p/sessions", { workspaceId, token: memberToken });
+  assert.equal(p2pList.status, 200);
+  const devices = await p2pList.json();
+  assert.equal(devices.indexReady, true);
+  const projection = devices.sessions.find(session => session.sessionId === sessionId);
+  assert.ok(projection);
+  assert.equal(projection.signals, undefined);
   notifications?.socket.close();
   console.log("Remote relay HTTP/DO R2-closed and P2P signaling smoke test passed");
 }

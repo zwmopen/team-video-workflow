@@ -1004,25 +1004,50 @@ test("pull expiry index bounds activity and never returns already expired reques
   assert.equal((await storage.get("pull:future")).status, "requested");
 });
 
-test("P2P list cache retains permission filtering and excludes signal payloads", async () => {
-  const { relay, storage } = createRelay();
-  let scans = 0;
-  const originalList = storage.list.bind(storage);
-  storage.list = async (options) => { scans += 1; return originalList(options); };
+test("P2P list uses bounded device projections and excludes signals through migration and restart", async () => {
+  const { relay, storage, bucket } = createRelay();
   const now = Date.now();
   const record = { sessionId: "p1", workspaceId: "ws_test", initiatorDeviceId: "a", responderDeviceId: "b",
     createdAt: now, expiresAt: now + 60000, state: "open", signals: [{ payload: "private" }] };
+  for (let i = 0; i < 1000; i++) {
+    await storage.put(`p2p:history_${String(i).padStart(4, "0")}`, { ...record, expiresAt: now - 1000 });
+  }
+  const reads = [];
+  const originalList = storage.list.bind(storage);
+  storage.list = async options => { reads.push(options); return originalList(options); };
   await relay.putStored("p2p:p1", record);
-  const get = async (deviceId) => (await (await relay.listP2PSessions({ workspaceId: "ws_test", deviceId })).json()).sessions;
+  const get = async (deviceId, core = relay) =>
+    (await (await core.listP2PSessions({ workspaceId: "ws_test", deviceId })).json()).sessions;
   assert.equal((await get("a"))[0].sessionId, "p1");
   assert.equal((await get("b"))[0].signals, undefined);
   assert.deepEqual(await get("c"), []);
-  assert.equal(scans, 1);
+  const restart = new WorkspaceRelayCore(relay.ctx, { REMOTE_OBJECTS: bucket });
+  while (!(await restart.p2pSessionIndex.migratePage(now))) {}
+  const historyReads = reads.filter(query => query.prefix === "p2p:");
+  assert.equal(historyReads.length, 8);
+  assert.ok(historyReads.every(query => query.limit === 128));
+  assert.equal((await storage.list({ prefix: "idx:p2p:v1:expiry:" })).size, 1);
+  reads.length = 0;
   await relay.putStored("p2p:p1", { ...record, state: "closed" });
-  assert.equal((await get("a"))[0].state, "closed");
+  assert.equal((await get("a", restart))[0].state, "closed");
   await relay.deleteStored(["p2p:p1"]);
-  assert.deepEqual(await get("a"), []);
-  assert.equal(scans, 3);
+  assert.deepEqual(await get("a", restart), []);
+  assert.ok(reads.every(query => query.prefix === "idx:p2p:v1:device:a:" && query.limit === 50));
+});
+
+test("P2P expiry pages remove old projections without reading unrelated records", async () => {
+  const { relay, storage } = createRelay();
+  const now = Date.now();
+  for (let i = 0; i < 65; i++) {
+    const key = `p2p:p${i}`;
+    await relay.putStored(key, { sessionId: key, initiatorDeviceId: "a", responderDeviceId: "b", expiresAt: now - 1 });
+  }
+  await relay.putStored("p2p:future", { sessionId: "future", initiatorDeviceId: "a", responderDeviceId: "b", expiresAt: now + 1000 });
+  await relay.p2pSessionIndex.deleteExpired(now);
+  assert.equal((await storage.list({ prefix: "p2p:" })).size, 2);
+  assert.equal((await relay.p2pSessionIndex.forDevice("a", now)).size, 1);
+  await relay.p2pSessionIndex.deleteExpired(now);
+  assert.equal((await storage.list({ prefix: "p2p:" })).size, 1);
 });
 
 test("relay fails closed for R2 routes before reading or mutating bucket data", async () => {
