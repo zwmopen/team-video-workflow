@@ -257,8 +257,10 @@ public final class RemoteRelayClient {
                 String resp = stream == null ? "{}" : readStreamText(stream);
                 JSONObject parsed = new JSONObject(resp);
                 if (success && parsed.optBoolean("ok", false)) {
-                    RemoteRelayProfile.save(context, resp);
-                    cachedSession = null;
+                    if (!parsed.optBoolean("localApproved", false)) {
+                        RemoteRelayProfile.save(context, resp);
+                        cachedSession = null;
+                    }
                     main.post(() -> callback.onSuccess(true));
                 } else if (code == 403 && "approval_pending".equals(parsed.optString("code"))) {
                     main.post(() -> callback.onSuccess(false));

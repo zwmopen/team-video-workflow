@@ -2241,19 +2241,24 @@ public final class OnlineGalleryClient {
         String host = url.getHost();
         if (host.matches("10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+")
                 && url.getPath().startsWith("/api/online/")) {
-            RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
-            if (profile != null) {
+            String deviceId = context.getSharedPreferences("device_share", Context.MODE_PRIVATE)
+                    .getString("deviceId", "");
+            if (deviceId == null || deviceId.isEmpty()) {
+                RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
+                deviceId = profile == null ? "" : profile.deviceId;
+            }
+            if (!deviceId.isEmpty()) {
                 String nonce = java.util.UUID.randomUUID().toString();
                 long time = System.currentTimeMillis();
                 JSONObject proof = new JSONObject();
                 proof.put("method", method);
                 proof.put("targetHash", RemoteProtocol.sha256Hex(url.getFile().getBytes(StandardCharsets.UTF_8)));
                 if (body != null) proof.put("bodyHash", RemoteProtocol.sha256Hex(body));
-                proof.put("deviceId", profile.deviceId);
+                proof.put("deviceId", deviceId);
                 proof.put("time", time);
                 proof.put("nonce", nonce);
                 connection.setInstanceFollowRedirects(false);
-                connection.setRequestProperty("X-Album-Device", profile.deviceId);
+                connection.setRequestProperty("X-Album-Device", deviceId);
                 connection.setRequestProperty("X-Album-Time", Long.toString(time));
                 connection.setRequestProperty("X-Album-Nonce", nonce);
                 connection.setRequestProperty("X-Album-Signature", RemoteProtocol.signEs256P1363(

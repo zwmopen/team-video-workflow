@@ -5,12 +5,12 @@ from pathlib import Path
 import tempfile
 
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "DeviceShareHub" / "Gallery"
 SETTINGS = APP_DIR / "settings.json"
 DEFAULTS = {
-    "root": "", "port": 45835, "access": "direct", "profile": "folders",
+    "root": "", "port": 45835, "access": "approval", "profile": "folders",
     "processing": False, "auto_live": False, "remote_bridge": False,
     "legacy_writes": False,
 }

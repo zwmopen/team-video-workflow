@@ -48,7 +48,10 @@ def main():
     src.mkdir(parents=True)
     for name in SOURCE:
         shutil.copy2(SCRIPTS / name, src / name)
-    shutil.copy2(SCRIPTS / "Start-OnlineGallery.cmd", root)
+    launcher = SCRIPTS / "Start-OnlineGallery.cmd"
+    if not launcher.is_file():
+        launcher = SCRIPTS.parent / launcher.name
+    shutil.copy2(launcher, root)
     shutil.copy2(args.guide, root / "使用与交接说明.md")
     base = Path(sys.base_prefix)
     runtime = root / "runtime"

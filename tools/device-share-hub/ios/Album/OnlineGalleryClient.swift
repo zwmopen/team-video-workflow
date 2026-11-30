@@ -628,8 +628,8 @@ public final class OnlineGalleryClient {
         }
         guard let host = url.host, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               host.range(of: #"^(10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+)$"#,
-                         options: .regularExpression) != nil,
-              let device = RemoteRelayProfile.load()?.certificate["deviceId"] as? String else { return request }
+                         options: .regularExpression) != nil else { return request }
+        let device = DeviceIdentity.id
         let time = Int64(Date().timeIntervalSince1970 * 1000)
         let nonce = UUID().uuidString
         let target = components.percentEncodedPath + (components.percentEncodedQuery.map { "?" + $0 } ?? "")

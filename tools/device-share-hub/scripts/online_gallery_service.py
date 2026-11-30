@@ -407,7 +407,7 @@ DEFAULT_LIBRARY_ROOT = os.environ.get("DSH_GALLERY_ROOT", "")
 #   2) 白名单持久化（重启 PC 不丢），换电脑配置都在
 #   3) PC 端 share.html 能列出所有已授权设备 + 单台移除
 # ============================================================================
-AUTHORIZED_DEVICES_FILE = os.path.join(
+AUTHORIZED_DEVICES_FILE = os.environ.get("DSH_GALLERY_AUTH_FILE") or os.path.join(
     os.path.expanduser("~"), ".device-share-hub-authorized-devices.json"
 )
 AUTHORIZED_DEVICES_LOCK = threading.Lock()
@@ -2324,7 +2324,7 @@ def log_portfolio_move(root_dir: str, device_name: str, work_id: str,
         return False
 
 def _get_device_usage_log_file(root_dir: str) -> str:
-    runtime_dir = os.environ.get("DSH_LEGACY_RUNTIME_DIR", "")
+    runtime_dir = os.environ.get("DSH_LEGACY_RUNTIME_DIR") or root_dir
     os.makedirs(runtime_dir, exist_ok=True)
     return os.path.join(runtime_dir, "device-usage-log.csv")
 
@@ -8446,6 +8446,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return self.send_json(400, {"ok": False, "code": "invalid_transfer_stats"})
         body = self.rfile.read(size)
         admin = self._local_admin_request()
+        if len(body) != size:
+            return self.send_json(400, {"ok": False, "code": "invalid_transfer_stats"})
         if not admin and not self._approved_lan_request("POST", body):
             return self.send_json(403, {"ok": False, "code": "device_approval_required"})
         try:
@@ -9087,13 +9089,14 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     if managed and managed["profile"] == "folders":
         library_profile = "generic"
     generic = library_profile == "generic"
-    if generic and not os.path.isdir(library_root):
-        raise ValueError("Generic library root must be an existing directory")
+    if not library_root or not os.path.isdir(library_root):
+        raise ValueError("请在设置中选择已有的相册目录，或传入 --root")
     if not local_preview:
         _acquire_service_instance_mutex()
 
     scanner = WorkScanner(library_root, library_profile=library_profile)
     OnlineGalleryHandler.scanner = scanner
+    OnlineGalleryHandler.bridge = None
     OnlineGalleryHandler.managed = managed
 
     # 【DSH-117】默认 ThreadingHTTPServer 的 request_queue_size 只有 5：

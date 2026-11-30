@@ -92,6 +92,11 @@ struct RemoteRelayProfile {
                     DispatchQueue.main.async { completion(.success(false)) }
                     return
                 }
+                if (200..<300).contains(http.statusCode),
+                   (obj["ok"] as? Bool) == true, (obj["localApproved"] as? Bool) == true {
+                    DispatchQueue.main.async { completion(.success(true)) }
+                    return
+                }
                 guard (200..<300).contains(http.statusCode),
                       (obj["ok"] as? Bool) == true,
                       let endpoint = obj["endpoint"] as? String,

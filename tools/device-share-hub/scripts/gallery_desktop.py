@@ -63,6 +63,9 @@ def serve(config, preview=False):
     log_dir = APP_DIR / "logs"
     log_dir.mkdir(exist_ok=True)
     os.environ["DSH_GALLERY_LOG_DIR"] = str(log_dir)
+    os.environ.setdefault("DSH_LEGACY_RUNTIME_DIR", str(log_dir))
+    if config["profile"] == "folders":
+        os.environ["DSH_GALLERY_AUTH_FILE"] = str(APP_DIR / "authorized-devices.json")
     os.environ["DSH_MANAGED_GALLERY"] = "1"
     os.environ["DSH_GALLERY_LIVE_CONFIG"] = str(APP_DIR / "live-settings.json")
     os.environ["DSH_GALLERY_ENGINE"] = str(engine_path()) if config["processing"] else ""
@@ -100,7 +103,7 @@ def gui():
 
     body = ttk.Frame(app, padding=24)
     body.pack(fill="both", expand=True)
-    ttk.Label(body, text="电脑在线相册", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(body, text="团队工作相册", style="Title.TLabel").pack(anchor="w")
     hint = tk.StringVar(value="正在读取服务状态…")
     ttk.Label(body, textvariable=hint).pack(anchor="w", pady=(4, 16))
 

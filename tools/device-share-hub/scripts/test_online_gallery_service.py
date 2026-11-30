@@ -172,6 +172,83 @@ class TestTransferStatsReport(unittest.TestCase):
             self.assertEqual(restored["devices"][0]["deviceId"], device_id)
 
 
+class TestManagedAlbumApproval(unittest.TestCase):
+    def test_local_phone_can_request_read_access_and_owner_can_revoke(self):
+        import hashlib
+        import uuid
+        from pathlib import Path
+        from urllib.parse import urlencode
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from remote_catalog_bridge import jwk_from_public_key, sign_es256_p1363
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        public_key = jwk_from_public_key(key.public_key())
+        device_id = "new_phone_test"
+        catalog = "/api/online/categories"
+        enroll = "/api/online/remote-enroll"
+
+        class Handler(OnlineGalleryHandler):
+            managed = {"access": "approval", "profile": "folders", "processing": False,
+                       "auto_live": False, "legacy_writes": False}
+            lan_members = {}
+            lan_nonces = {}
+
+            def _is_managed_lan_client(self):
+                return True  # simulate a private subnet from an ephemeral loopback server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / "data" / "authorization.json"
+            Handler.scanner = WorkScanner(tmp, library_profile="generic")
+            device = json.dumps({"deviceId": device_id, "deviceName": "Test phone",
+                                 "signingPublicKey": public_key}).encode()
+            with patch.object(_svc_mod, "AUTHORIZED_DEVICES_FILE", str(auth)):
+                with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    url = f"http://127.0.0.1:{server.server_port}"
+
+                    def send(path, data=None, headers=None, *, local=False):
+                        request = urllib.request.Request(url + path, data=data,
+                                                         headers=({} if local else {"Host": "test-lan"}) | (headers or {}))
+                        try:
+                            with urllib.request.urlopen(request, timeout=5) as response:
+                                return response.status, response.read()
+                        except urllib.error.HTTPError as error:
+                            return error.code, error.read()
+
+                    def access():
+                        proof = {"method": "GET", "deviceId": device_id, "nonce": str(uuid.uuid4()),
+                                 "time": int(time.time() * 1000),
+                                 "targetHash": hashlib.sha256(catalog.encode()).hexdigest()}
+                        return send(catalog, headers={"X-Album-Device": device_id, "X-Album-Nonce": proof["nonce"],
+                                                     "X-Album-Time": str(proof["time"]),
+                                                     "X-Album-Signature": sign_es256_p1363(key, proof)})[0]
+
+                    def change(action):
+                        payload = urlencode({"csrf": Handler.pairing_csrf, "device": device_id,
+                                             "action": action}).encode()
+                        return send("/device-permissions", data=payload, local=True)[0]
+
+                    try:
+                        self.assertEqual(send(catalog)[0], 403)
+                        self.assertEqual(send(enroll, device)[0], 403)
+                        self.assertEqual(send(enroll, device)[0], 403)
+                        self.assertEqual(list(json.loads(auth.read_text(encoding="utf8"))), [device_id])
+                        self.assertEqual(access(), 403)
+                        self.assertEqual(change("approve"), 200)
+                        code, payload = send(enroll, device)
+                        self.assertEqual(code, 200)
+                        self.assertTrue(json.loads(payload)["localApproved"])
+                        self.assertEqual(access(), 200)
+                        self.assertEqual(change("disable"), 200)
+                        self.assertEqual(access(), 403)
+                        Handler.managed["access"] = "direct"
+                        self.assertEqual(send(catalog)[0], 200)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+
 class TestOnlineGalleryService(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
