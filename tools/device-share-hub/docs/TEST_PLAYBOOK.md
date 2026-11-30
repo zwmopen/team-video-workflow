@@ -1,3 +1,9 @@
+# 2026-11-30 V19 R2 未知状态保护
+
+Node 21/21，类型检查和语法检查通过。使用本地 Wrangler、独立持久状态及本地 R2 绑定。在 remote-relay 将 RELAY_BASE_URL 指向本地端口，运行 npm run test:http。验证账号账期未知如实返回、签名账号连通、旧上传/下载被拒（含 1 MiB 请求体）、P2P 会话创建及读取。内存测试确认旧 R2 路由不读取或写入桶。历史 ACK、取消和到期清理保留。更早提交的原图索引 HTTP 验证保留作历史记录，启用 RELAY_LEGACY_R2_SMOKE=1 只用于隔离的历史 Worker。
+
+Cloudflare [账号计费用量 API](https://developers.cloudflare.com/api/resources/billing/subresources/usage/) 的 V2 标记为受限 Alpha。[桶级 Analytics](https://developers.cloudflare.com/r2/platform/metrics-analytics/) 可用于诊断，不能替代账号计费用量。当前候选在账号账期数据完成验证前始终拒绝旧 R2 数据面。80% 锁定、跨月手动恢复、并发预留、三端迁移和实际跨网文件传送仍待完成。发布前必须验证 R2 关闭时的 P2P 相册数据路径。
+
 # 2026-11-30 V19 原图索引验证
 
 Node 单测 20/20、类型和语法检查通过。使用 Wrangler dev --local 启动独立持久状态，RELAY_BASE_URL 指向 127.0.0.1 且设置 RELAY_PULL_INDEX_SMOKE=1 后运行 npm run test:http，实际本地 SQLite DO、模拟 R2 及签名会话验证成员拒绝待办读取、管理员索引回读、上传离开待办和 ACK。Python 5 通过、1 跳过。无生产流量和生产账期证明。

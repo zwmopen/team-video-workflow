@@ -105,7 +105,7 @@ class MemoryBucket {
   }
 }
 
-function createRelay() {
+function createRelay(allowR2DataPlane = false) {
   const storage = new MemoryStorage();
   const bucket = new MemoryBucket();
   const sockets = [];
@@ -116,7 +116,7 @@ function createRelay() {
       return sockets;
     },
   };
-  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }), storage, bucket, sockets };
+  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }, () => allowR2DataPlane), storage, bucket, sockets };
 }
 
 async function jsonRequest(path, body, token = null, method = "POST") {
@@ -129,8 +129,8 @@ async function jsonRequest(path, body, token = null, method = "POST") {
   });
 }
 
-async function bootstrap() {
-  const { relay, storage, bucket, sockets } = createRelay();
+async function bootstrap({ allowR2DataPlane = true } = {}) {
+  const { relay, storage, bucket, sockets } = createRelay(allowR2DataPlane);
   const admin = await generateIdentity();
   const member = await generateIdentity();
   const now = Date.now();
@@ -1023,4 +1023,48 @@ test("P2P list cache retains permission filtering and excludes signal payloads",
   await relay.deleteStored(["p2p:p1"]);
   assert.deepEqual(await get("a"), []);
   assert.equal(scans, 3);
+});
+
+test("relay fails closed for R2 routes before reading or mutating bucket data", async () => {
+  const state = await bootstrap({ allowR2DataPlane: false });
+  const { relay, token, bucket } = state;
+  const adminToken = await createAdminSession(state);
+  for (const operation of ["put", "head", "get", "delete"]) {
+    bucket[operation] = () => assert.fail(`unexpected bucket operation: ${operation}`);
+  }
+  const routes = [
+    ["GET", "/v1/inbox"],
+    ["POST", "/v1/transfers"],
+    ["POST", "/v1/transfers/batch"],
+    ["PUT", "/v1/batches/batch_id_1/objects/0"],
+    ["POST", "/v1/batches/batch_id_1/commit"],
+    ["PUT", "/v1/transfers/transfer_id_1/objects/0"],
+    ["GET", "/v1/transfers/transfer_id_1/objects/0"],
+    ["POST", "/v1/transfers/transfer_id_1/commit"],
+    ["PUT", "/v1/catalog"],
+    ["GET", "/v1/catalog"],
+    ["PUT", "/v1/catalog/thumbs/work.jpg"],
+    ["GET", "/v1/catalog/thumbs/work.jpg"],
+    ["POST", "/v1/catalog/pull"],
+    ["GET", "/v1/catalog/pulls/pending"],
+    ["PUT", "/v1/catalog/pulls/pull_id_1/file"],
+    ["GET", "/v1/catalog/pulls/pull_id_1/file"],
+  ];
+  for (const [method, path] of routes) {
+    const request = await jsonRequest(path, {}, adminToken, method);
+    const response = await relay.fetch(request);
+    assert.equal(response.status, 503, `${method} ${path}`);
+    assert.equal((await response.json()).code, "r2_usage_unavailable");
+    assert.equal(request.bodyUsed, false);
+  }
+  const anonymous = await relay.fetch(await jsonRequest("/v1/catalog", {}, null, "GET"));
+  assert.equal(anonymous.status, 401);
+  for (const path of ["/v1/devices", "/v1/p2p/sessions", "/v1/outbox", "/v1/catalog/events"]) {
+    const response = await relay.fetch(await jsonRequest(path, {}, adminToken, "GET"));
+    assert.equal(response.status, 200, path);
+  }
+  const stats = await relay.fetch(await jsonRequest("/v1/stats", {}, token, "GET"));
+  assert.deepEqual((await stats.json()).r2Protection, {
+    enabled: false, reason: "r2_usage_unavailable", accountBillingUsage: null,
+  });
 });

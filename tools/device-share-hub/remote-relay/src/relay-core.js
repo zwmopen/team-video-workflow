@@ -1,10 +1,8 @@
 import { CatalogPullIndex } from "./catalog-pull-index.js";
-import { logRelayRequest } from "./request-log.js";
 import {
   MAX_BATCH_RECIPIENTS,
   CATALOG_PULL_TTL_MS,
   MAX_CATALOG_THUMBS,
-  materializeR2WithRange,
   batchObjectKey,
   catalogManifestKey,
   catalogThumbKey,
@@ -26,50 +24,31 @@ const MAX_P2P_SIGNAL_BYTES = 64 * 1024;
 const MAX_OBJECTS = 1_000;
 const MAX_TRANSFER_BYTES = 20 * 1024 * 1024 * 1024;
 
-/** @typedef {{ WORKSPACES: DurableObjectNamespace, REMOTE_OBJECTS: R2Bucket }} Env */
+/** @typedef {{ REMOTE_OBJECTS: R2Bucket }} Env */
 
-export default {
-  /** @param {Request} request @param {Env} env */
-  async fetch(request, env) {
-    const startedAt = Date.now();
-    const url = new URL(request.url);
-    if (url.pathname === "/v1/health") {
-      return json({ ok: true, protocol: 1, service: "device-share-relay" });
-    }
+/** @param {string} method @param {string} path */
+export function usesR2DataPlane(method, path) {
+  if (method === "GET" && path === "/v1/inbox") return true;
+  if (path === "/v1/catalog" && ["GET", "PUT"].includes(method)) return true;
+  if (path.startsWith("/v1/catalog/thumbs/") && ["GET", "PUT"].includes(method)) return true;
+  if (path === "/v1/catalog/pull" && method === "POST") return true;
+  if (path === "/v1/catalog/pulls/pending" && method === "GET") return true;
+  if (/^\/v1\/catalog\/pulls\/[^/]+\/file$/.test(path) && ["PUT", "GET"].includes(method)) return true;
+  if (method === "POST" && /^\/v1\/transfers(?:\/batch|\/[^/]+\/commit)?$/.test(path)) return true;
+  if (method === "POST" && /^\/v1\/batches\/[^/]+\/commit$/.test(path)) return true;
+  return ["PUT", "GET"].includes(method) && /^\/v1\/(?:transfers|batches)\/[^/]+\/objects\/\d+$/.test(path);
+}
 
-    const workspaceId =
-      url.searchParams.get("workspaceId") ||
-      request.headers.get("X-Workspace-Id") ||
-      (await workspaceIdFromJson(request));
-    if (!validId(workspaceId)) {
-      logRelayRequest(request.method, url.pathname, 400, startedAt);
-      return problem(400, "invalid_workspace", "工作区身份无效");
-    }
-
-    let response = await forwardToWorkspace(env.WORKSPACES.getByName(workspaceId), request);
-    response = await materializeR2WithRange(response, env, request);
-    logRelayRequest(request.method, url.pathname, response.status, startedAt);
-    return response;
-  },
-};
-
-async function forwardToWorkspace(workspace, request) {
-  const contentLength = Number(request.headers.get("Content-Length"));
-  if (!request.body || typeof FixedLengthStream === "undefined" || !Number.isSafeInteger(contentLength)) {
-    return workspace.fetch(request);
-  }
-  const { readable, writable } = new FixedLengthStream(contentLength);
-  const forwarded = new Request(request, { body: readable });
-  const [, response] = await Promise.all([
-    request.body.pipeTo(writable),
-    workspace.fetch(forwarded),
-  ]);
-  return response;
+export function r2UsageUnavailable() {
+  return problem(503, "r2_usage_unavailable", "R2 已关闭：当前账期的账号级计费用量尚未验证");
 }
 
 export class WorkspaceRelayCore {
-  /** @param {DurableObjectState} ctx @param {Env} env */
-  constructor(ctx, env) {
+  /** @param {DurableObjectState} ctx @param {Env} env
+   * @param {() => boolean} allowR2DataPlane Used by in-memory legacy protocol test fixtures.
+   */
+  constructor(ctx, env, allowR2DataPlane = () => false) {
+    this.allowR2DataPlane = allowR2DataPlane;
     this.ctx = ctx;
     this.env = env;
     /** @type {Map<string, {expiresAt: number, values: any[]}>} */
@@ -96,6 +75,10 @@ export class WorkspaceRelayCore {
       const session = await this.authenticate(request);
       if (!session) {
         return problem(401, "unauthorized", "设备身份验证已失效，请回到已登记电脑附近重新授权");
+      }
+
+      if (usesR2DataPlane(method, url.pathname) && !this.allowR2DataPlane()) {
+        return r2UsageUnavailable();
       }
 
       if (method === "GET" && url.pathname === "/v1/socket") {
@@ -1326,7 +1309,11 @@ export class WorkspaceRelayCore {
 
   async getStats() {
     const stats = await buildStatsPayload(this.ctx);
-    return json({ ok: true, ...stats });
+    return json({
+      ok: true,
+      ...stats,
+      r2Protection: { enabled: false, reason: "r2_usage_unavailable", accountBillingUsage: null },
+    });
   }
 
   async recordChannelStats(request, session) {
@@ -1946,19 +1933,6 @@ function canAccessTransfer(session, transfer) {
     (session.deviceId === transfer.senderDeviceId ||
       session.deviceId === transfer.recipientDeviceId)
   );
-}
-
-async function workspaceIdFromJson(request) {
-  if (!["POST", "PUT", "PATCH"].includes(request.method.toUpperCase())) return null;
-  const contentType = request.headers.get("Content-Type") || "";
-  if (!contentType.includes("application/json")) return null;
-  try {
-    const clone = request.clone();
-    const value = await clone.json();
-    return value?.workspaceId || value?.certificate?.workspaceId || null;
-  } catch {
-    return null;
-  }
 }
 
 async function readJson(request) {

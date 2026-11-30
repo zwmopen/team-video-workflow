@@ -1,7 +1,6 @@
 import { logRelayRequest } from "./request-log.js";
 import { DurableObject } from "cloudflare:workers";
-import { WorkspaceRelayCore } from "./relay-core.js";
-import { materializeR2WithRange } from "./extensions.js";
+import { WorkspaceRelayCore, r2UsageUnavailable, usesR2DataPlane } from "./relay-core.js";
 
 export * from "./relay-core.js";
 
@@ -25,12 +24,24 @@ export default {
       return problem(400, "invalid_workspace", "工作区身份无效");
     }
 
-    let response = await forwardToWorkspace(env.WORKSPACES.getByName(workspaceId), request);
-    response = await materializeR2WithRange(response, env, request);
-    logRelayRequest(request.method, url.pathname, response.status, startedAt);
+    const workspace = env.WORKSPACES.getByName(workspaceId);
+    // Authenticate blocked uploads inside the workspace without forwarding their bodies.
+    const blockedR2Route = usesR2DataPlane(request.method, url.pathname);
+    const relayRequest = blockedR2Route ? withoutBody(request) : request;
+    let response = await forwardToWorkspace(workspace, relayRequest);
+    if (response.headers.has("X-Relay-R2-Key")) response = r2UsageUnavailable();
+    if (!blockedR2Route || response.status !== 503) {
+      logRelayRequest(request.method, url.pathname, response.status, startedAt);
+    }
     return response;
   },
 };
+
+function withoutBody(request) {
+  const headers = new Headers(request.headers);
+  headers.delete("Content-Length");
+  return new Request(request.url, { method: request.method, headers });
+}
 
 async function forwardToWorkspace(workspace, request) {
   const contentLength = Number(request.headers.get("Content-Length"));

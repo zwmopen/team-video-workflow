@@ -167,101 +167,140 @@ if (measured) {
   console.log("Local idle HTTP probe", JSON.stringify(report));
   notifications = { waitFor, socket };
 }
-const publicWork = crypto.getRandomValues(new Uint8Array(64));
-const publicWorkSha256 = Buffer.from(
-  await crypto.subtle.digest("SHA-256", publicWork),
-).toString("hex");
-response = await request("/v1/transfers", {
-  method: "POST",
-  workspaceId: adminCertificate.workspaceId,
-  token: adminToken,
-  body: {
-    mode: "plain",
-    recipientDeviceId: memberCertificate.deviceId,
-    objects: [{ index: 0, bytes: publicWork.byteLength, sha256: publicWorkSha256,
-      name: "album-folder-公开测试作品[泛].zip", mime: "application/zip" }],
-  },
-});
-assert.equal(response.status, 201);
-const transferId = (await response.json()).transferId;
-
-response = await request(`/v1/transfers/${transferId}/objects/0`, {
-  method: "PUT",
-  workspaceId: adminCertificate.workspaceId,
-  token: adminToken,
-  bytes: publicWork,
-});
-assert.equal(response.status, 200);
-response = await request(`/v1/transfers/${transferId}/commit`, {
-  method: "POST",
-  workspaceId: adminCertificate.workspaceId,
-  token: adminToken,
-  body: {},
-});
-assert.equal(response.status, 200);
-
-if (notifications) {
-  assert.equal((await notifications.waitFor("transfer-ready")).transferId, transferId);
-  notifications.socket.close();
+if (process.env.RELAY_LEGACY_R2_SMOKE === "1") {
+  assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:/);
+  await checkLegacyR2();
+} else {
+  const workspaceId = adminCertificate.workspaceId;
+  const stats = await request("/v1/stats", { workspaceId, token: adminToken });
+  assert.equal(stats.status, 200);
+  assert.deepEqual((await stats.json()).r2Protection, {
+    enabled: false, reason: "r2_usage_unavailable", accountBillingUsage: null,
+  });
+  const blockedRequests = [
+    ["/v1/transfers", { method: "POST", body: {} }],
+    ["/v1/transfers/legacy_transfer/objects/0", { method: "PUT", bytes: new Uint8Array(1024 * 1024) }],
+    ["/v1/catalog", { method: "GET" }],
+    ["/v1/catalog/thumbs/work.jpg", { method: "GET" }],
+    ["/v1/catalog/pulls/legacy_pull/file", { method: "GET" }],
+  ];
+  for (const [path, options] of blockedRequests) {
+    const denied = await request(path, { workspaceId, token: adminToken, ...options });
+    assert.equal(denied.status, 503, path);
+    assert.equal((await denied.json()).code, "r2_usage_unavailable", path);
+  }
+  const p2p = await request("/v1/p2p/sessions", {
+    method: "POST", workspaceId, token: adminToken,
+    body: { recipientDeviceId: memberCertificate.deviceId },
+  });
+  assert.equal(p2p.status, 201);
+  const sessionId = (await p2p.json()).p2p.sessionId;
+  const incoming = await request(`/v1/p2p/sessions/${sessionId}`, {
+    workspaceId, token: memberToken,
+  });
+  assert.equal(incoming.status, 200);
+  notifications?.socket.close();
+  console.log("Remote relay HTTP/DO R2-closed and P2P signaling smoke test passed");
 }
 
-for (let attempt = 0; attempt < 5; attempt += 1) {
+async function checkLegacyR2() {
+  let response;
+  const publicWork = crypto.getRandomValues(new Uint8Array(64));
+  const publicWorkSha256 = Buffer.from(
+    await crypto.subtle.digest("SHA-256", publicWork),
+  ).toString("hex");
+  response = await request("/v1/transfers", {
+    method: "POST",
+    workspaceId: adminCertificate.workspaceId,
+    token: adminToken,
+    body: {
+      mode: "plain",
+      recipientDeviceId: memberCertificate.deviceId,
+      objects: [{ index: 0, bytes: publicWork.byteLength, sha256: publicWorkSha256,
+        name: "album-folder-公开测试作品[泛].zip", mime: "application/zip" }],
+    },
+  });
+  assert.equal(response.status, 201);
+  const transferId = (await response.json()).transferId;
+
+  response = await request(`/v1/transfers/${transferId}/objects/0`, {
+    method: "PUT",
+    workspaceId: adminCertificate.workspaceId,
+    token: adminToken,
+    bytes: publicWork,
+  });
+  assert.equal(response.status, 200);
+  response = await request(`/v1/transfers/${transferId}/commit`, {
+    method: "POST",
+    workspaceId: adminCertificate.workspaceId,
+    token: adminToken,
+    body: {},
+  });
+  assert.equal(response.status, 200);
+
+  if (notifications) {
+    assert.equal((await notifications.waitFor("transfer-ready")).transferId, transferId);
+    notifications.socket.close();
+  }
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    response = await request(`/v1/transfers/${transferId}/objects/0`, {
+      workspaceId: adminCertificate.workspaceId,
+      token: memberToken,
+    });
+    if (response.status !== 500) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), publicWork);
+
+  response = await request(`/v1/transfers/${transferId}/ack`, {
+    method: "POST",
+    workspaceId: adminCertificate.workspaceId,
+    token: memberToken,
+    body: {},
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).objectsDeleted, true);
+
   response = await request(`/v1/transfers/${transferId}/objects/0`, {
     workspaceId: adminCertificate.workspaceId,
     token: memberToken,
   });
-  if (response.status !== 500) break;
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(response.status, 404);
+
+  if (process.env.RELAY_PULL_INDEX_SMOKE === "1") {
+    assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:/);
+    const workspaceId = adminCertificate.workspaceId;
+    const adminRequest = (path, options = {}) => request(path, { workspaceId, token: adminToken, ...options });
+    const memberRequest = (path, options = {}) => request(path, { workspaceId, token: memberToken, ...options });
+    const pendingPath = "/v1/catalog/pulls/pending";
+    assert.equal((await memberRequest(pendingPath)).status, 403);
+    assert.equal((await adminRequest("/v1/catalog", { method: "PUT", body: {
+      works: [{ workId: "album-index-smoke", title: "Index smoke", files: ["P1.jpg"] }],
+    } })).status, 200);
+    const add = await memberRequest("/v1/catalog/pull", { method: "POST", body: {
+      workId: "album-index-smoke", fileName: "P1.jpg",
+    } });
+    assert.equal(add.status, 201);
+    const { pull } = await add.json();
+    const list = await (await adminRequest(pendingPath)).json();
+    assert.equal(list.indexReady, true);
+    assert.deepEqual(list.pulls.map(record => record.pullId), [pull.pullId]);
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const sha = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+    const filePath = `/v1/catalog/pulls/${pull.pullId}/file`;
+    const put = await fetch(`${baseUrl}${filePath}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${adminToken}`,
+        "X-Workspace-Id": workspaceId, "X-Object-Sha256": sha,
+        "Content-Length": String(bytes.byteLength) }, body: bytes,
+    });
+    assert.equal(put.status, 200);
+    assert.deepEqual((await (await adminRequest(pendingPath)).json()).pulls, []);
+    const ack = await memberRequest(`/v1/catalog/pulls/${pull.pullId}/ack`, { method: "POST", body: {} });
+    assert.equal(ack.status, 200);
+    console.log("Local durable pull index smoke test passed");
+  }
+
+  console.log("Remote relay HTTP/DO/R2 smoke test passed");
 }
-assert.equal(response.status, 200);
-assert.deepEqual(new Uint8Array(await response.arrayBuffer()), publicWork);
-
-response = await request(`/v1/transfers/${transferId}/ack`, {
-  method: "POST",
-  workspaceId: adminCertificate.workspaceId,
-  token: memberToken,
-  body: {},
-});
-assert.equal(response.status, 200);
-assert.equal((await response.json()).objectsDeleted, true);
-
-response = await request(`/v1/transfers/${transferId}/objects/0`, {
-  workspaceId: adminCertificate.workspaceId,
-  token: memberToken,
-});
-assert.equal(response.status, 404);
-
-if (process.env.RELAY_PULL_INDEX_SMOKE === "1") {
-  assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:/);
-  const workspaceId = adminCertificate.workspaceId;
-  const adminRequest = (path, options = {}) => request(path, { workspaceId, token: adminToken, ...options });
-  const memberRequest = (path, options = {}) => request(path, { workspaceId, token: memberToken, ...options });
-  const pendingPath = "/v1/catalog/pulls/pending";
-  assert.equal((await memberRequest(pendingPath)).status, 403);
-  assert.equal((await adminRequest("/v1/catalog", { method: "PUT", body: {
-    works: [{ workId: "album-index-smoke", title: "Index smoke", files: ["P1.jpg"] }],
-  } })).status, 200);
-  const add = await memberRequest("/v1/catalog/pull", { method: "POST", body: {
-    workId: "album-index-smoke", fileName: "P1.jpg",
-  } });
-  assert.equal(add.status, 201);
-  const { pull } = await add.json();
-  const list = await (await adminRequest(pendingPath)).json();
-  assert.equal(list.indexReady, true);
-  assert.deepEqual(list.pulls.map(record => record.pullId), [pull.pullId]);
-  const bytes = new Uint8Array([1, 2, 3, 4]);
-  const sha = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
-  const filePath = `/v1/catalog/pulls/${pull.pullId}/file`;
-  const put = await fetch(`${baseUrl}${filePath}`, {
-    method: "PUT", headers: { Authorization: `Bearer ${adminToken}`,
-      "X-Workspace-Id": workspaceId, "X-Object-Sha256": sha,
-      "Content-Length": String(bytes.byteLength) }, body: bytes,
-  });
-  assert.equal(put.status, 200);
-  assert.deepEqual((await (await adminRequest(pendingPath)).json()).pulls, []);
-  const ack = await memberRequest(`/v1/catalog/pulls/${pull.pullId}/ack`, { method: "POST", body: {} });
-  assert.equal(ack.status, 200);
-  console.log("Local durable pull index smoke test passed");
-}
-
-console.log("Remote relay HTTP/DO/R2 smoke test passed");
