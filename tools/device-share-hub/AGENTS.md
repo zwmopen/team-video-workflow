@@ -1,5 +1,10 @@
 # 分享中控维护规则
 
+## 正式实施合同（V19，2026-11-30）
+
+PR #46 已合入 main，用户确认的最终设计不再是草稿。接手时必须先读取 [完整实施规范](docs/STANDALONE_ALBUM_IMPLEMENTATION_SPEC.md)、[AI 总执行指令](docs/LOCAL_AI_EXECUTION_PROMPT.md)、[项目结构与交付](docs/PROJECT_STRUCTURE_AND_DELIVERY.md)，打开 [电脑定稿](docs/prototypes/desktop-approved.html) 和 [手机定稿](docs/prototypes/mobile-approved.html)。最新明确条款 P24/P23 等覆盖冲突旧提案；下面既有维护规则继续适用，不得以旧文档覆盖最新用户定稿。未确认的主界面区域保持真实现有客户端。实际开发及测试、构建、维护记录仍按下方文档执行。确认的纯规范进入 main；代码验收后合并，发布另行批准。禁止虚构本地或云端交付状态。
+
+
 本目录是 Windows 素材投送中控、Android“相册”和 iPhone“相册”的同一产品源码。接手开发时不要另建替代项目，也不要恢复 Node.js 网页面板。
 
 ## 开始前必读
