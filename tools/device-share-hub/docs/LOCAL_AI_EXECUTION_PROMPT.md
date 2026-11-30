@@ -1,15 +1,17 @@
-# 本地 AI 总执行指令｜团队工作相册 V18（2026-11-30）
+# 本地 AI 总执行指令｜团队工作相册 V19（2026-11-30）
 
 你是本项目唯一主执行 AI，负责从需求对齐、实际代码实施、编译、修复、集成、真机与压力验收直到独立交付候选。不要停留在研究、计划、概念图或报告。按下列合同推进；普通实现细节自行决策，已经确认的设计不要重复询问。
 
 ## 1. 必读合同和源码基线
-仓库 zwmopen/team-video-workflow，现有项目 tools/device-share-hub、scripts/online_gallery_service.py、tools/live-photo-core 等实际依赖。先核对本机工作树、最新 main、真实安装/运行版本、服务配置、现有未提交改动与维护文档，不要用历史路径或版本号推定。保护其他工作，使用独立开发分支或 worktree，不强制重置/覆盖。
-设计分支 docs/device-share-hub-universal-handoff-20261130，PR https://github.com/zwmopen/team-video-workflow/pull/46 。先读完该分支：
-- tools/device-share-hub/docs/STANDALONE_ALBUM_IMPLEMENTATION_SPEC.md（V18，L01–L16、P0–P23，最新明确修订覆盖旧冲突条款）
+仓库 zwmopen/team-video-workflow，现有项目 tools/device-share-hub、tools/device-share-hub/scripts/online_gallery_service.py、tools/live-photo-core 等实际依赖。先核对本机工作树、最新 main、真实安装/运行版本、服务配置、现有未提交改动与维护文档，不要用历史路径或版本号推定。保护其他工作，使用独立开发分支或 worktree，不强制重置/覆盖。
+正式真源为 main（PR #46 已合并，旧设计分支仅供追溯）。先读完 main 中：
+- tools/device-share-hub/docs/STANDALONE_ALBUM_IMPLEMENTATION_SPEC.md（V19，L01–L16、P0–P24，最新明确修订覆盖旧冲突条款）
 - tools/device-share-hub/docs/prototypes/desktop-approved.html
 - tools/device-share-hub/docs/prototypes/mobile-approved.html
 - tools/device-share-hub/scripts/audit-package-size.py
-另读 https://github.com/zwmopen/team-video-workflow/pull/44 与 https://github.com/zwmopen/team-video-workflow/pull/45 的实际 diff、CI、当前部署和已存在的其他修复，吸收有效候选，不重复开发，不把未部署视为已生效。旧探索交接不覆盖 V18。必要时从设计分支取文档而非盲目覆盖 main。
+- tools/device-share-hub/docs/PROJECT_STRUCTURE_AND_DELIVERY.md
+- tools/device-share-hub/README.md 与 AGENTS.md
+另读 https://github.com/zwmopen/team-video-workflow/pull/44 与 https://github.com/zwmopen/team-video-workflow/pull/45 的实际 diff、CI、当前部署和已存在的其他修复，吸收有效候选，不重复开发，不把未部署视为已生效。旧探索交接不覆盖 V19。不得从旧设计分支覆盖 main 最新合同。
 
 ## 2. 视觉定稿：严格还原
 今天用户逐项确认并写死的 HTML 交互原型是最终设计，不是建议。先真实打开两个 HTML，固定每页各状态截图；再截取现有实际客户端与真实数据，建立控件/状态基准。按 P22 核对：已确认区域必须匹配最终设计；未要求修改的原有相册主界面原样保留。mobile-approved.html 的 album() 只演示确认过的卡片三胶囊与手势，不能用其简化示例替换实际三模式、导航、分类、素材成品、LIVE、标签、发布等界面。技术机制示意图不是新增界面。原型如有遗漏以最新确认条款补齐，禁止任意重新设计。图标路径、大小、方向、44×44返回点击框中心、对齐、行高、间距、圆角、菜单展开位置、主题颜色与响应规则全部固定；无障碍/系统必要适配必须有证据。所有实际数据动态读取，不能复制演示值。
@@ -38,10 +40,13 @@ Windows 本地索引真源，文件监听防抖+必要本地重建、稳定ID、
 - 功能：两电脑两手机、重名/跨主机/权限降级及重启、真实开关、备份恢复、旧profile和新机器零配置、本地双向/手机互传、断外网LAN/USB、蜂窝手机↔WiFi电脑P2P、R2关闭与80%边界/未知/历史切换、文件哈希、断点与失败；无误触删除、无隐式R2。
 - 视觉：实际 Android/iOS/Windows 与定稿HTML同场景同尺寸同主题截图、控件几何差异表、真实交互录屏；深浅、拟态/玻璃、窄屏/大屏、各权限与菜单状态。主界面未改部分比对原真实截图。禁止用聊天图/HTML截图冒充真实客户端。
 - 性能：0/500/5000/50000/300000张、历史任务0/1000/10000，24h一台电脑两手机空闲、弱网/离线及活跃批量传送，实际握手/请求/rowsRead/write/日志/缓存/CPU/RAM/存储/滚动帧率/首屏缩略图。空闲业务HTTP轮询0，不随作品及历史数量增长。正常日候选目标Workers<1000、DO计费请求<1000、rowsRead<10000，至少90%下降、95–99%目标，实测才下结论；不得为省资源牺牲缩略图体验。分离项目与账号用量、同窗口对照。不能通过短期测试宣称生产根治。
-- 交付：实现分支/PR、Windows独立启动与可选便携包、Android/iOS合规候选、空白脱敏配置/两级示例库、依赖/许可/构建/部署/回滚/使用文档、版本与SHA、包体对照、L01–L16和P0–P23证据矩阵。记录实际命令、测试结果、未验证/偏差及原因。未获得真机、签名、部署权限时明确阻塞，不能假装已完成。未经用户批准不得正式发布、切换生产、改Cloudflare账户或破坏真实文件。最后给真实成果与未验项，不重复方案空话。
+- 交付：实现分支/PR、Windows独立启动与可选便携包、Android/iOS合规候选、空白脱敏配置/两级示例库、依赖/许可/构建/部署/回滚/使用文档、版本与SHA、包体对照、L01–L16和P0–P24证据矩阵。记录实际命令、测试结果、未验证/偏差及原因。未获得真机、签名、部署权限时明确阻塞，不能假装已完成。未经用户批准不得正式发布、切换生产、改Cloudflare账户或破坏真实文件。最后给真实成果与未验项，不重复方案空话。
 
 
 ## 8. 本地目录标准与成品库文件契约（P23，最新用户确认）
 本地自己使用与朋友交付采用同一独立软件结构，源码唯一、当前运行版本唯一，历史安装包按版本归档，运行数据/个人配置/备份/交付包与源码分离；实际盘点后映射，不擅自迁移或删除。成品库独立于软件工程。用户确认的设计合同正式合入 main，应用实现仍以实际验收后合并、不擅自发布为准。
 电脑设置选定根目录，一级有效文件夹名称原样成为手机顶部分类，二级文件夹是作品；新增/改名/删除自动增量更新，空分类也显示；现有“全部”仅为聚合入口。以 "_" 开头目录整棵排除（分类及作品层），不读取、不索引、不预热；中间下划线不排除。通用分类不要求任何后缀，解除 is_shelf_folder 旧白名单限制，但现有业务 profile 保持兼容，不盲目迁移。
 作品内图片自动预览、封面优先及自然页序，保留对比模式。文案.txt 权威，现有真实 <<<VERSION_START:版本名>>>...<<<VERSION_END>>>、平台成对标记、COPY_FORMAT、方案分隔等继续兼容；手机实际有效版本形成对应文案 Tab，数量动态，单篇为一项，缺失不伪造，不覆盖其他版本。metadata.json 复用现有 jianghu-finished-product canonical schema（identity.workId、source.refs、production、classification）并兼容 manifest.json/source-provenance.json、pageMap 等；在本机核对真实生产样例和现有手机解析器，绝不另造或批量重写旧 schema。原素材逐页对照必须来自真实允许路径，授权/根目录约束，缺失仅显示成品及素材不可用；真实成品标签、详情由元数据映射。按 P23 全部样例、增量更新、隐藏目录、文案版本、素材丢失、授权隔离及30万图压力验收。原始文件保持不变。
+
+## 9. P24 分类与交付澄清（最新）
+顶部分类完全来自实际一级目录名称：例如安吉、莫干山、杭州、团建小游戏、民宿主题，均非默认配置或白名单。精准/泛流量属于独立 metadata 标签，不生成顶部分类，除非真有该一级目录。沿用 P23 隐藏目录与两级数据规则。按 PROJECT_STRUCTURE_AND_DELIVERY.md 建立唯一源码、运行版本、历史版本、运行数据、备份、交付候选的逻辑分区；先盘点本地真实路径，不擅自移动或删除。云端目标为一个产品根下 Windows/Android/iOS 分客户端目录，独立 README、已验收版本、校验清单及安装依赖；朋友拿到对应平台目录可理解使用，手机访问电脑库仍需可达已授权电脑。完善本地根 README/AGENTS、首次使用、维护、构建恢复与版本证据。实际云端位置未指定，不虚构上传或安装包。所有已经确认的规范以 main 为准。
