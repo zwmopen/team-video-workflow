@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 
 
+VERSION = "0.1.1"
+
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "DeviceShareHub" / "Gallery"
 SETTINGS = APP_DIR / "settings.json"
 DEFAULTS = {

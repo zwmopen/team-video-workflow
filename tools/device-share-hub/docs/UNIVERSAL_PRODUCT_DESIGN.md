@@ -4,12 +4,7 @@ Windows 应用和脚本使用同一服务和每用户配置。主界面提供相
 
 ## 日常使用
 
-1. 下载 Windows 轻量包后完整解压，双击 OnlineGallery.exe。
-2. 选择相册文件夹，点「保存并启动」。手机和电脑连同一局域网，在手机 App 中打开电脑在线相册。
-3. 默认是同一局域网直接浏览。需要限制时选「在电脑批准后浏览」，重新保存，手机发起访问后在电脑点「设备批准」。批准和撤销以手机 App 的签名身份为准，权限模式需要支持签名的客户端。
-4. 想加工实况时，点击「下载资源包」。软件显示下载大小和空间需求，校验通过后启用工坊。自动生成 LIVE 仍由用户单独打开。已有实况资源可照常浏览。
-
-脚本用户从项目 scripts 目录运行 `Start-OnlineGallery.cmd --root "E:\我的照片"`。已有设置可省略路径，批准模式用 `--access approval`。脚本需要 Python 和运行依赖。Windows 轻量包内含运行环境，新用户可直接使用。
+完整解压 Windows x64 便携包后双击 Start-OnlineGallery.cmd。两个项目交付包均包含源码。便携包额外提供 Python 运行环境。完整首启、配置、改造与回退说明见 [朋友与 AI 交接](USAGE-Windows-GALLERY.md)。
 
 ## 设计与配置
 
@@ -17,8 +12,8 @@ Windows 应用和脚本使用同一服务和每用户配置。主界面提供相
 - 普通目录按文件夹分组显示图片和 MP4，跳过指向目录外的链接。保留已有生产库的货架扫描作为迁移模式。
 - 设备审批复用手机签名验证和电脑批准页面。局域网浏览只授权读取相册。老用户的工作台在保留业务兼容配置时仍支持已有签名操作，通用目录不开启该选项。
 - 本机 FFmpeg 资源按需下载约 31.2 MB，校验固定 SHA-256 后只提取渲染程序。手机上的本机 LIVE 偏好仍由用户控制。资源来源见 [ImageIO FFmpeg 0.6.0](https://pypi.org/project/imageio-ffmpeg/0.6.0/#files)。
-- Windows 轻量包只包含应用及基本运行环境。大型加工资源保留独立下载，后续可提供离线组合包。
+- Windows 便携包只包含源码及基本运行环境。大型加工资源保留独立下载，后续可提供离线组合包。
 
 ## 维护与发布
 
-`scripts/build-gallery-desktop.ps1` 从同一源码构建 Windows x64 轻量包，依赖见 `scripts/gallery-desktop-requirements.txt`。生产库路径、用户设备、资源和本机日志保留在使用电脑。公开分发前在另一台 Windows 与 Android/iPhone 真机核对安装、目录、批准与更新，再从对应源码标签生成发布附件和校验值。现有稳定升级通道与本机安装候选分别管理。
+`scripts/package-gallery-portable.py` 从同一允许清单生成源码包与 Windows x64 便携包，依赖见 `scripts/gallery-runtime-requirements.txt`。生产库路径、用户设备、资源和本机日志保留在使用电脑。公开分发前在另一台 Windows 与 Android/iPhone 真机核对安装、目录、批准与更新，再从对应源码标签生成发布附件和校验值。现有稳定升级通道与本机安装候选分别管理。

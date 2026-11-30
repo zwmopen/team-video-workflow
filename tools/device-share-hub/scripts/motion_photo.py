@@ -22,6 +22,8 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from pathlib import Path
+from gallery_settings import APP_DIR
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 try:
@@ -34,19 +36,14 @@ except ImportError:
 
 XMP_HEADER = b"http://ns.adobe.com/xap/1.0/\x00"
 FFMPEG_FALLBACKS = [
-    r"C:\ffmpeg\bin\ffmpeg.exe",
-    r"C:\Users\z\ffmpeg\ffmpeg.exe",
-    r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-    r"d:\Program Files\TRAE SOLO CN\resources\app\bin\ffmpeg.exe",
+    str(Path(os.environ.get("ProgramFiles", "")) / "ffmpeg" / "bin" / "ffmpeg.exe"),
 ]
 EXIFTOOL_FALLBACKS = [
-    r"C:\Users\z\.local\bin\exiftool.bat",
-    r"C:\Users\z\.local\bin\exiftool.exe",
-    r"C:\Windows\exiftool.exe",
+    str(Path.home() / ".local" / "bin" / name) for name in ("exiftool.bat", "exiftool.exe")
 ]
-APPLE_MAKERNOTE_TEMPLATE = r"C:\Users\z\.local\exiftool\t\images\Apple.jpg"
+APPLE_MAKERNOTE_TEMPLATE = str(Path.home() / ".local" / "exiftool" / "t" / "images" / "Apple.jpg")
 DEFAULT_CACHE_LIMIT = 200
-DEFAULT_LIVE_CONFIG_FILE = os.environ.get("DSH_GALLERY_LIVE_CONFIG") or r"D:\AICode\运行数据\江湖有旅人\live_motion_config.json"
+DEFAULT_LIVE_CONFIG_FILE = os.environ.get("DSH_GALLERY_LIVE_CONFIG") or str(APP_DIR / "live-settings.json")
 
 MOTION_PRESETS: List[Dict[str, str]] = [
     {"id": "natural_hold", "label": "自然手持微动（推荐）", "desc": "模拟真实持机拍摄的轻微呼吸稳态，最接近真机实拍"},

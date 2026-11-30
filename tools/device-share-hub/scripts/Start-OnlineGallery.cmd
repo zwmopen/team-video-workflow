@@ -1,9 +1,19 @@
 @echo off
 setlocal
+set "SCRIPT=%~dp0gallery_desktop.py"
+if not exist "%SCRIPT%" set "SCRIPT=%~dp0src\gallery_desktop.py"
+if exist "%~dp0runtime\pythonw.exe" (
+    if "%~1"=="" (
+        start "" "%~dp0runtime\pythonw.exe" "%SCRIPT%"
+    ) else (
+        "%~dp0runtime\python.exe" "%SCRIPT%" %*
+    )
+    exit /b
+)
 where py.exe >nul 2>nul
-if errorlevel 1 (
-    python "%~dp0gallery_desktop.py" --serve %*
+if not errorlevel 1 (
+    py -3.11 "%SCRIPT%" %*
 ) else (
-    py -3 "%~dp0gallery_desktop.py" --serve %*
+    python "%SCRIPT%" %*
 )
 if errorlevel 1 pause

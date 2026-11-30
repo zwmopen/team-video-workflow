@@ -5,7 +5,7 @@ Online Gallery LAN Service for Device Share Hub & Mobile Gallery
 ===============================================================
 提供面向手机相册客户端的在线读取、缩略图流式分发、文案获取与协同打标服务。
 端口：默认 45835
-真源目录：D:\\AICode\\项目推进\\projects\\江湖有旅人\\主项目\\03-成品库
+真源目录由本机设置或启动参数指定。
 
 核心铁律：
 - 严格仅扫描「已发送0次（抖音小红书可发）」与根目录直出合法成品；
@@ -394,9 +394,11 @@ def code_freshness() -> Dict[str, Any]:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import phone_sync  # noqa: E402
 
+from gallery_settings import VERSION as GALLERY_DESKTOP_VERSION
+
 DEFAULT_PORT = 45835
 # 2026-11-16 切换到统一新根
-DEFAULT_LIBRARY_ROOT = r"D:\江湖有旅人\03-生产车间\05-成品库"
+DEFAULT_LIBRARY_ROOT = os.environ.get("DSH_GALLERY_ROOT", "")
 
 # ============================================================================
 # 已授权设备白名单（用户最终决定：默认放行所有设备，无需扫码/弹框）
@@ -446,7 +448,9 @@ _COPY_INVISIBLE_RE = re.compile(r"[\s\u2800\u200b\u200c\u200d\ufeff]+")
 
 def _load_copy_formatter():
     try:
-        fdir = r"d:\AICode\.agents\skills\copy-collab-distributor\scripts"
+        fdir = os.environ.get("DSH_COPY_FORMATTER_DIR", "")
+        if not fdir:
+            return None
         if fdir not in sys.path:
             sys.path.insert(0, fdir)
         import copy_formatter  # type: ignore
@@ -588,7 +592,7 @@ _WIRE_OMIT_FIELDS = ("searchBlob", "slotGuard", "_sourceLookup", "_liveSources")
 
 # ── 跨端视图模式实时联动状态 (手机端 <-> 电脑端双向同步) ──────────────────────
 _VIEW_STATE_LOCK = threading.Lock()
-_VIEW_STATE_FILE = r"D:\AICode\运行数据\江湖有旅人\gallery_ui_state.json"
+_VIEW_STATE_FILE = str(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "DeviceShareHub" / "Gallery" / "view-state.json")
 _VIEW_STATE_MEM: Optional[Dict[str, Any]] = None
 VALID_VIEW_MODES = ("grid", "list", "compare")
 
@@ -1713,16 +1717,11 @@ def _list_local_ipas() -> List[str]:
     here = os.path.dirname(os.path.abspath(__file__))
     dirs = [
         os.path.abspath(os.path.join(here, "..", "_ipa")),
-        r"C:\Users\z\Desktop",
-        r"D:\AICode",
+        str(Path.home() / "Desktop"),
     ]
-    if os.path.isdir(r"D:\AICode"):
-        try:
-            for name in os.listdir(r"D:\AICode"):
-                if name.lower().startswith("_ipa"):
-                    dirs.append(os.path.join(r"D:\AICode", name))
-        except Exception:
-            pass
+    extra = os.environ.get("DSH_GALLERY_UPDATE_DIR", "").strip()
+    if extra:
+        dirs.append(extra)
     seen, out = set(), []
     for d in dirs:
         if not os.path.isdir(d):
@@ -2269,7 +2268,7 @@ def _get_portfolio_move_logs_dir(root_dir: str) -> str:
         local_dir = os.path.join(root_dir, "_portfolio_move_logs")
         os.makedirs(local_dir, exist_ok=True)
         return local_dir
-    runtime_dir = r"D:\AICode\运行数据\江湖有旅人\portfolio_move_logs"
+    runtime_dir = os.environ.get("DSH_PORTFOLIO_LOG_DIR", "")
     os.makedirs(runtime_dir, exist_ok=True)
     return runtime_dir
 
@@ -2325,7 +2324,7 @@ def log_portfolio_move(root_dir: str, device_name: str, work_id: str,
         return False
 
 def _get_device_usage_log_file(root_dir: str) -> str:
-    runtime_dir = r"D:\AICode\运行数据\江湖有旅人"
+    runtime_dir = os.environ.get("DSH_LEGACY_RUNTIME_DIR", "")
     os.makedirs(runtime_dir, exist_ok=True)
     return os.path.join(runtime_dir, "device-usage-log.csv")
 
@@ -2579,11 +2578,14 @@ class WorkScanner:
         return sorted(names, key=lambda name: (name.casefold(), name))
 
     def _generic_image_path(self, raw: str) -> Optional[str]:
+        return self._generic_file_path(raw, IMAGE_EXTENSIONS)
+
+    def _generic_file_path(self, raw: str, extensions) -> Optional[str]:
         parts = raw.replace("\\", "/").split("/")
         if (len(parts) != 3
                 or any(not part or part.startswith((".", "_")) for part in parts[:2])
                 or any(":" in part or "\0" in part for part in parts)
-                or os.path.splitext(parts[-1])[1].lower() not in IMAGE_EXTENSIONS):
+                or os.path.splitext(parts[-1])[1].lower() not in extensions):
             return None
         candidate = self.root
         for part in parts:
@@ -5098,6 +5100,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     except (OSError, ValueError, KeyError, RuntimeError):
                         pass
             pub = cls.lan_members.get(device_id)
+            if self.managed is not None:
+                with AUTHORIZED_DEVICES_LOCK:
+                    approval = load_authorized_devices().get(device_id, {})
+                pub = approval.get("signing_public_key") if approval.get("approved_at") else None
             if not pub or key in cls.lan_nonces:
                 return False
             payload = {"method": method, "targetHash": hashlib.sha256(self.path.encode("utf-8")).hexdigest(), "deviceId": device_id,
@@ -5153,12 +5159,21 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     and (path in ("/latest.json", "/altstore.json") or path.startswith("/download/"))):
                 if cfg["access"] == "direct" or self._approved_lan_request("GET"):
                     return True
+            if method == "GET" and path == "/api/online/transfer-stats":
+                self._stats_device_approved = self._approved_lan_request("GET")
+                if cfg["access"] == "direct" or self._stats_device_approved:
+                    return True
+            if method == "POST" and path == "/api/online/transfer-stats/report":
+                return self._allow_legacy_request(path, method)
             if method == "GET" and path in self.managed_read_routes:
+                if self.scanner.library_profile == "generic" and path == "/api/online/live-video":
+                    self.send_json(404, {"ok": False, "code": "live_video_unavailable"})
+                    return False
                 if cfg["access"] == "direct" or self._approved_lan_request("GET"):
                     return True
             if method == "POST" and path == "/api/online/remote-enroll":
                 return True
-            if cfg["legacy_writes"] and method == "POST" and path in self.lan_signed_post_routes:
+            if cfg["legacy_writes"] and method == "POST" and path == "/api/online/reset-work":
                 return self._allow_legacy_request(path, method)
         self.send_json(403, {"ok": False, "code": "device_approval_required" if method == "GET" else "device_readonly",
                              "message": "请在电脑批准此设备，或在电脑执行此操作。"})
@@ -5654,7 +5669,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(200, {
                     "ok": True, "pid": os.getpid(), "root": self.scanner.root,
                     "ip": get_local_ip(), "total": self.scanner.snapshot_count(),
-                    "desktopVersion": "0.1.0",
+                    "desktopVersion": GALLERY_DESKTOP_VERSION,
                 })
             if not self.managed["processing"] and path in ("/live-studio", "/live-studio.html", "/api/online/live-export"):
                 return self.send_json(403, {"ok": False, "message": "请在电脑设置中启用图片加工"})
@@ -5793,6 +5808,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/online/transfer-stats":
+            if self.managed is not None and not self._local_admin_request():
+                self._send_managed_lan_stats()
+                return
             if OnlineGalleryHandler.bridge is not None:
                 include_cloud = query.get("includeCloud") == ["1"] and self._local_admin_request()
                 self.send_json(200, OnlineGalleryHandler.bridge.get_combined_transfer_stats(include_cloud=include_cloud))
@@ -6237,8 +6255,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.send_error(404, "Video not found")
                 return
             video_path = os.path.join(work["path"], name)
-            if os.path.islink(video_path) or (isinstance(self.scanner, FolderScanner)
-                    and not self.scanner._safe_file(Path(video_path))):
+            generic = self.scanner.library_profile == "generic"
+            if os.path.islink(video_path) or (generic and not self.scanner._generic_file_path(
+                    os.path.relpath(video_path, self.scanner.root), frozenset({".mp4"}))):
                 self.send_error(404, "Video not found")
                 return
             try:
@@ -6572,8 +6591,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     try:
                         dt = max(time.time() - serve_t0, 1e-6)
                         mb = len(data) / 1048576.0
-                        if OnlineGalleryHandler.bridge is not None and sent_bytes > 0:
-                            OnlineGalleryHandler.bridge.stats_store.record(
+                        if sent_bytes > 0 and (self.managed is not None or self.bridge is not None):
+                            _get_active_transfer_stats_store().record(
                                 "lan",
                                 bytes_count=sent_bytes,
                                 objects=1,
@@ -7281,7 +7300,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
                             return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
                         devices[device_id] = {"device_name": device_name, "approval_key": key, "approved_at": 0,
-                                              "requested_at": int(time.time())}
+                                              "signing_public_key": signing_key, "requested_at": int(time.time())}
+                        save_authorized_devices(devices)
+                    elif self.managed is not None and not item.get("signing_public_key"):
+                        item["signing_public_key"] = signing_key
                         save_authorized_devices(devices)
                     if not item.get("approved_at"):
                         return self.send_json(403, {"ok": False, "code": "approval_pending",
@@ -7933,7 +7955,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 def _do_desktop_notify(clean_title, dest_desc, dev_name, is_used, hr_flag):
                     try:
                         import sys
-                        notify_dir = r"D:\AICode\AI\skills\技能包\技能\shared-notification\scripts"
+                        notify_dir = os.environ["DSH_NOTIFICATION_DIR"]
                         if notify_dir not in sys.path:
                             sys.path.insert(0, notify_dir)
                         from unified_notify import unified_notify
@@ -8394,6 +8416,27 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             _save_zhipu_api_key(str(req.get("zhipuApiKey") or ""))
         self.send_json(200, {"ok": True, "engines": _probe_live_engines(force=True)})
 
+    def _send_managed_lan_stats(self) -> None:
+        snapshot = _get_active_transfer_stats_store().snapshot()
+        approved = getattr(self, "_stats_device_approved", False)
+        devices = snapshot.pop("devices", [])
+        if not approved:
+            # The existing mobile UI renders device rows. Keep the usage data
+            # but withhold all device IDs, names and activity timestamps.
+            devices = [
+                {"deviceName": f"匿名设备 {index}", **{
+                    key: row.get(key, 0) for key in (
+                        "todayBytes", "todayObjects", "monthBytes", "monthLanBytes", "monthR2Bytes"
+                    )
+                }}
+                for index, row in enumerate(devices, 1)
+            ]
+        self.send_json(200, {
+            "ok": True, "local": snapshot, "cloud": None, "devices": devices,
+            "warnings": [], "quotaAlert80": False, "scope": "lan",
+            "deviceLabels": "approved" if approved else "anonymous",
+        })
+
     def _handle_transfer_stats_report_post(self) -> None:
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -8691,8 +8734,7 @@ def start_adb_reverse_daemon(port: int):
 
     def _daemon_loop():
         adb_candidates = [
-            r"D:\Program Files\scrcpy-win32-v3.1\platform-tools\adb.exe",
-            r"C:\Users\z\AppData\Local\Android\Sdk\platform-tools\adb.exe",
+            str(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Android" / "Sdk" / "platform-tools" / "adb.exe"),
             "adb"
         ]
         adb_bin = "adb"

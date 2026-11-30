@@ -13,10 +13,9 @@ import webbrowser
 import psutil
 
 from gallery_resources import install_engine
-from gallery_settings import APP_DIR, engine_path, load_settings, save_settings
+from gallery_settings import VERSION, APP_DIR, engine_path, load_settings, save_settings
 
 
-VERSION = "0.1.0"
 LOOPBACK_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -47,7 +46,7 @@ def stop_background(port):
     args = process.cmdline()
     if "--serve" not in args or (
         Path(process.exe()).resolve() != Path(sys.executable).resolve()
-        and not any(Path(arg).name == "gallery_desktop.py" for arg in args)
+        and not any(Path(arg).resolve() == Path(__file__).resolve() for arg in args if arg.endswith(".py"))
     ):
         raise RuntimeError("当前服务由其他程序启动，请到原程序停止")
     process.terminate()
@@ -79,7 +78,7 @@ def gui():
     from tkinter import filedialog, messagebox, ttk
 
     app = tk.Tk()
-    app.title("在线相册")
+    app.title(f"在线相册 {VERSION}")
     app.geometry("620x510")
     app.minsize(550, 500)
     app.configure(bg="#e8eef2")
@@ -115,6 +114,14 @@ def gui():
         if selected:
             path.set(str(Path(selected)))
     ttk.Button(row, text="选择文件夹", command=choose).pack(side="left", padx=(8, 0))
+
+    def open_folder():
+        selected = Path(path.get())
+        if not path.get() or not selected.is_dir():
+            messagebox.showinfo("在线相册", "请先选择相册目录。", parent=app)
+            return
+        os.startfile(selected)
+    ttk.Button(row, text="打开目录", command=open_folder).pack(side="left", padx=(8, 0))
 
     access = tk.StringVar(value=config["access"])
     ttk.Label(body, text="手机访问").pack(anchor="w")
