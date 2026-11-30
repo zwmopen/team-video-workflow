@@ -397,6 +397,7 @@ import phone_sync  # noqa: E402
 import gallery_settings
 from gallery_settings import VERSION as GALLERY_DESKTOP_VERSION, settings_owner
 import admin_console
+import library_index_db
 
 DEFAULT_PORT = 45835
 # 2026-11-16 切换到统一新根
@@ -5073,6 +5074,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         "/api/online/works", "/api/online/categories", "/api/online/filter-options",
         "/api/online/image", "/api/online/video", "/api/online/live-video",
         "/api/online/recycle", "/api/online/view-state", "/api/online/transfer-stats",
+        "/api/online/changes", "/api/online/work-assets",
     })
     lan_permissions_lock = threading.Lock()
     lan_members_expires = 0
@@ -5178,11 +5180,21 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             cls._transfer_mgr_instance = mgr
         return mgr
 
+    @classmethod
+    def _library_index(cls):
+        db = getattr(cls, "_library_index_instance", None)
+        if db is None:
+            idx_dir = Path(os.environ.get("DSH_GALLERY_INDEX_DIR") or (gallery_settings.APP_DIR / "index"))
+            db = library_index_db.LibraryIndexDB(idx_dir / "library_index.sqlite")
+            cls._library_index_instance = db
+        return db
+
     managed = None
     managed_read_routes = frozenset({
         "/api/online/categories", "/api/online/works", "/api/online/filter-options",
         "/api/online/image", "/api/online/video", "/api/online/live-video",
         "/api/online/recycle", "/api/online/live-config", "/api/online/live-engine-status",
+        "/api/online/changes", "/api/online/work-assets",
     })
     managed_write_routes = frozenset({
         "/api/online/use-work", "/api/online/reset-work", "/api/online/restore",
@@ -5236,6 +5248,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     return True
             if method == "POST" and path in ("/api/online/remote-enroll", "/api/online/request-access"):
                 return True
+            if method == "POST" and path == "/api/online/thumbnails/batch":
+                if cfg.get("library_enabled") is False:
+                    self.send_json(403, {"ok": False, "code": "library_disabled",
+                                         "message": "电脑端已关闭在线相册读取"})
+                    return False
+                if cfg["access"] == "direct":
+                    return True
+                return True  # verified via _approved_lan_request in do_POST with body bytes
             if cfg.get("legacy_writes") and method == "POST" and path in self.managed_write_routes:
                 if cfg.get("library_enabled") is False:
                     self.send_json(403, {"ok": False, "code": "library_disabled",
@@ -5253,7 +5273,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if (method == "GET" and path in {
                     "/", "/api/online/status", "/api/online/ping", "/api/online/categories",
                     "/api/online/works", "/api/online/image", "/api/online/filter-options",
+                    "/api/online/changes", "/api/online/work-assets",
             } and self._local_admin_request()):
+                return True
+            if method == "POST" and path == "/api/online/thumbnails/batch" and self._local_admin_request():
                 return True
             self.send_json(403, {"ok": False, "code": "generic_preview_read_only"})
             return False
@@ -6335,6 +6358,45 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             route_timing["result_count"] = len(filtered)
             self.send_json(200, response_data, timing=route_timing)
             return
+
+        if path == "/api/online/changes":
+            db = self._library_index()
+            if query.get("sync", ["0"])[0] == "1" and self.scanner and self.scanner.root:
+                db.sync_generic_root(Path(self.scanner.root))
+            epoch = query.get("indexEpoch", [""])[0]
+            try:
+                since = int(query.get("sinceSequence", ["0"])[0])
+                limit = int(query.get("limit", ["200"])[0])
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "参数无效"})
+            return self.send_json(200, {"ok": True, **db.get_changes(epoch, since, limit)})
+
+        if path == "/api/online/work-assets":
+            wid = query.get("id", [""])[0].strip()
+            if not wid:
+                return self.send_json(400, {"ok": False, "error": "缺少 workId"})
+            try:
+                offset = int(query.get("cursor", ["0"])[0])
+                limit = int(query.get("limit", ["50"])[0])
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "分页参数无效"})
+            db = self._library_index()
+            res = db.get_work_assets(wid, offset=offset, limit=limit)
+            if res["total"] == 0 and self.scanner:
+                work = self.scanner.get_work(wid)
+                if work:
+                    imgs = work.get("images") or []
+                    slice_imgs = imgs[offset:offset + limit]
+                    next_cur = offset + len(slice_imgs) if offset + len(slice_imgs) < len(imgs) else None
+                    return self.send_json(200, {
+                        "ok": True,
+                        "workId": wid,
+                        "total": len(imgs),
+                        "offset": offset,
+                        "nextCursor": next_cur,
+                        "assets": [{"file_name": fn, "sort_index": offset + i} for i, fn in enumerate(slice_imgs)],
+                    })
+            return self.send_json(200, {"ok": True, **res})
 
         if path == "/api/online/recycle":
             # 在线回收站：顶部两个 Tab —— 已使用（_已发送 / _HR已发送）/ 已标记垃圾（_垃圾作品样本 / _HR垃圾作品样本）
@@ -7529,6 +7591,57 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_json(500, {"ok": False, "error": str(exc)})
             return
+
+        if path == "/api/online/thumbnails/batch":
+            content_length = int(self.headers.get("Content-Length", "0") or 0)
+            if not 0 < content_length <= 512 * 1024:
+                return self.send_json(400, {"ok": False, "error": "批量请求格式无效"})
+            body_bytes = self.rfile.read(content_length)
+            if (self.managed is not None and self.managed.get("access", "approval") == "approval"
+                    and not self._local_admin_request() and not self._approved_lan_request("POST", body_bytes)):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑批准此设备"})
+            try:
+                req = json.loads(body_bytes.decode("utf-8"))
+            except Exception:
+                return self.send_json(400, {"ok": False, "error": "Invalid JSON"})
+            items = list(req.get("items") or [])[:64]
+            results = []
+            for it in items:
+                wid = str(it.get("workId") or "").strip()
+                fn = str(it.get("file") or "").strip()
+                known_ver = str(it.get("knownVersion") or "").strip()
+                work = self.scanner.get_work(wid) if self.scanner else None
+                if not work:
+                    results.append({"workId": wid, "file": fn, "ok": False, "code": "not_found"})
+                    continue
+                cur_ver = str(work.get("contentVersion") or "")
+                if known_ver and cur_ver and known_ver == cur_ver:
+                    results.append({"workId": wid, "file": fn, "ok": True, "unchanged": True, "contentVersion": cur_ver})
+                    continue
+                img_path = self.scanner.resolve_image_for_work(work, fn)
+                if not img_path or not os.path.isfile(img_path):
+                    results.append({"workId": wid, "file": fn, "ok": False, "code": "file_not_found"})
+                    continue
+                raw = build_thumbnail_bytes(img_path, os.path.getmtime(img_path))
+                if raw is None:
+                    try:
+                        if os.path.getsize(img_path) <= 512 * 1024:
+                            raw = Path(img_path).read_bytes()
+                    except OSError:
+                        raw = None
+                if raw is None:
+                    results.append({"workId": wid, "file": fn, "ok": False, "code": "thumb_failed"})
+                    continue
+                results.append({
+                    "workId": wid,
+                    "file": fn,
+                    "ok": True,
+                    "unchanged": False,
+                    "contentVersion": cur_ver,
+                    "dataB64": base64.b64encode(raw).decode("ascii"),
+                })
+            return self.send_json(200, {"ok": True, "items": results})
 
         if path == "/api/online/clipboard":
             content_length = int(self.headers.get("Content-Length", 0))
