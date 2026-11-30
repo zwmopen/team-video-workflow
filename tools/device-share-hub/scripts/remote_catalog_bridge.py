@@ -724,9 +724,10 @@ class RemoteCatalogBridge:
             self._last_error = str(exc)
         return self._cached_cloud_stats
 
-    def get_combined_transfer_stats(self) -> Dict[str, Any]:
+    def get_combined_transfer_stats(self, *, include_cloud: bool = False) -> Dict[str, Any]:
         local_snap = self.stats_store.snapshot()
-        cloud = self.fetch_cloud_stats()
+        # Local usage remains readable when cloud sign-in is slow or unavailable.
+        cloud = self.fetch_cloud_stats() if include_cloud else self._cached_cloud_stats
         merged_by_id: Dict[str, Dict[str, Any]] = {}
         for row in local_snap.get("devices") or []:
             did = str(row.get("deviceId") or "")

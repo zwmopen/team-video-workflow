@@ -2382,7 +2382,10 @@ public final class OnlineGalleryClient {
     private String rawHttpPost(URL url, String jsonBody) throws Exception {
         byte[] data = jsonBody.getBytes(StandardCharsets.UTF_8);
         boolean reset = "/api/online/reset-work".equals(url.getPath());
-        HttpURLConnection conn = reset ? openGalleryRequest(url, "POST", data) : (HttpURLConnection) url.openConnection();
+        boolean statsReport = "/api/online/transfer-stats/report".equals(url.getPath());
+        HttpURLConnection conn = reset || statsReport
+                ? openGalleryRequest(url, "POST", data)
+                : (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
@@ -2396,11 +2399,12 @@ public final class OnlineGalleryClient {
 
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
+            String responseMessage = conn.getResponseMessage();
+            if (statsReport || reset) conn.disconnect();
             if (reset && code == 403) {
-                conn.disconnect();
                 throw new java.io.IOException("请确认这台手机已获电脑相册授权，并连接电脑所在的 Wi-Fi");
             }
-            throw new Exception("HTTP " + code + " " + conn.getResponseMessage());
+            throw new Exception("HTTP " + code + " " + responseMessage);
         }
         InputStream in = new BufferedInputStream(conn.getInputStream());
         ByteArrayOutputStream respOut = new ByteArrayOutputStream();
@@ -2598,22 +2602,17 @@ public final class OnlineGalleryClient {
     public void reportTransferStatsAsync(String channel, long bytes, int objects) {
         executor.execute(() -> {
             try {
-                String deviceId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (deviceId == null || deviceId.trim().isEmpty()) {
-                    deviceId = android.os.Build.MODEL != null ? android.os.Build.MODEL : "android-device";
-                }
                 SharedPreferences sp = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
                 String deviceName = sp.getString("deviceName", "").trim();
                 if (deviceName.isEmpty()) {
                     deviceName = android.os.Build.MODEL != null ? android.os.Build.MODEL : "Android 手机";
                 }
                 JSONObject body = new JSONObject();
-                body.put("deviceId", deviceId);
                 body.put("deviceName", deviceName);
                 body.put("channel", channel != null ? channel : "lan");
                 body.put("bytes", Math.max(0L, bytes));
                 body.put("objects", Math.max(0, objects));
-                rawHttpPostWithLoopbackFallback("/api/online/transfer-stats/report", body.toString(), 2500, 4000);
+                rawHttpPost(new URL(resolveBaseUrl() + "/api/online/transfer-stats/report"), body.toString());
             } catch (Exception ignored) {
             }
         });

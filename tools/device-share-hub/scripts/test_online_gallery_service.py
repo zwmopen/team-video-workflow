@@ -109,6 +109,69 @@ class TestGenericLibrary(unittest.TestCase):
                     thread.join()
 
 
+class TestTransferStatsReport(unittest.TestCase):
+    def test_signed_report_records_receipt_under_device_identity(self):
+        import hashlib
+        import uuid
+        from pathlib import Path
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from remote_catalog_bridge import LocalTransferStatsStore, jwk_from_public_key, sign_es256_p1363
+
+        route = "/api/online/transfer-stats/report"
+        device_id = "authorized_phone"
+        key = ec.generate_private_key(ec.SECP256R1())
+        original = json.dumps({"deviceId": "untrusted_other", "deviceName": "Demo phone",
+                               "channel": "lan", "bytes": 1234, "objects": 2}).encode()
+
+        class Handler(OnlineGalleryHandler):
+            lan_members_expires = int(time.time() * 1000) + 60000
+            lan_members = {device_id: jwk_from_public_key(key.public_key())}
+            lan_nonces = {}
+
+        def signature_headers(body):
+            proof = {"method": "POST", "deviceId": device_id, "nonce": str(uuid.uuid4()),
+                     "time": int(time.time() * 1000),
+                     "targetHash": hashlib.sha256(route.encode()).hexdigest(),
+                     "bodyHash": hashlib.sha256(body).hexdigest()}
+            return {"X-Album-Device": device_id, "X-Album-Nonce": proof["nonce"],
+                    "X-Album-Time": str(proof["time"]), "X-Album-Signature": sign_es256_p1363(key, proof)}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Handler.scanner = WorkScanner(tmp)
+            store_path = Path(tmp) / "transfer_stats.json"
+            store = LocalTransferStatsStore(store_path)
+            with patch.object(_svc_mod, "_get_active_transfer_stats_store", return_value=store):
+                with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                    url = f"http://127.0.0.1:{server.server_port}{route}"
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+
+                    def post(body, headers):
+                        request = urllib.request.Request(url, data=body, headers={"Host": "test-lan", **headers})
+                        try:
+                            with urllib.request.urlopen(request, timeout=5) as response:
+                                return response.status
+                        except urllib.error.HTTPError as error:
+                            return error.code
+
+                    try:
+                        self.assertEqual(post(original, {}), 403)
+                        self.assertEqual(post(original + b" ", signature_headers(original)), 403)
+                        valid = signature_headers(original)
+                        self.assertEqual(post(original, valid), 200)
+                        self.assertEqual(post(original, valid), 403)
+                        malformed = b'{"bytes": "many", "channel": "lan", "objects": 1}'
+                        self.assertEqual(post(malformed, signature_headers(malformed)), 400)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+            restored = LocalTransferStatsStore(store_path).snapshot()
+            self.assertEqual(restored["month"]["lanBytes"], 1234)
+            self.assertEqual(len(restored["devices"]), 1)
+            self.assertEqual(restored["devices"][0]["deviceId"], device_id)
+
+
 class TestOnlineGalleryService(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

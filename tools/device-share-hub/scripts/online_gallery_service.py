@@ -5142,8 +5142,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if (method == "GET" and path in self.lan_read_routes and self._is_trusted_lan_client()
                 and self._approved_lan_request("GET")):
             return True
-        # Reset must additionally authenticate its body before reading or modifying work state.
-        if method == "POST" and path == "/api/online/reset-work" and self._is_trusted_lan_client():
+        # These handlers verify the signed request body before mutating state.
+        if (method == "POST" and path in {"/api/online/reset-work", "/api/online/transfer-stats/report"}
+                and self._is_trusted_lan_client()):
             return True
         if method == "GET" and path in ("/", "/api/online/status"):
             self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery", "approvalRequired": True})
@@ -5736,7 +5737,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         if path == "/api/online/transfer-stats":
             if OnlineGalleryHandler.bridge is not None:
-                self.send_json(200, OnlineGalleryHandler.bridge.get_combined_transfer_stats())
+                include_cloud = query.get("includeCloud") == ["1"] and self._local_admin_request()
+                self.send_json(200, OnlineGalleryHandler.bridge.get_combined_transfer_stats(include_cloud=include_cloud))
             else:
                 snap = _get_active_transfer_stats_store().snapshot()
                 self.send_json(200, {
@@ -8305,17 +8307,32 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"ok": True, "engines": _probe_live_engines(force=True)})
 
     def _handle_transfer_stats_report_post(self) -> None:
-        if not self._is_trusted_lan_client():
-            self.send_json(403, {"ok": False, "error": "仅允许局域网/本机设备上传统计"})
-            return
-        req = self._read_json_body()
-        if req is None:
-            return
-        channel = str(req.get("channel") or "lan").strip().lower()
-        bytes_count = max(0, int(req.get("bytes") or 0))
-        objects = max(0, int(req.get("objects") or 1))
-        device_id = str(req.get("deviceId") or "").strip()
-        device_name = str(req.get("deviceName") or "").strip()
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if not 0 < size <= 8192:
+            return self.send_json(400, {"ok": False, "code": "invalid_transfer_stats"})
+        body = self.rfile.read(size)
+        admin = self._local_admin_request()
+        if not admin and not self._approved_lan_request("POST", body):
+            return self.send_json(403, {"ok": False, "code": "device_approval_required"})
+        try:
+            req = json.loads(body)
+            if not isinstance(req, dict):
+                raise ValueError("Expected a stats object")
+            channel = req.get("channel")
+            bytes_count = req.get("bytes")
+            objects = req.get("objects")
+            if (channel not in ("usb", "lan", "p2p", "r2") or type(bytes_count) is not int
+                    or not 0 <= bytes_count <= 20 * 1024 ** 3 or type(objects) is not int
+                    or not 0 <= objects <= 100_000 or not (bytes_count or objects)):
+                raise ValueError("Invalid transfer counters")
+        except (ValueError, UnicodeError):
+            return self.send_json(400, {"ok": False, "code": "invalid_transfer_stats"})
+        device_id = (str(req.get("deviceId") or "")[:128] if admin
+                     else self.headers["X-Album-Device"])
+        device_name = str(req.get("deviceName") or "").strip()[:128]
         store = _get_active_transfer_stats_store()
         store.record(
             channel=channel,

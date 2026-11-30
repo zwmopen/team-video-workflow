@@ -174,3 +174,22 @@ def test_healthy_pull_socket_reconciles_once_and_only_scans_on_work(tmp_path, mo
     assert waits == [None, None]
     assert snapshots == [True]
     assert served == [{"pullId": "delivered"}]
+
+
+def test_local_usage_snapshot_does_not_require_cloud_read(tmp_path, monkeypatch):
+    bridge = RemoteCatalogBridge(state_dir=tmp_path)
+    bridge.stats_store.record("lan", bytes_count=123, device_id="phone_local")
+    calls = []
+
+    def fetch_cloud_stats():
+        calls.append(True)
+        return None
+
+    monkeypatch.setattr(bridge, "fetch_cloud_stats", fetch_cloud_stats)
+    snapshot = bridge.get_combined_transfer_stats()
+    assert snapshot["local"]["month"]["lanBytes"] == 123
+    assert snapshot["devices"][0]["deviceId"] == "phone_local"
+    assert snapshot["cloud"] is None
+    assert calls == []
+    bridge.get_combined_transfer_stats(include_cloud=True)
+    assert calls == [True]

@@ -1586,7 +1586,8 @@ public final class OnlineGalleryClient {
                 try data.write(to: diskURL)
                 maybeTrimAfterWrite()   // DSH-188
                 TransferUsageHistory.shared.record(bytes: Int64(data.count), channel: TransferUsageHistory.albumChannel(for: url))
-                reportTransferStats(channel: "lan", bytes: data.count, objects: 1)
+                reportTransferStats(channel: TransferUsageHistory.albumChannel(for: url) == .usb ? "usb" : "lan",
+                                    bytes: data.count, objects: 1)
                 completion(.success(()))
             } catch {
                 completion(.failure(error))
@@ -2375,18 +2376,15 @@ public final class OnlineGalleryClient {
     public func reportTransferStats(channel: String, bytes: Int, objects: Int) {
         let baseUrl = resolveBaseUrl()
         guard let url = URL(string: "\(baseUrl)/api/online/transfer-stats/report") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 4
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = [
-            "deviceId": DeviceIdentity.id,
+        let report: [String: Any] = [
             "deviceName": DeviceIdentity.name,
             "channel": channel,
             "bytes": max(0, bytes),
             "objects": max(0, objects)
         ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let body = try? JSONSerialization.data(withJSONObject: report) else { return }
+        var req = galleryRead(url, body: body)
+        req.timeoutInterval = 4
         session.dataTask(with: req) { _, _, _ in }.resume()
     }
 
