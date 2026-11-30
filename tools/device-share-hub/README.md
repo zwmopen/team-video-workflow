@@ -1,5 +1,18 @@
 # 文件收发中控（最新正式发布：Windows V4.3.33 / Android 0.8.109 / iPhone 0.8.109）
 
+## 团队工作相册｜正式开发与交付入口（V19，2026-11-30）
+
+产品外显名称定稿为「团队工作相册」。以下是用户已确认的正式开发合同，当前尚待实际客户端实现/验收，不表示 V19 软件已经发布。旧标题和下方版本记录保留历史追溯作用，当前实际安装版须以版本索引和设备回读为准。
+
+- [项目结构、使用与新设备接入、分客户端交付](docs/PROJECT_STRUCTURE_AND_DELIVERY.md)：自用和朋友同一标准；Windows/Android/iOS 独立分发说明。
+- [正式实施规范 V19](docs/STANDALONE_ALBUM_IMPLEMENTATION_SPEC.md)：L01–L16、P0–P24，最新明确条款优先。
+- [AI 总执行指令](docs/LOCAL_AI_EXECUTION_PROMPT.md) 与 [AGENTS](AGENTS.md)：从 main 读取；PR #46 已合并，旧设计分支只用于历史。
+- [电脑最终设计](docs/prototypes/desktop-approved.html) / [手机最终设计](docs/prototypes/mobile-approved.html)：已确认区域严格还原；其余真实客户端不重画。
+- [维护交接](docs/MAINTAINER_HANDOFF.md)、[协议](docs/PROTOCOL.md)、[构建与恢复](docs/SOURCE_BUILD_AND_RECOVERY.md)、[测试](docs/TEST_PLAYBOOK.md)、[问题记录](docs/BUG_LEDGER.md)。
+
+成品库顶部分类仅映射实际一级文件夹名称，例如安吉、莫干山、团建小游戏、民宿主题，均非固定分类；_ 开头目录忽略。二级为作品，图片/TXT/metadata 使用现有契约。精准/泛流量是独立标签维度。
+
+
 > 团队工作相册紧凑化 UI 精修 V1.0 候选源码为 Android/iOS 0.8.142 (253)。界面沿用原有大图对比、LIVE、文案和卡片操作；标签按制作来源与作品定位分维度展示。
 > 当前维护交接以 `docs/MAINTAINER_HANDOFF.md` 为准。
 > LIVE 菜单及引擎偏好候选设计：[LIVE_QUICK_MENU_ENGINE_DESIGN.md](docs/LIVE_QUICK_MENU_ENGINE_DESIGN.md)，当前仅本地处理，未发布。
