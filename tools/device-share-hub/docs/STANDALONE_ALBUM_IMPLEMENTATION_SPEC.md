@@ -1,4 +1,4 @@
-# 团队工作相册｜独立化实施规格 V13（2026-11-30）
+# 团队工作相册｜独立化实施规格 V14（2026-11-30）
 
 ## 0. 用户确认硬锁：本节为唯一优先验收口径
 
@@ -259,3 +259,17 @@
 - R2 数据面与 Cloudflare Worker/DO 信令严格解耦。当前 main README 第418–421行及 Android RemoteRelayProfile.java 记录：Worker + WorkspaceRelay DO 管理设备、会话、SDP/ICE、ACK；WebRTC DataChannel 直连成功时文件不经 R2；失败才回退 HTTPS R2。关闭 R2 不关闭 P2P 所需设备识别/信令、USB/LAN；保留必要低频/事件驱动的控制面，避免不必要轮询、日志、R2 收件查询及对象操作。P2P 直连失败而 R2 禁用则明确失败或等待已启用的其他实际可达路径，不暗中使用 R2 或收费 TURN。识别/握手与文件数据分别统计；ICE 选中候选若为 relay，则不得标为纯直连；现有 TURN 配置须审计，默认禁止未经明确授权的付费中继。完全禁用 Cloudflare 信令后不承诺跨网自动识别，独立信令替代不属本次强制开发。
 - 官方订阅与软件开关不是同一事物。R2 需要开通订阅/结算流程，通常有效支付方式；软件启停及80%保护不依赖绑卡，不自动取消官方订阅、解绑支付方式、删除 bucket 或影响其他项目。官方参考 https://developers.cloudflare.com/r2/get-started/ 、https://developers.cloudflare.com/billing/understand/billing-policy/ 、https://developers.cloudflare.com/billing/understand/faq/ 。用户只确认应用功能修改，未授权变更 Cloudflare 账户。
 - 验收：全新及既有迁移默认关闭；两处开关一致；三个指标分别79.9/80/100%、未知/过期及并发边界；关闭状态下手动启用拒绝、跨月不自动恢复、历史选择不影响保护；真实蜂窝手机↔Wi-Fi电脑双向 P2P，验证 ICE 候选、文件哈希、R2对象和请求计数无新增、信令仍可用、P2P失败不回退 R2、USB/LAN不受影响。原型仅演示，不代表服务端保护已上线；现有设备运行开关、Cloudflare账单和真实跨网连通性未核验。
+
+
+## P19. P0 云端消耗治理与本地优先架构（用户要求大幅降低消耗）
+
+本节锁定用户提出的行为约束；下列具体预算、重试参数是候选验收基准，需实测，不是已有能力。不得改变此前确认的界面。P18 R2 默认关闭、80%保护继续生效。优先复用 PR #44、#45，先对齐 main 和候选代码，避免重复实现；两 PR 未合并/部署不代表生产修复。
+
+- 证据：main tools/device-share-hub/remote-relay/src/relay-core.js 的 listP2PSessions L539、listPendingCatalogPulls L1483 先按 prefix 全读再筛选；alarm L938 扫 challenge/session/p2p/presence/transfer/pull；catalog L1359–1391 将完整目录 manifest 写入/读取 R2；openSocket L395 已使用 acceptWebSocket。#44 记录 2026-11-29 WorkspaceRelay 5,148,394 rowsRead，#45 指向原图未 ready 的 404 重试。不能断言所有消耗来自图片扫描，也不能把现有 WebSocket 当作已完整休眠验收。
+- 本地为唯一作品真源。USB/LAN 优先，跨网仅以 Cloudflare 做最小授权设备目录、在线/唤醒与 SDP/ICE 信令。客户端本地索引（复用现有索引，Windows 文件变化监听+防抖，必要时受限本地重建）；目录 revision/cursor 增量、按分类分页、可见作品缩略图按需加载、高清明确请求，客户端缓存按内容版本/哈希失效；首次仅取必要目录元数据，不预读全部原图，不因滚动重复发起相同任务。R2 关闭时目录、缩略图、原图均走实际直连通道，不能继续隐式上传 R2 manifest/thumb；离线显示缓存和更新时间，未缓存明确不可用。保留原有权限校验、删除状态、原图校验及缓存隔离，不擅自同步删除。
+- 控制面事件驱动：每设备/工作区复用已认证 WebSocket，DO Hibernation API（现有 acceptWebSocket 继续审计）、协议 ping/pong 或 setWebSocketAutoResponse 避免唤醒；无任务无业务轮询、无目录扫描、无数据库心跳写入、无逐文件握手。网络改变或显式任务才建连，复用设备对 DataChannel；空闲连接适时释放。双方休眠指业务线程/DO休眠，不承诺系统深睡仍可即时唤醒；Android/iOS遵从系统后台限制，完全离线时不空转，必要时本地持久队列+网络恢复或平台允许的通知唤醒；待发送与在线状态据实呈现。无新增付费 TURN/推送依赖。
+- 指令协议在既有安全协议上扩展，最小事件 envelope（协议版本、workspace/device/session/task ID、eventId、类型、序号、时间/过期、必要参数；认证授权、幂等去重、顺序/重放检查）；信令只交换 offer/answer/ICE 必要内容，允许候选批处理；建立后目录/缩略图/文件与 ACK 走 P2P，Cloudflare 仅需必要会话状态/批次结果；不为每图/每帧/每秒请求云端。明确超时、取消、任务ID、断点恢复；断网停止网络请求，短暂失败指数退避+jitter，候选 2/5/15/30/60s，次数/总窗口有上限；认证/配额/永久错误不盲重试；单任务 single-flight、同设备连接并发限制，网络恢复后合并补查而非补发所有历史请求。
+- DO 活跃队列与历史分离，按目标设备/状态/过期时间索引或有界 active projection，查询不得读历史全集后 slice；过期任务使用到期索引/有界批处理和最近到期单 alarm，不周期扫描所有记录。保留有界历史及必要审计，迁移不删原数据；索引成本、冷启动及每次读写行数须实测。缓存只作辅助，不能以15秒缓存替代索引与事件驱动。授权吊销立即使相关会话失效。
+- Cloudflare 配置候选：生产常规 invocation logs 关闭（核对现有 wrangler 及实际部署）；高频正常事件日志去除，稀疏聚合指标、错误去重限流、必要安全审计保留；生产诊断采样候选 1%–5%，临时调试有时限，避免假设采样后错误完整。保留账号级 Workers/DO/rows read/write/duration/observability/R2 真实账期计量，与项目级数据分别展示。优先用官方 Analytics 低频统计而非每客户端刷新；确认当前套餐及官方 spending limits 可用性再配置，禁止擅自变更账户、停用其他 Worker 或开启付费。
+- 建议量化门槛（候选，必须测真实）：1PC+2手机、24h 空闲稳定在线、网络断开/差网独立场景；作品规模 0/500/5000/50000 文件与历史任务 0/1000/10000 对照。稳定空闲业务 HTTP/目录/任务轮询为0，Cloudflare 数据库无周期作品/历史全扫；空闲读写量不随文件/历史规模增长。项目正常日目标 Workers <1000、DO计费请求 <1000、rowsRead <10000（不含其他应用；初次注册/重连、活跃工作负载单列），相对现状至少90%下降作为阶段门槛，95–99%为优化目标而非保证。100张图片/一个文件夹批传仅按连接会话协商，统计实际握手、信令、数据面、缓存命中、重复任务、路由状态码、rowsRead/write、日志量、网络与电量；弱网/离线不产生请求风暴。固定同窗口同负载比较候选与生产，所有三端真实设备及 P2P/R2关闭回归通过再提出受控发布。不得以构建通过或短期单元测试宣称生产根治。
+- 参考：LocalSend https://github.com/localsend/protocol ，PairDrop https://github.com/schlagmichdoch/PairDrop/blob/master/docs/faq.md ，Syncthing https://docs.syncthing.net/specs/bep-v1.html ，Cloudflare https://developers.cloudflare.com/durable-objects/best-practices/websockets/ 、https://developers.cloudflare.com/durable-objects/platform/pricing/ 、https://developers.cloudflare.com/workers/observability/logs/workers-logs/ 。借鉴机制而非引入全部依赖。
