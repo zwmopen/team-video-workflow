@@ -2507,6 +2507,7 @@ class WorkScanner:
         self.library_profile = library_profile
         self.root = os.path.realpath(root) if library_profile == "generic" else os.path.abspath(root)
         self._generic_categories: Tuple[str, ...] = ()
+        self.catalog_epoch = secrets.token_hex(8)
         # 【DSH-117】必须是**可重入锁**：get_work() 已经持有 _lock 时内部会再调
         # scan()，而 scan() 开头又要拿同一把锁 —— 普通 Lock 非重入 ⇒ 自死锁。
         # 现场：服务刚起、缓存还没建时，手机端点开任意一个作品详情，
@@ -3418,7 +3419,8 @@ class WorkScanner:
                 print(f"[DSH-157] background scan complete: works={len(works)} elapsed_ms={_dsh157_elapsed_ms(started)}")
                 # DSH-182：扫描完顺手预热封面缩略图（独立线程，不占用本线程退出）
                 try:
-                    self._schedule_thumb_prewarm(works)
+                    if self.library_profile == "legacy":
+                        self._schedule_thumb_prewarm(works)
                 except Exception as _pw_exc:
                     print(f"[DSH-182] thumb prewarm schedule failed: {type(_pw_exc).__name__}")
             except Exception as exc:
@@ -3576,10 +3578,12 @@ class WorkScanner:
             self._inspect_cache = {
                 key: value for key, value in self._inspect_cache.items() if key[0] in active_paths
             }
-            self._works_by_id = {work["id"]: work for work in works}
             with self._scan_state_lock:
-                self._generic_categories = categories
                 self._last_scan_time = time.time()
+                if self._cached_scan_revision and self._generic_categories == categories and self._cached_works == works:
+                    return self._cached_works
+                self._works_by_id = {work["id"]: work for work in works}
+                self._generic_categories = categories
                 self._scan_revision += 1
                 self._cached_scan_revision = self._scan_revision
                 self._cached_works = works
@@ -4279,6 +4283,9 @@ class WorkScanner:
             except OSError:
                 return (0, 0)
 
+        file_stamps = {name: _f_stamp(os.path.join(dir_path, name)) for name in files} if generic else {}
+        content_version = (hashlib.sha256(json.dumps(file_stamps, sort_keys=True).encode()).hexdigest()
+                           if generic else None)
         txt_candidates = [f for f in files if f.lower().endswith(".txt")]
         live_video_candidates = [f for f in files if f.lower().endswith((".mov", ".mp4"))]
         live_video_stamps = tuple((f, _f_stamp(os.path.join(dir_path, f))) for f in sorted(live_video_candidates))
@@ -4296,6 +4303,7 @@ class WorkScanner:
                 and len(cached_dir_stamp) > 9
                 and live_video_stamps == cached_dir_stamp[8]
                 and video_file == cached_dir_stamp[9]
+                and (not generic or content_version == cached_work.get("contentVersion"))
                 and cached_dir_stamp[7] == tuple(
                     (name, _f_stamp(os.path.join(dir_path, name)))
                     for name in ("source-provenance.json", "metadata.json")
@@ -4368,6 +4376,7 @@ class WorkScanner:
             ),
             live_video_stamps,
             video_file,
+            content_version,
         )
         cached_entry = self._inspect_cache.get(cache_key)
         if cached_entry is not None and cached_entry[0] == dir_stamp:
@@ -4662,14 +4671,15 @@ class WorkScanner:
             "createdAtMs": created_at_ms,
             "updatedAt": created_at_ms,
             # DSH-109：作品目录总字节数（含子目录，用于 size_desc/size_asc 排序）
-            "sizeBytes": _dir_size_bytes(dir_path),
+            "sizeBytes": sum(size for _, size in file_stamps.values()) if generic else _dir_size_bytes(dir_path),
+            **({"contentVersion": content_version} if generic else {}),
             # 标签与时令元数据 (季节 season / 流量类型 flowType / 完整标签 tags / 生产溯源与精品标杆)
-            "season": manifest_data.get("season") or ("秋季" if any(k in folder_name for k in ["秋", "中秋", "国庆"]) else ("夏季" if any(k in folder_name for k in ["夏", "避暑", "溯溪"]) else ("冬季" if any(k in folder_name for k in ["冬", "年会", "滑雪", "温泉"]) else "四季通用"))),
-            "flowType": manifest_data.get("flowType") or ("泛流量游戏攻略" if any(k in folder_name for k in ["游戏", "桌游", "破冰", "冷场"]) else "精准流量团建"),
+            "season": manifest_data.get("season") or ("" if generic else ("秋季" if any(k in folder_name for k in ["秋", "中秋", "国庆"]) else ("夏季" if any(k in folder_name for k in ["夏", "避暑", "溯溪"]) else ("冬季" if any(k in folder_name for k in ["冬", "年会", "滑雪", "温泉"]) else "四季通用")))),
+            "flowType": manifest_data.get("flowType") or ("" if generic else ("泛流量游戏攻略" if any(k in folder_name for k in ["游戏", "桌游", "破冰", "冷场"]) else "精准流量团建")),
             "tags": manifest_data.get("tags") or [],
             "workLabels": project_work_labels(work_metadata, manifest_data, tag_data, provenance_data),
-            "pipeline": manifest_data.get("pipeline") or ("CDP双浏览器产线" if "CDP" in folder_name else ("Codex-API产线" if "Codex" in folder_name else "GPT扩展+本地脚本产线")),
-            "pipelineBadge": _format_pipeline_badge(folder_name, manifest_data),
+            "pipeline": manifest_data.get("pipeline") or ("" if generic else ("CDP双浏览器产线" if "CDP" in folder_name else ("Codex-API产线" if "Codex" in folder_name else "GPT扩展+本地脚本产线"))),
+            "pipelineBadge": "" if generic else _format_pipeline_badge(folder_name, manifest_data),
             "formattedDate": _format_work_date(created_at_ms),
             "imageCountText": f"{len(images)}图({len(live_photos)}实况)" if live_photos else f"{len(images)}图",
             "workflowVersion": manifest_data.get("workflowVersion") or manifest_data.get("packagerVersion") or ("gpt-ext-v2.0" if manifest_data.get("recordType") == "gpt_work_package" else "v2.0"),
@@ -6026,19 +6036,25 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             works, scan_revision = self.scanner.scan_snapshot_throttled()
             season_counts: Dict[str, int] = {k: 0 for k in ("春季", "夏季", "秋季", "冬季", "四季通用")}
             flow_counts: Dict[str, int] = {k: 0 for k in ("精准流量团建", "泛流量游戏攻略")}
+            generic = self.scanner.library_profile == "generic"
+            if generic:
+                season_counts.clear()
+                flow_counts.clear()
             tag_counts: Dict[str, int] = {}
             for w in works:
-                s = w.get("season") or "四季通用"
-                season_counts[s] = season_counts.get(s, 0) + 1
-                ft = w.get("flowType") or "精准流量团建"
-                flow_counts[ft] = flow_counts.get(ft, 0) + 1
+                season = w.get("season") or ("" if generic else "四季通用")
+                flow_type = w.get("flowType") or ("" if generic else "精准流量团建")
+                if season:
+                    season_counts[season] = season_counts.get(season, 0) + 1
+                if flow_type:
+                    flow_counts[flow_type] = flow_counts.get(flow_type, 0) + 1
                 for t in w.get("tags") or []:
                     if t not in season_counts and t not in flow_counts:
                         tag_counts[t] = tag_counts.get(t, 0) + 1
             self.send_json(200, {
                 "ok": True,
-                "seasons": [{"name": k, "count": season_counts.get(k, 0)} for k in ("春季", "夏季", "秋季", "冬季", "四季通用")],
-                "flowTypes": [{"name": k, "count": flow_counts.get(k, 0)} for k in ("精准流量团建", "泛流量游戏攻略")],
+                "seasons": [{"name": k, "count": season_counts.get(k, 0)} for k in (sorted(season_counts) if generic else ("春季", "夏季", "秋季", "冬季", "四季通用"))],
+                "flowTypes": [{"name": k, "count": flow_counts.get(k, 0)} for k in (sorted(flow_counts) if generic else ("精准流量团建", "泛流量游戏攻略"))],
                 "tags": [{"name": k, "count": v} for k, v in sorted(tag_counts.items(), key=lambda x: -x[1])[:20]],
                 "total": len(works),
                 "scanRevision": scan_revision,
@@ -6095,6 +6111,26 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 }, timing=route_timing)
                 return
 
+            generic = self.scanner.library_profile == "generic"
+            paged = generic and ("limit" in query or "cursor" in query)
+            offset = 0
+            if paged:
+                limit = query.get("limit", ["50"])[0]
+                if not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or int(limit) > 200:
+                    return self.send_json(400, {"ok": False, "code": "invalid_catalog_page_limit"})
+                limit = int(limit)
+                filters = {key: value for key, value in query.items() if key not in {"limit", "cursor", "refresh"}}
+                selector = hashlib.sha256(json.dumps(filters, sort_keys=True).encode()).hexdigest()[:16]
+                if "cursor" in query:
+                    cursor = re.fullmatch(r"([0-9a-f]{16})\.([0-9]{1,12})\.([0-9]{1,12})\.([0-9a-f]{16})",
+                                          query["cursor"][0])
+                    if not cursor or cursor[4] != selector:
+                        return self.send_json(400, {"ok": False, "code": "invalid_catalog_cursor"})
+                    if cursor[1] != self.scanner.catalog_epoch or int(cursor[2]) != scan_revision:
+                        return self.send_json(409, {"ok": False, "code": "catalog_snapshot_changed",
+                                                    "scanRevision": scan_revision})
+                    offset = int(cursor[3])
+
             tokens = [search_query] if is_path_search else (search_query.split() if search_query else [])
 
             # 手机打开在线相册（拉列表）也顺手回读一次本地分享次数
@@ -6103,7 +6139,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
             # ⚡ 默认全量列表预压缩线缆快照命中（0ms 极速下发，跳过耗时的 JSON 序列化与 Gzip）
             is_default_all_req = (
-                category in ("全部", "")
+                not paged
+                and category in ("全部", "")
                 and "categoryName" not in query
                 and not tokens
                 and not target_seasons
@@ -6123,7 +6160,6 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     return
 
             filtered = []
-            generic = self.scanner.library_profile == "generic"
             exact_category = query.get("categoryName", ["" if category == "全部" else category])[0]
             if not generic and category in ("已发送", "_已发送", "已使用", "回收站"):
                 works = self.scanner.list_stage_works(self.scanner.STAGE1_FOLDER, "已发送1次", 1, force=force_refresh)
@@ -6154,13 +6190,13 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
                 # 季节多选过滤
                 if target_seasons:
-                    w_season = w.get("season") or "四季通用"
+                    w_season = w.get("season") or ("" if generic else "四季通用")
                     if w_season not in target_seasons:
                         continue
 
                 # 流量类型多选过滤
                 if target_flows:
-                    w_flow = w.get("flowType") or "精准流量团建"
+                    w_flow = w.get("flowType") or ("" if generic else "精准流量团建")
                     if w_flow not in target_flows:
                         continue
 
@@ -6183,6 +6219,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             # remaining filtered shelf by production time in the selected direction.
             sort_online_work_entries(filtered, sort_key, category)
 
+            selected = filtered[offset:offset + limit] if paged else filtered
             response_data = {
                 "ok": True,
                 "category": category,
@@ -6190,8 +6227,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 "scanRevision": scan_revision,
                 "viewState": {} if generic else get_gallery_view_state(),
                 # 剥离 searchBlob / slotGuard：两端客户端都不解析，47% 体积纯属白送
-                "works": slim_works_for_wire(filtered)
+                "works": slim_works_for_wire(selected)
             }
+            if paged:
+                next_offset = offset + len(selected)
+                response_data["nextCursor"] = (
+                    f"{self.scanner.catalog_epoch}.{scan_revision}.{next_offset}.{selector}"
+                    if next_offset < len(filtered) else None
+                )
             route_timing["aggregate_ms"] = _dsh157_elapsed_ms(phase_started)
             route_timing["source_count"] = len(works)
             route_timing["result_count"] = len(filtered)

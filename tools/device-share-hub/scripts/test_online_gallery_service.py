@@ -89,6 +89,31 @@ class TestGenericLibrary(unittest.TestCase):
                     self.assertEqual(counts, {"旅行_照片": 1, "已发送": 2, "全部": 1, "空分类": 0})
                     self.assertEqual(json.loads(read("/works", {"category": "已发送"}))["total"], 2)
                     self.assertEqual(json.loads(read("/works", {"categoryName": "全部"}))["total"], 1)
+                    first = json.loads(read("/works", {"limit": "2", "sort": "name_asc"}))
+                    revision = first["scanRevision"]
+                    self.assertEqual(len(first["works"]), 2)
+                    self.assertEqual(first["total"], 4)
+                    self.assertTrue(first["nextCursor"])
+                    scanner.scan(force=True)
+                    params = {"limit": "2", "sort": "name_asc", "cursor": first["nextCursor"]}
+                    second = json.loads(read("/works", params))
+                    self.assertEqual(second["scanRevision"], revision)
+                    self.assertIsNone(second["nextCursor"])
+                    self.assertEqual(len({w["id"] for w in first["works"] + second["works"]}), 4)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        read("/works", {**params, "sort": "name_desc"})
+                    self.assertEqual(exc.exception.code, 400)
+                    filters = json.loads(read("/filter-options"))
+                    self.assertEqual(filters["flowTypes"], [])
+                    before = scanner.get_work(travel["id"])["contentVersion"]
+                    (work_dir / "P2.png").write_bytes(PNG_1PX + b"changed")
+                    scanner.scan(force=True)
+                    self.assertNotEqual(scanner.get_work(travel["id"])["contentVersion"], before)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        read("/works", params)
+                    self.assertEqual(exc.exception.code, 409)
+                    (work_dir / "P2.png").write_bytes(PNG_1PX)
+                    scanner.scan(force=True)
                     self.assertEqual(read("/image", {"id": travel["id"], "file": "P2.png"}), PNG_1PX)
                     for params in ({"path": "_隐私/别显示/P1.png"}, {"path": "旅行_照片/../P1.png"},
                                    {"id": travel["id"], "file": "已发送/重名/P1.png"},

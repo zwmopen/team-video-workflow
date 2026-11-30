@@ -200,3 +200,12 @@ Android 0.6.17、iPhone 0.6.9 起，`GET /v2/info` 可选返回：
 V2 局域网模式按产品要求不做配对和鉴权，只应在可信任的专用 Wi‑Fi 中使用。未来远程模式必须使用工作区身份、设备密钥与加密传输，不能把无鉴权的局域网端口直接暴露到公网。
 
 远程传送不复用本页无鉴权 HTTP 入口。远程设备组身份、签名挑战、端到端密文、撤销和临时中继入口见 [`REMOTE_PROTOCOL_V1.md`](REMOTE_PROTOCOL_V1.md)。
+
+
+## 通用成品库的作品列表分页
+
+现有 GET /api/online/works 不带分页参数时仍返回兼容列表。通用库可传 limit（1 到 200，带游标时省略 limit 则为 50）。响应附 scanRevision、total 和 nextCursor，最后一页的 nextCursor 为 null。下一页保留分类、排序和筛选参数，并传 cursor=nextCursor。普通 HTTP 授权仍适用。
+
+修改筛选后需从第一页请求，游标与筛选不匹配返回 400 invalid_catalog_cursor。目录快照更新或电脑服务重启后，旧游标返回 409 catalog_snapshot_changed，客户端应从第一页按新快照读回。真实目录叫「全部」时可用 categoryName=全部 精确读取，兼容参数 category=全部 仍表示汇总。
+
+通用作品同时返回 contentVersion，根据作品直属文件的相对名称、修改时间和大小推导。后台空跑且内容不变时保留快照版本。旧客户端可以忽略这些字段。当前候选完成作品列表分页和页切换契约，图片页、目录增量传送和三端分页接入待实施。
