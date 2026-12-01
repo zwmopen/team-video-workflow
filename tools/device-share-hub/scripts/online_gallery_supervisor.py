@@ -19,16 +19,36 @@ import subprocess
 import ctypes
 from ctypes import wintypes
 
+def _load_service_settings():
+    """从本机 settings.json 读取端口和相册根目录（唯一真源）。"""
+    port = 45835
+    root = ""
+    try:
+        from gallery_settings import load_settings as _load_settings
+        _cfg = _load_settings()
+        _port = int(_cfg.get("port") or 45835)
+        if 1 <= _port <= 65535:
+            port = _port
+        _root = str(_cfg.get("root") or "").strip()
+        if _root and os.path.isdir(_root):
+            root = _root
+    except Exception:
+        pass
+    env_root = os.environ.get("DSH_GALLERY_ROOT", "").strip()
+    if env_root and os.path.isdir(env_root):
+        root = env_root
+    return port, root
+
+
 # 基础路径配置
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVICE_SCRIPT = os.path.join(SCRIPT_DIR, "online_gallery_service.py")
+DESKTOP_SCRIPT = os.path.join(SCRIPT_DIR, "gallery_desktop.py")
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 LOG_DIR = os.path.join(REPO_ROOT, "logs")
 SUPERVISOR_LOG = os.path.join(LOG_DIR, "supervisor.log")
 LOCK_FILE = os.path.join(SCRIPT_DIR, "online_gallery_supervisor.lock")
-# 2026-11-16 切换到统一新根
-LIBRARY_ROOT = os.environ.get("DSH_GALLERY_ROOT", "")
-PORT = 45835
+PORT, LIBRARY_ROOT = _load_service_settings()
 from gallery_settings import APP_DIR
 
 PAUSE_FLAG = os.environ.get("DSH_PAUSE_FLAG") or APP_DIR / "online-gallery.paused"
@@ -240,8 +260,29 @@ def is_service_healthy(force_deep: bool = False) -> bool:
 # ----------------- 清理僵死/孤儿进程 -----------------
 _last_child_proc = None
 
+def _is_gallery_service_cmdline(cmd) -> bool:
+    joined = [str(arg).lower() for arg in (cmd or [])]
+    if any("online_gallery_service.py" in a for a in joined):
+        return True
+    if any("gallery_desktop.py" in a for a in joined) and "--serve" in joined:
+        return True
+    return False
+
+
+def _pid_belongs_to_this_install(pid: int) -> bool:
+    try:
+        import psutil
+        cmd = psutil.Process(pid).cmdline() or []
+        norm_dir = os.path.normcase(os.path.abspath(SCRIPT_DIR))
+        return _is_gallery_service_cmdline(cmd) and any(
+            norm_dir in os.path.normcase(str(arg)) for arg in cmd
+        )
+    except Exception:
+        return False
+
+
 def kill_stale_processes():
-    """强制清理占用 45835 端口或残留的 online_gallery_service.py 进程（毫秒级极速）"""
+    """强制清理占用目标端口或残留的相册服务进程（毫秒级极速，绝不误杀其他 pythonw 进程）"""
     global _last_child_proc
     cleaned_pids = set()
     current_pid = os.getpid()
@@ -272,13 +313,13 @@ def kill_stale_processes():
     except Exception:
         pass
 
-    # 3. 按进程命令行扫描残留的 online_gallery_service.py 进程
+    # 3. 按进程命令行精准扫描残留的 online_gallery_service.py / gallery_desktop.py --serve 进程
     try:
         import psutil
         for p in psutil.process_iter(['pid', 'name', 'cmdline']):
             if p.pid != current_pid and p.pid not in cleaned_pids:
                 cmd = p.info.get('cmdline') or []
-                if any('online_gallery_service.py' in str(arg) for arg in cmd):
+                if _is_gallery_service_cmdline(cmd):
                     try:
                         log(f"发现残留相册服务进程 PID={p.pid}，执行强杀清理", "WARN")
                         p.kill()
@@ -293,13 +334,19 @@ def kill_stale_processes():
 
 # ----------------- 启动在线相册服务 -----------------
 def start_service() -> bool:
-    global _last_child_proc, _last_categories_probe_time, _categories_probe_failed
+    global _last_child_proc, _last_categories_probe_time, _categories_probe_failed, PORT, LIBRARY_ROOT
     if supervision_paused():
         return False
+    PORT, LIBRARY_ROOT = _load_service_settings()
     _last_categories_probe_time = 0.0
     _categories_probe_failed = False
     t0 = time.time()
-    log("正在启动/自愈相册主服务 (online_gallery_service.py)...", "INFO")
+    use_desktop = os.path.isfile(DESKTOP_SCRIPT)
+    log(
+        f"正在启动/自愈相册主服务 ({'gallery_desktop.py --serve' if use_desktop else 'online_gallery_service.py'}) "
+        f"port={PORT} root={LIBRARY_ROOT}...",
+        "INFO",
+    )
     
     # 启动前彻底清道，确保无端口冲突
     kill_stale_processes()
@@ -308,7 +355,10 @@ def start_service() -> bool:
     if supervision_paused():
         return False
 
-    cmd = [PYTHONW, SERVICE_SCRIPT, str(PORT), LIBRARY_ROOT]
+    if use_desktop:
+        cmd = [PYTHONW, DESKTOP_SCRIPT, "--serve"]
+    else:
+        cmd = [PYTHONW, SERVICE_SCRIPT, str(PORT), LIBRARY_ROOT]
     CREATE_NO_WINDOW = 0x08000000
     try:
         proc = subprocess.Popen(
@@ -402,23 +452,22 @@ def main():
                     if consecutive_ok_count % 720 == 0:
                         log(f"相册服务常驻健康心跳: 持续稳定运行中 (累计正常探活 {consecutive_ok_count} 次)", "INFO")
             else:
-                # 检查端口上是否已有健康的相册服务实例在运行（如外部/前任拉起）
-                if is_service_healthy():
-                    pid = get_listening_pid(PORT)
-                    if pid:
-                        try:
-                            import psutil
-                            _last_child_proc = psutil.Process(pid)
-                            log(f"发现已有健康相册服务在端口 {PORT} 运行 (PID={pid})，直接接管守护，无需重启！", "INFO")
-                        except Exception:
-                            pass
+                # 检查端口上是否已有属于本永久安装目录的健康相册服务实例在运行
+                pid = get_listening_pid(PORT)
+                if pid and _pid_belongs_to_this_install(pid) and is_service_healthy():
+                    try:
+                        import psutil
+                        _last_child_proc = psutil.Process(pid)
+                        log(f"发现已有本目录健康相册服务在端口 {PORT} 运行 (PID={pid})，直接接管守护，无需重启！", "INFO")
+                    except Exception:
+                        pass
                     consecutive_ok_count += 1
                     consecutive_unhealthy_count = 0
                 else:
-                    busy_pid = get_listening_pid(PORT)
+                    busy_pid = pid if (pid and _pid_belongs_to_this_install(pid)) else None
                     if busy_pid and consecutive_unhealthy_count < 3:
                         consecutive_unhealthy_count += 1
-                        log(f"端口 {PORT} 已有服务在监听(PID={busy_pid})但暂未响应，"
+                        log(f"端口 {PORT} 已有本目录服务在监听(PID={busy_pid})但暂未响应，"
                             f"判定为首扫/重建中（连续 {consecutive_unhealthy_count}/3 次），本轮跳过自愈并直接接管", "INFO")
                         try:
                             import psutil
@@ -426,8 +475,8 @@ def main():
                         except Exception:
                             pass
                     else:
-                        # 端口无服务或长时间无响应，立即自愈拉起！
-                        log("检测到相册服务进程已离线或长时间无响应，立即启动自愈！", "INFO")
+                        # 端口无服务、非本目录旧进程或长时间无响应，立即自愈拉起！
+                        log("检测到相册服务进程已离线或非本目录托管，立即启动自愈！", "INFO")
                         start_service()
                         consecutive_ok_count = 0
                         consecutive_unhealthy_count = 0

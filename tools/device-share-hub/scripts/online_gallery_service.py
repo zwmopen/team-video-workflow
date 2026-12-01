@@ -1794,6 +1794,31 @@ def _read_local_update_manifest() -> Optional[Dict[str, Any]]:
     return None
 
 
+def _seed_local_update_manifest() -> Optional[Dict[str, Any]]:
+    """启动或探活时若本机存在合法 local_latest.json 与有效 APK，立即预热中转缓存。"""
+    local_data = _read_local_update_manifest()
+    if not local_data:
+        return None
+    rewritten = _rewrite_manifest_for_lan(
+        {k: v for k, v in local_data.items() if k != "local_apk_path"}
+    )
+    now = time.time()
+    with _UPDATE_LOCK:
+        _UPDATE_ORIGIN_URLS["local_apk"] = local_data.get("local_apk_path", "")
+        cached = _UPDATE_MANIFEST_CACHE.get("data")
+        local_vc = int(local_data.get("version_code", local_data.get("versionCode", 0)) or 0)
+        cached_vc = int((cached or {}).get("version_code", (cached or {}).get("versionCode", 0)) or 0)
+        if not cached or local_vc >= cached_vc:
+            _UPDATE_MANIFEST_CACHE["data"] = rewritten
+            _UPDATE_MANIFEST_CACHE["at"] = now
+            if int(_UPDATE_RELAY_STATS.get("manifestFetches", 0)) <= 0:
+                _UPDATE_RELAY_STATS["manifestFetches"] = 1
+            _UPDATE_RELAY_STATS["lastManifestAt"] = now
+            _UPDATE_RELAY_STATS["cachedSha"] = str(rewritten.get("sha256") or "")
+            _UPDATE_RELAY_STATS["lastError"] = ""
+        return _UPDATE_MANIFEST_CACHE.get("data")
+
+
 def fetch_update_manifest(force: bool = False, *, prefer_local: bool = False) -> Dict[str, Any]:
     """取发布清单（TTL 缓存 + 本地构建优先）。失败返回空 dict —— 中转挂了不能拖垮相册服务。"""
     local_data = _read_local_update_manifest()
@@ -1810,7 +1835,15 @@ def fetch_update_manifest(force: bool = False, *, prefer_local: bool = False) ->
                 return cached
             merged = dict(cached or {})
             merged.update({k: v for k, v in local_data.items() if k != "local_apk_path"})
-            return _rewrite_manifest_for_lan(merged)
+            rewritten = _rewrite_manifest_for_lan(merged)
+            _UPDATE_ORIGIN_URLS["local_apk"] = local_data.get("local_apk_path", "")
+            _UPDATE_MANIFEST_CACHE["data"] = rewritten
+            _UPDATE_MANIFEST_CACHE["at"] = now
+            _UPDATE_RELAY_STATS["manifestFetches"] = int(_UPDATE_RELAY_STATS.get("manifestFetches", 0)) + 1
+            _UPDATE_RELAY_STATS["lastManifestAt"] = now
+            _UPDATE_RELAY_STATS["cachedSha"] = str(rewritten.get("sha256") or "")
+            _UPDATE_RELAY_STATS["lastError"] = ""
+            return rewritten
         if (not force) and cached and (
                 now - float(_UPDATE_MANIFEST_CACHE.get("at", 0.0)) < UPDATE_MANIFEST_TTL):
             if local_data:
@@ -1864,6 +1897,9 @@ def fetch_update_manifest(force: bool = False, *, prefer_local: bool = False) ->
                 _UPDATE_MANIFEST_CACHE["data"] = fallback
                 _UPDATE_RELAY_STATS["manifestFetches"] = int(
                     _UPDATE_RELAY_STATS.get("manifestFetches", 0)) + 1
+                _UPDATE_RELAY_STATS["lastManifestAt"] = time.time()
+                _UPDATE_RELAY_STATS["cachedSha"] = str(fallback.get("sha256") or "")
+                _UPDATE_RELAY_STATS["lastError"] = ""
             return fallback
         with _UPDATE_LOCK:
             _UPDATE_RELAY_STATS["manifestFailures"] = int(
@@ -2075,6 +2111,8 @@ def _download_upstream(kind: str) -> Tuple[Optional[bytes], str]:
 
 def update_relay_health() -> Dict[str, Any]:
     """中转健康快照（/api/online/status 暴露，一条命令看出手机能不能更新）。"""
+    if not _UPDATE_MANIFEST_CACHE.get("data"):
+        _seed_local_update_manifest()
     with _UPDATE_LOCK:
         stats = dict(_UPDATE_RELAY_STATS)
         manifest = _UPDATE_MANIFEST_CACHE.get("data") or {}
@@ -8670,29 +8708,113 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    _admin_device_cache_lock = threading.Lock()
+    _admin_lan_devices: List[Dict[str, Any]] = []
+    _admin_lan_at: float = 0.0
+    _admin_cloud_devices: Dict[str, Any] = {}
+    _admin_cloud_at: float = 0.0
+    _admin_cloud_refreshing: bool = False
+    _admin_lan_refreshing: bool = False
+    ADMIN_DEVICE_CACHE_TTL = 30.0
+
+    @classmethod
+    def _trigger_admin_lan_refresh(cls, force: bool = False) -> Optional[threading.Thread]:
+        with cls._admin_device_cache_lock:
+            if cls._admin_lan_refreshing:
+                return None
+            cls._admin_lan_refreshing = True
+
+        def _worker():
+            fetched: Optional[List[Dict[str, Any]]] = None
+            try:
+                res = cls.phone_cache.get(force=force)
+                if isinstance(res, list):
+                    fetched = list(res)
+            except Exception:
+                pass
+            finally:
+                with cls._admin_device_cache_lock:
+                    if fetched is not None:
+                        cls._admin_lan_devices = fetched
+                    cls._admin_lan_at = time.time()
+                    cls._admin_lan_refreshing = False
+
+        t = threading.Thread(target=_worker, daemon=True, name="AdminLanRefresh")
+        t.start()
+        return t
+
+    @classmethod
+    def _trigger_admin_cloud_refresh(cls, bridge) -> Optional[threading.Thread]:
+        if bridge is None:
+            return None
+        with cls._admin_device_cache_lock:
+            if cls._admin_cloud_refreshing:
+                return None
+            cls._admin_cloud_refreshing = True
+
+        def _worker():
+            fetched: Optional[Dict[str, Any]] = None
+            try:
+                status, _, raw = bridge._http("/v1/devices", token=bridge.ensure_session(), timeout=3)
+                if status == 200:
+                    fetched = {}
+                    for item in json.loads(raw).get("devices", []):
+                        if item.get("role") == "member" and not item.get("revoked"):
+                            fetched[item["deviceId"]] = item
+            except Exception:
+                pass
+            finally:
+                with cls._admin_device_cache_lock:
+                    if fetched is not None:
+                        cls._admin_cloud_devices = fetched
+                    cls._admin_cloud_at = time.time()
+                    cls._admin_cloud_refreshing = False
+
+        t = threading.Thread(target=_worker, daemon=True, name="AdminCloudRefresh")
+        t.start()
+        return t
+
     def _aggregate_admin_devices(self, refresh=False):
         with AUTHORIZED_DEVICES_LOCK:
             auth_map = load_authorized_devices()
+        cls = type(self)
+        now = time.time()
+
+        if refresh:
+            threads = []
+            t_lan = cls._trigger_admin_lan_refresh(force=True)
+            if t_lan is not None:
+                threads.append(t_lan)
+            if self.bridge:
+                t_cloud = cls._trigger_admin_cloud_refresh(self.bridge)
+                if t_cloud is not None:
+                    threads.append(t_cloud)
+            deadline = time.monotonic() + 1.5
+            for t in threads:
+                rem = deadline - time.monotonic()
+                if rem > 0:
+                    t.join(timeout=rem)
+            peek_list, peek_at = self.phone_cache.peek()
+            with cls._admin_device_cache_lock:
+                lan_list = list(peek_list) if peek_at >= cls._admin_lan_at and peek_list else list(cls._admin_lan_devices)
+                cloud_by_id = dict(cls._admin_cloud_devices)
+        else:
+            peek_list, peek_at = self.phone_cache.peek()
+            with cls._admin_device_cache_lock:
+                lan_at = max(peek_at, cls._admin_lan_at)
+                lan_list = list(peek_list) if peek_at >= cls._admin_lan_at and peek_list else list(cls._admin_lan_devices)
+                cloud_by_id = dict(cls._admin_cloud_devices)
+                cloud_at = cls._admin_cloud_at
+            if lan_at <= 0.0 or (now - lan_at) >= self.phone_cache.ttl:
+                cls._trigger_admin_lan_refresh(force=False)
+            if self.bridge and (cloud_at <= 0.0 or (now - cloud_at) >= cls.ADMIN_DEVICE_CACHE_TTL):
+                cls._trigger_admin_cloud_refresh(self.bridge)
+
         lan_by_id = {}
-        try:
-            lan_list = self.phone_cache.get(force=refresh)
-        except Exception:
-            lan_list = []
         for d in lan_list:
             did = str(d.get("deviceId") or d.get("id") or "").strip()
             if did:
                 lan_by_id[did] = d
-
-        cloud_by_id = {}
-        if self.bridge:
-            try:
-                status, _, raw = self.bridge._http("/v1/devices", token=self.bridge.ensure_session(), timeout=4)
-                if status == 200:
-                    for item in json.loads(raw).get("devices", []):
-                        if item.get("role") == "member" and not item.get("revoked"):
-                            cloud_by_id[item["deviceId"]] = item
-            except Exception:
-                pass
 
         all_ids = list(dict.fromkeys((*lan_by_id.keys(), *auth_map.keys(), *cloud_by_id.keys())))
         result = []
@@ -8849,6 +8971,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "此入口目前只支持局域网传送；没有改走其他通道"})
             all_devs = {d["deviceId"]: d for d in self._aggregate_admin_devices(refresh=False)}
             targets = [all_devs[tid] for tid in target_ids if tid in all_devs and all_devs[tid].get("online")]
+            if not targets and target_ids:
+                all_devs = {d["deviceId"]: d for d in self._aggregate_admin_devices(refresh=True)}
+                targets = [all_devs[tid] for tid in target_ids if tid in all_devs and all_devs[tid].get("online")]
             if not targets:
                 return self.send_json(400, {"ok": False, "error": "所选设备当前不在线或不存在"})
             staging = Path(os.environ.get("DSH_GALLERY_STAGING_DIR") or (gallery_settings.APP_DIR / "staging")) / uuid.uuid4().hex[:10]
@@ -9795,8 +9920,11 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     print(f"================================================================")
 
     # 立即启动 HTTP 监听循环（避免首次预热扫描耗时阻塞探活心跳）
+    _seed_local_update_manifest()
     serve_thread = threading.Thread(target=server.serve_forever, daemon=True, name="HttpServe")
     serve_thread.start()
+    if not loopback_only:
+        OnlineGalleryHandler._trigger_admin_lan_refresh(force=False)
 
     # 启动纯静默 ADB 隧道守护（0 弹窗 0 黑框）
     if enable_adb and not loopback_only:
@@ -9850,6 +9978,7 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
             )
             OnlineGalleryHandler.bridge = bridge
             bridge.start()
+            OnlineGalleryHandler._trigger_admin_cloud_refresh(bridge)
             print(f"[RemoteCatalog] 已启动受控远程在线相册桥接 workspaceId={bridge.workspace_id}")
         except Exception as _be:
             print(f"[RemoteCatalog] 启动失败（仅影响跨网远程目录，不影响局域网）: {_be}")

@@ -69,7 +69,7 @@ def normalize_permission(item: Optional[Dict[str, Any]]) -> str:
 
 def _startup_link_path() -> Path:
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "DSH-OnlineGallery-AutoStart.lnk"
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "OnlineGallery-Supervisor.vbs"
 
 
 def query_autostart_enabled(startup_link: Optional[Path] = None) -> bool:
@@ -78,8 +78,14 @@ def query_autostart_enabled(startup_link: Optional[Path] = None) -> bool:
 
 
 def set_autostart_enabled(enabled: bool, startup_link: Optional[Path] = None) -> Tuple[bool, str]:
-    """Register or remove real Windows Startup shortcut for OnlineGallery."""
+    """Register or remove single unified Windows Startup supervisor launcher for OnlineGallery."""
     link = startup_link or _startup_link_path()
+    legacy_lnk = link.parent / "DSH-OnlineGallery-AutoStart.lnk"
+    try:
+        if legacy_lnk.exists():
+            legacy_lnk.unlink()
+    except OSError:
+        pass
     if not enabled:
         try:
             if link.exists():
@@ -89,31 +95,21 @@ def set_autostart_enabled(enabled: bool, startup_link: Optional[Path] = None) ->
             return query_autostart_enabled(link), f"取消开机自启失败：{exc}"
 
     script_dir = Path(__file__).resolve().parent
-    restart_ps1 = script_dir / "restart_online_gallery.ps1"
+    supervisor_py = script_dir / "online_gallery_supervisor.py"
     if os.name != "nt":
         return False, "仅 Windows 支持注册开机自启"
-    if not restart_ps1.is_file():
-        return False, f"缺少启动脚本：{restart_ps1}"
+    if not supervisor_py.is_file():
+        return False, f"缺少守护脚本：{supervisor_py}"
+    py_exe = Path(sys.executable)
+    pyw = py_exe.with_name("pythonw.exe")
+    runner = str(pyw if pyw.is_file() else py_exe)
     try:
         link.parent.mkdir(parents=True, exist_ok=True)
-        ps_cmd = (
-            "$ws = New-Object -ComObject WScript.Shell; "
-            f"$sc = $ws.CreateShortcut('{str(link).replace(chr(39), chr(39)*2)}'); "
-            "$sc.TargetPath = (Get-Command powershell.exe).Source; "
-            f"$sc.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{str(restart_ps1).replace(chr(39), chr(39)*2)}\"'; "
-            f"$sc.WorkingDirectory = '{str(script_dir).replace(chr(39), chr(39)*2)}'; "
-            "$sc.WindowStyle = 7; "
-            "$sc.Description = '工作相册开机自启'; "
-            "$sc.Save()"
+        vbs_content = (
+            'Set WshShell = CreateObject("WScript.Shell")\r\n'
+            f'WshShell.Run """{runner}"" ""{supervisor_py}""", 0, False\r\n'
         )
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        link.write_text(vbs_content, encoding="utf-8")
         return query_autostart_enabled(link), ""
     except Exception as exc:
         return query_autostart_enabled(link), f"注册开机自启失败：{exc}"

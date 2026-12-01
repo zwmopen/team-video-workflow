@@ -187,7 +187,7 @@ if (process.env.RELAY_LEGACY_R2_SMOKE === "1") {
   for (const [path, options] of blockedRequests) {
     const denied = await request(path, { workspaceId, token: adminToken, ...options });
     assert.equal(denied.status, 503, path);
-    assert.equal((await denied.json()).code, "r2_usage_unavailable", path);
+    assert.equal((await denied.json()).code, "r2_disabled", path);
   }
   const p2p = await request("/v1/p2p/sessions", {
     method: "POST", workspaceId, token: adminToken,
