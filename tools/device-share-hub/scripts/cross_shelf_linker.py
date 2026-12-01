@@ -29,7 +29,14 @@ except Exception:
     pass
 
 # 默认成品库路径
-DEFAULT_GALLERY_ROOT = os.path.normpath(r"D:\江湖有旅人\03-生产车间\05-成品库")
+DEFAULT_GALLERY_ROOT = os.environ.get("DSH_GALLERY_ROOT", "")
+
+
+def _resolve_root(root_dir):
+    root = root_dir or DEFAULT_GALLERY_ROOT
+    if not root or not os.path.isabs(root):
+        raise ValueError("请指定成品库绝对路径")
+    return os.path.abspath(root)
 REGISTRY_REL_PATH = os.path.join("_内部台账与历史数据", "junction_links_registry.json")
 
 # Windows Reparse Tag 常量
@@ -83,7 +90,7 @@ def resolve_junction_source(path: str) -> Optional[str]:
 
 
 def get_registry_path(root_dir: Optional[str] = None) -> str:
-    root = os.path.abspath(root_dir or DEFAULT_GALLERY_ROOT)
+    root = _resolve_root(root_dir)
     return os.path.join(root, REGISTRY_REL_PATH)
 
 
@@ -121,7 +128,7 @@ def create_junction(source_path: str, target_shelf_or_dir: str, link_name: Optio
     
     无需管理员权限，支持跨货架双向读取。
     """
-    root = os.path.abspath(root_dir or DEFAULT_GALLERY_ROOT)
+    root = _resolve_root(root_dir)
     source_path = os.path.abspath(source_path)
 
     if not os.path.isdir(source_path):
@@ -242,7 +249,7 @@ def unlink_junction(link_path: str, root_dir: Optional[str] = None) -> Tuple[boo
 
 
 def _remove_from_registry(link_path: str, root_dir: Optional[str] = None) -> None:
-    root = os.path.abspath(root_dir or DEFAULT_GALLERY_ROOT)
+    root = _resolve_root(root_dir)
     reg = load_registry(root)
     norm_link = os.path.normcase(os.path.abspath(link_path))
     new_links = [item for item in reg.get("links", []) if os.path.normcase(os.path.abspath(item.get("link_path", ""))) != norm_link]
@@ -256,7 +263,7 @@ def cleanup_junctions_for_source(source_path: str, root_dir: Optional[str] = Non
     
     返回被成功解除的软链接列表。杜绝遗留失效死链。
     """
-    root = os.path.abspath(root_dir or DEFAULT_GALLERY_ROOT)
+    root = _resolve_root(root_dir)
     norm_src = os.path.normcase(os.path.abspath(source_path))
     src_folder_name = os.path.basename(source_path)
     removed_links = []
@@ -302,7 +309,7 @@ def prune_dangling_junctions(root_dir: Optional[str] = None) -> List[str]:
     
     返回被清理的死链路径列表。
     """
-    root = os.path.abspath(root_dir or DEFAULT_GALLERY_ROOT)
+    root = _resolve_root(root_dir)
     cleaned = []
     if not os.path.isdir(root):
         return cleaned
@@ -352,7 +359,7 @@ def prune_dangling_junctions(root_dir: Optional[str] = None) -> List[str]:
 
 def list_junctions(root_dir: Optional[str] = None) -> List[Dict[str, Any]]:
     """列出当前所有货架中生效的软链接及其状态"""
-    root = os.path.abspath(root_dir or DEFAULT_GALLERY_ROOT)
+    root = _resolve_root(root_dir)
     reg = load_registry(root)
     result = []
     for item in reg.get("links", []):

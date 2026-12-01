@@ -27,9 +27,11 @@ LOG_DIR = os.path.join(REPO_ROOT, "logs")
 SUPERVISOR_LOG = os.path.join(LOG_DIR, "supervisor.log")
 LOCK_FILE = os.path.join(SCRIPT_DIR, "online_gallery_supervisor.lock")
 # 2026-11-16 切换到统一新根
-LIBRARY_ROOT = r"D:\江湖有旅人\03-生产车间\05-成品库"
+LIBRARY_ROOT = os.environ.get("DSH_GALLERY_ROOT", "")
 PORT = 45835
-PAUSE_FLAG = r"D:\AICode\运行数据\应用状态\后台服务控制\online-gallery.paused"
+from gallery_settings import APP_DIR
+
+PAUSE_FLAG = os.environ.get("DSH_PAUSE_FLAG") or APP_DIR / "online-gallery.paused"
 
 # 2026-11-09 修复：原实现只 os.stat 判断存在，一个写着 "off" 的旧标记（2026-10-24 遗留）
 # 把监管进程永久按在暂停态，服务 11-07 12:37 挂掉后再也没被拉起。
@@ -58,10 +60,8 @@ def supervision_paused() -> bool:
 os.makedirs(LOG_DIR, exist_ok=True)
 
 # 寻找 pythonw.exe
-PYTHONW = r"C:\Users\z\AppData\Local\Programs\Python\Python311\pythonw.exe"
-if not os.path.exists(PYTHONW):
-    candidate = sys.executable.replace("python.exe", "pythonw.exe")
-    PYTHONW = candidate if os.path.exists(candidate) else sys.executable
+candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+PYTHONW = candidate if os.path.isfile(candidate) else sys.executable
 
 # ----------------- 日志轮转机制 -----------------
 MAX_LOG_BYTES = 5 * 1024 * 1024  # 5MB

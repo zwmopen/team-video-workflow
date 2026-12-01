@@ -13,7 +13,7 @@ final class P2PTransferEngine: NSObject {
     private static let label = "album-transfer-v1"
     private static let maxChunk = 48 * 1024
     private static let maxBytes: Int64 = 20 * 1024 * 1024 * 1024
-    private static let connectTimeout: DispatchTimeInterval = .seconds(20)
+    private static let connectTimeout: TimeInterval = 20
     private static let ackFlushDelay: DispatchTimeInterval = .milliseconds(500)
 
     struct ObjectInfo {
@@ -96,6 +96,7 @@ final class P2PTransferEngine: NSObject {
     }
 
     private func start() {
+        guard TransferChannelPreferences.isEnabled(.p2p) else { fail("P2P 通道已关闭"); return }
         let configuration = RTCConfiguration()
         configuration.iceServers = [RTCIceServer(urlStrings: ["stun:stun.cloudflare.com:3478"])]
         configuration.sdpSemantics = .unifiedPlan
@@ -107,7 +108,7 @@ final class P2PTransferEngine: NSObject {
         timer?.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(20))
         timer?.setEventHandler { [weak self] in self?.pollSignals() }
         timer?.resume()
-        queue.asyncAfter(deadline: .now() + Self.connectTimeout) { [weak self] in
+        queue.asyncAfter(deadline: .now() + (TransferChannelPreferences.configuredTimeout(for: .p2p) ?? Self.connectTimeout)) { [weak self] in
             guard let self = self, !self.finished,
                   self.dataChannel?.readyState != .open else { return }
             self.fail("P2P 建连超时")
@@ -116,6 +117,7 @@ final class P2PTransferEngine: NSObject {
 
     private func pollSignals() {
         guard !finished else { return }
+        guard TransferChannelPreferences.isEnabled(.p2p) else { fail("P2P 通道已关闭"); return }
         do {
             let snapshot = try transport.snapshot()
             guard let signals = snapshot["signals"] as? [[String: Any]] else { return }
@@ -378,6 +380,7 @@ extension P2PTransferEngine: RTCDataChannelDelegate {
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         queue.async { [weak self] in
             guard let self = self, !self.finished else { return }
+            guard TransferChannelPreferences.isEnabled(.p2p) else { self.fail("P2P 通道已关闭"); return }
             do {
                 if buffer.isBinary { try self.handleBinary(buffer.data) }
                 else { try self.handleText(buffer.data) }

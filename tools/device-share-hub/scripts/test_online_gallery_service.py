@@ -40,6 +40,240 @@ PNG_1PX = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01
            b"\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
 
 
+class TestGenericLibrary(unittest.TestCase):
+    def test_two_levels_exact_categories_empty_work_and_preview_reads(self):
+        from pathlib import Path
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("旅行_照片/重名", "已发送/重名", "全部/示例", "空分类",
+                         "已发送/空作品", "旅行_照片/_隐藏", "_隐私/别显示",
+                         "旅行_照片/重名/更深"):
+                (root / name).mkdir(parents=True, exist_ok=True)
+            for name in ("旅行_照片/重名/P10.png", "旅行_照片/重名/P2.png",
+                         "旅行_照片/重名/P1.png", "已发送/重名/P1.png", "全部/示例/P1.png",
+                         "_隐私/别显示/P1.png", "旅行_照片/_隐藏/P1.png", "旅行_照片/重名/更深/P5.png"):
+                (root / name).write_bytes(PNG_1PX)
+            work_dir = root / "旅行_照片/重名"
+            (work_dir / "文案.txt").write_text("用于接手测试的正式文案，内容原样保存在电脑上。", encoding="utf8")
+            (work_dir / "metadata.json").write_text("{invalid", encoding="utf8")
+            scanner = WorkScanner(tmp, library_profile="generic")
+            works = scanner.scan()
+            get = {(w["destination"], w["rawTitle"]): w for w in works}
+            self.assertEqual(set(get), {("旅行_照片", "重名"), ("已发送", "重名"), ("已发送", "空作品"), ("全部", "示例")})
+            travel = get["旅行_照片", "重名"]
+            self.assertEqual([Path(x).name for x in travel["images"]], ["P1.png", "P2.png", "P10.png"])
+            self.assertIn("接手测试", travel["copyText"])
+            self.assertEqual(get["已发送", "空作品"]["imageCount"], 0)
+            self.assertNotEqual(travel["id"], get["已发送", "重名"]["id"])
+            (work_dir / "metadata.json").write_text(json.dumps({"pages": [{"file": "P10.png"}]}), encoding="utf8")
+            scanner.scan(force=True)
+            self.assertEqual(Path(scanner.get_work(travel["id"])["images"][0]).name, "P10.png")
+            self.assertFalse((root / scanner.STAGE1_FOLDER).exists())
+
+            class Handler(OnlineGalleryHandler):
+                pass
+            Handler.scanner = scanner
+            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    base = f"http://127.0.0.1:{server.server_port}/api/online"
+                    def read(route, params=None):
+                        url = base + route + ("?" + urlencode(params) if params else "")
+                        with urllib.request.urlopen(url, timeout=5) as response:
+                            return response.read()
+
+                    counts = {entry["name"]: entry["count"] for entry in json.loads(read("/categories"))["categories"]}
+                    self.assertEqual(counts, {"旅行_照片": 1, "已发送": 2, "全部": 1, "空分类": 0})
+                    self.assertEqual(json.loads(read("/works", {"category": "已发送"}))["total"], 2)
+                    self.assertEqual(json.loads(read("/works", {"categoryName": "全部"}))["total"], 1)
+                    first = json.loads(read("/works", {"limit": "2", "sort": "name_asc"}))
+                    revision = first["scanRevision"]
+                    self.assertEqual(len(first["works"]), 2)
+                    self.assertEqual(first["total"], 4)
+                    self.assertTrue(first["nextCursor"])
+                    scanner.scan(force=True)
+                    params = {"limit": "2", "sort": "name_asc", "cursor": first["nextCursor"]}
+                    second = json.loads(read("/works", params))
+                    self.assertEqual(second["scanRevision"], revision)
+                    self.assertIsNone(second["nextCursor"])
+                    self.assertEqual(len({w["id"] for w in first["works"] + second["works"]}), 4)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        read("/works", {**params, "sort": "name_desc"})
+                    self.assertEqual(exc.exception.code, 400)
+                    filters = json.loads(read("/filter-options"))
+                    self.assertEqual(filters["flowTypes"], [])
+                    before = scanner.get_work(travel["id"])["contentVersion"]
+                    (work_dir / "P2.png").write_bytes(PNG_1PX + b"changed")
+                    scanner.scan(force=True)
+                    self.assertNotEqual(scanner.get_work(travel["id"])["contentVersion"], before)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        read("/works", params)
+                    self.assertEqual(exc.exception.code, 409)
+                    (work_dir / "P2.png").write_bytes(PNG_1PX)
+                    scanner.scan(force=True)
+                    self.assertEqual(read("/image", {"id": travel["id"], "file": "P2.png"}), PNG_1PX)
+                    for params in ({"path": "_隐私/别显示/P1.png"}, {"path": "旅行_照片/../P1.png"},
+                                   {"id": travel["id"], "file": "已发送/重名/P1.png"},
+                                   {"id": travel["id"], "file": "文案.txt"}):
+                        with self.assertRaises(urllib.error.HTTPError) as exc:
+                            read("/image", params)
+                        self.assertEqual(exc.exception.code, 404)
+                    with self.assertRaises(urllib.error.HTTPError) as exc:
+                        urllib.request.urlopen(urllib.request.Request(base + "/reset-work", data=b"{}"), timeout=5)
+                    self.assertEqual(exc.exception.code, 403)
+                    (root / "空分类").rename(root / "新分类")
+                    scanner.scan(force=True)
+                    counts = {entry["name"]: entry["count"] for entry in json.loads(read("/categories"))["categories"]}
+                    self.assertIn("新分类", counts)
+                    self.assertNotIn("空分类", counts)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+
+class TestTransferStatsReport(unittest.TestCase):
+    def test_signed_report_records_receipt_under_device_identity(self):
+        import hashlib
+        import uuid
+        from pathlib import Path
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from remote_catalog_bridge import LocalTransferStatsStore, jwk_from_public_key, sign_es256_p1363
+
+        route = "/api/online/transfer-stats/report"
+        device_id = "authorized_phone"
+        key = ec.generate_private_key(ec.SECP256R1())
+        original = json.dumps({"deviceId": "untrusted_other", "deviceName": "Demo phone",
+                               "channel": "lan", "bytes": 1234, "objects": 2}).encode()
+
+        class Handler(OnlineGalleryHandler):
+            lan_members_expires = int(time.time() * 1000) + 60000
+            lan_members = {device_id: jwk_from_public_key(key.public_key())}
+            lan_nonces = {}
+
+        def signature_headers(body):
+            proof = {"method": "POST", "deviceId": device_id, "nonce": str(uuid.uuid4()),
+                     "time": int(time.time() * 1000),
+                     "targetHash": hashlib.sha256(route.encode()).hexdigest(),
+                     "bodyHash": hashlib.sha256(body).hexdigest()}
+            return {"X-Album-Device": device_id, "X-Album-Nonce": proof["nonce"],
+                    "X-Album-Time": str(proof["time"]), "X-Album-Signature": sign_es256_p1363(key, proof)}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Handler.scanner = WorkScanner(tmp)
+            store_path = Path(tmp) / "transfer_stats.json"
+            store = LocalTransferStatsStore(store_path)
+            with patch.object(_svc_mod, "_get_active_transfer_stats_store", return_value=store):
+                with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                    url = f"http://127.0.0.1:{server.server_port}{route}"
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+
+                    def post(body, headers):
+                        request = urllib.request.Request(url, data=body, headers={"Host": "test-lan", **headers})
+                        try:
+                            with urllib.request.urlopen(request, timeout=5) as response:
+                                return response.status
+                        except urllib.error.HTTPError as error:
+                            return error.code
+
+                    try:
+                        self.assertEqual(post(original, {}), 403)
+                        self.assertEqual(post(original + b" ", signature_headers(original)), 403)
+                        valid = signature_headers(original)
+                        self.assertEqual(post(original, valid), 200)
+                        self.assertEqual(post(original, valid), 403)
+                        malformed = b'{"bytes": "many", "channel": "lan", "objects": 1}'
+                        self.assertEqual(post(malformed, signature_headers(malformed)), 400)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+            restored = LocalTransferStatsStore(store_path).snapshot()
+            self.assertEqual(restored["month"]["lanBytes"], 1234)
+            self.assertEqual(len(restored["devices"]), 1)
+            self.assertEqual(restored["devices"][0]["deviceId"], device_id)
+
+
+class TestManagedAlbumApproval(unittest.TestCase):
+    def test_local_phone_can_request_read_access_and_owner_can_revoke(self):
+        import hashlib
+        import uuid
+        from pathlib import Path
+        from urllib.parse import urlencode
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from remote_catalog_bridge import jwk_from_public_key, sign_es256_p1363
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        public_key = jwk_from_public_key(key.public_key())
+        device_id = "new_phone_test"
+        catalog = "/api/online/categories"
+        enroll = "/api/online/remote-enroll"
+
+        class Handler(OnlineGalleryHandler):
+            managed = {"access": "approval", "profile": "folders", "processing": False,
+                       "auto_live": False, "legacy_writes": False}
+            lan_members = {}
+            lan_nonces = {}
+
+            def _is_managed_lan_client(self):
+                return True  # simulate a private subnet from an ephemeral loopback server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / "data" / "authorization.json"
+            Handler.scanner = WorkScanner(tmp, library_profile="generic")
+            device = json.dumps({"deviceId": device_id, "deviceName": "Test phone",
+                                 "signingPublicKey": public_key}).encode()
+            with patch.object(_svc_mod, "AUTHORIZED_DEVICES_FILE", str(auth)):
+                with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    url = f"http://127.0.0.1:{server.server_port}"
+
+                    def send(path, data=None, headers=None, *, local=False):
+                        request = urllib.request.Request(url + path, data=data,
+                                                         headers=({} if local else {"Host": "test-lan"}) | (headers or {}))
+                        try:
+                            with urllib.request.urlopen(request, timeout=5) as response:
+                                return response.status, response.read()
+                        except urllib.error.HTTPError as error:
+                            return error.code, error.read()
+
+                    def access():
+                        proof = {"method": "GET", "deviceId": device_id, "nonce": str(uuid.uuid4()),
+                                 "time": int(time.time() * 1000),
+                                 "targetHash": hashlib.sha256(catalog.encode()).hexdigest()}
+                        return send(catalog, headers={"X-Album-Device": device_id, "X-Album-Nonce": proof["nonce"],
+                                                     "X-Album-Time": str(proof["time"]),
+                                                     "X-Album-Signature": sign_es256_p1363(key, proof)})[0]
+
+                    def change(action):
+                        payload = urlencode({"csrf": Handler.pairing_csrf, "device": device_id,
+                                             "action": action}).encode()
+                        return send("/device-permissions", data=payload, local=True)[0]
+
+                    try:
+                        self.assertEqual(send(catalog)[0], 403)
+                        self.assertEqual(send(enroll, device)[0], 403)
+                        self.assertEqual(send(enroll, device)[0], 403)
+                        self.assertEqual(list(json.loads(auth.read_text(encoding="utf8"))), [device_id])
+                        self.assertEqual(access(), 403)
+                        self.assertEqual(change("approve"), 200)
+                        code, payload = send(enroll, device)
+                        self.assertEqual(code, 200)
+                        self.assertTrue(json.loads(payload)["localApproved"])
+                        self.assertEqual(access(), 200)
+                        self.assertEqual(change("disable"), 200)
+                        self.assertEqual(access(), 403)
+                        Handler.managed["access"] = "direct"
+                        self.assertEqual(send(catalog)[0], 200)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+
 class TestOnlineGalleryService(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1747,7 +1981,7 @@ class TestBackgroundListRefresh(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_expired_list_returns_snapshot_without_waiting_for_scan(self):
-        cached = [{"id": "cached-work"}]
+        cached = [{"id": "cached-work", "path": self.temp_dir}]
         self.scanner._cached_works = cached
         self.scanner._last_scan_time = time.time() - _svc_mod.SCAN_CACHE_TTL - 1
         scan_started = threading.Event()

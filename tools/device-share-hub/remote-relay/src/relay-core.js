@@ -1,8 +1,11 @@
+import { CatalogPullIndex } from "./catalog-pull-index.js";
+import { TimedExpiryIndex, TransferIndex } from "./expiry-index.js";
+import { P2PSessionIndex } from "./p2p-session-index.js";
+import { R2QuotaGuard, evaluateR2Usage, R2_PRICING_CONFIG } from "./r2-quota-guard.js";
 import {
   MAX_BATCH_RECIPIENTS,
   CATALOG_PULL_TTL_MS,
   MAX_CATALOG_THUMBS,
-  materializeR2WithRange,
   batchObjectKey,
   catalogManifestKey,
   catalogThumbKey,
@@ -24,54 +27,52 @@ const MAX_P2P_SIGNAL_BYTES = 64 * 1024;
 const MAX_OBJECTS = 1_000;
 const MAX_TRANSFER_BYTES = 20 * 1024 * 1024 * 1024;
 
-/** @typedef {{ WORKSPACES: DurableObjectNamespace, REMOTE_OBJECTS: R2Bucket }} Env */
+/** @typedef {{ REMOTE_OBJECTS: R2Bucket }} Env */
 
-export default {
-  /** @param {Request} request @param {Env} env */
-  async fetch(request, env) {
-    const requestId = crypto.randomUUID();
-    const startedAt = Date.now();
-    const url = new URL(request.url);
-    if (url.pathname === "/v1/health") {
-      return json({ ok: true, protocol: 1, service: "device-share-relay" });
-    }
+/** @param {string} method @param {string} path */
+export function usesR2DataPlane(method, path) {
+  if (method === "GET" && path === "/v1/inbox") return true;
+  if (path === "/v1/catalog" && ["GET", "PUT"].includes(method)) return true;
+  if (path.startsWith("/v1/catalog/thumbs/") && ["GET", "PUT"].includes(method)) return true;
+  if (path === "/v1/catalog/pull" && method === "POST") return true;
+  if (path === "/v1/catalog/pulls/pending" && method === "GET") return true;
+  if (/^\/v1\/catalog\/pulls\/[^/]+\/file$/.test(path) && ["PUT", "GET"].includes(method)) return true;
+  if (method === "POST" && /^\/v1\/transfers(?:\/batch|\/[^/]+\/commit)?$/.test(path)) return true;
+  if (method === "POST" && /^\/v1\/batches\/[^/]+\/commit$/.test(path)) return true;
+  return ["PUT", "GET"].includes(method) && /^\/v1\/(?:transfers|batches)\/[^/]+\/objects\/\d+$/.test(path);
+}
 
-    const workspaceId =
-      url.searchParams.get("workspaceId") ||
-      request.headers.get("X-Workspace-Id") ||
-      (await workspaceIdFromJson(request));
-    if (!validId(workspaceId)) {
-      return problem(400, "invalid_workspace", "工作区身份无效");
-    }
+export function r2UsageUnavailable() {
+  return problem(503, "r2_usage_unavailable", "R2 已关闭：当前账期的账号级计费用量尚未验证");
+}
 
-    let response = await forwardToWorkspace(env.WORKSPACES.getByName(workspaceId), request);
-    response = await materializeR2WithRange(response, env, request);
-    console.log(JSON.stringify({ level: "info", event: "relay_request", requestId,
-      method: request.method, path: url.pathname, status: response.status,
-      durationMs: Date.now() - startedAt }));
-    return response;
-  },
-};
-
-async function forwardToWorkspace(workspace, request) {
-  const contentLength = Number(request.headers.get("Content-Length"));
-  if (!request.body || typeof FixedLengthStream === "undefined" || !Number.isSafeInteger(contentLength)) {
-    return workspace.fetch(request);
+export function configureRelayHibernation(ctx) {
+  if (
+    ctx &&
+    typeof ctx.setWebSocketAutoResponse === "function" &&
+    typeof WebSocketRequestResponsePair === "function"
+  ) {
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    return true;
   }
-  const { readable, writable } = new FixedLengthStream(contentLength);
-  const forwarded = new Request(request, { body: readable });
-  const [, response] = await Promise.all([
-    request.body.pipeTo(writable),
-    workspace.fetch(forwarded),
-  ]);
-  return response;
+  return false;
 }
 
 export class WorkspaceRelayCore {
-  /** @param {DurableObjectState} ctx @param {Env} env */
-  constructor(ctx, env) {
+  /** @param {DurableObjectState} ctx @param {Env} env
+   * @param {(() => boolean) | null} allowR2DataPlane Used by in-memory legacy protocol test fixtures.
+   */
+  constructor(ctx, env, allowR2DataPlane = null) {
+    this.allowR2DataPlane = allowR2DataPlane;
     this.ctx = ctx;
     this.env = env;
+    this.catalogPullIndex = new CatalogPullIndex(ctx.storage);
+    this.p2pSessionIndex = new P2PSessionIndex(ctx.storage, value => this.publicP2PSession(value));
+    this.challengeIndex = new TimedExpiryIndex(ctx.storage, "challenge:", "idx:chal:v1:", v => v?.expiresAt);
+    this.sessionIndex = new TimedExpiryIndex(ctx.storage, "session:", "idx:sess:v1:", v => v?.expiresAt);
+    this.presenceIndex = new TimedExpiryIndex(ctx.storage, "presence:", "idx:pres:v1:", v => Number(v?.seenAt || 0) + 60_000);
+    this.transferIndex = new TransferIndex(ctx.storage);
+    this.r2QuotaGuard = new R2QuotaGuard(ctx.storage, event => this.broadcast(event));
   }
 
   async fetch(request) {
@@ -92,6 +93,32 @@ export class WorkspaceRelayCore {
       const session = await this.authenticate(request);
       if (!session) {
         return problem(401, "unauthorized", "设备身份验证已失效，请回到已登记电脑附近重新授权");
+      }
+
+      if (usesR2DataPlane(method, url.pathname)) {
+        if (typeof this.allowR2DataPlane === "function") {
+          if (!this.allowR2DataPlane()) return r2UsageUnavailable();
+        } else {
+          const check = await this.r2QuotaGuard.checkDataPlane();
+          if (!check.allowed) {
+            return problem(503, check.code || "r2_usage_unavailable", check.message || "R2 当前不可用");
+          }
+        }
+      }
+
+      if (url.pathname === "/v1/r2/policy") {
+        if (method === "GET") {
+          const policy = await this.r2QuotaGuard.getPolicy();
+          const evalRes = evaluateR2Usage(policy.accountBilling, policy.inflightReservation);
+          return json({ ok: true, pricing: R2_PRICING_CONFIG, policy, evaluation: evalRes });
+        }
+        if (method === "POST") {
+          if (session.role !== "admin") return problem(403, "admin_required", "只有管理电脑可以更改 R2 策略");
+          const body = await readJson(request);
+          if (!body || typeof body !== "object") return problem(400, "invalid_policy", "R2 策略格式无效");
+          const res = await this.r2QuotaGuard.updatePolicy(body);
+          return json(res, res.ok ? 200 : (res.rejectedLock ? 409 : 400));
+        }
       }
 
       if (method === "GET" && url.pathname === "/v1/socket") {
@@ -156,7 +183,7 @@ export class WorkspaceRelayCore {
       }
 
       if (method === "GET" && url.pathname === "/v1/stats") {
-        return await this.getStats();
+        return await this.getStats(url.searchParams.get("month"));
       }
       if (method === "POST" && url.pathname === "/v1/stats/channel") {
         return await this.recordChannelStats(request, session);
@@ -263,8 +290,8 @@ export class WorkspaceRelayCore {
       createdAt: existing?.createdAt || Date.now(),
       certificateSerial: certificate.serial,
     };
-    await this.ctx.storage.put("workspace", workspace);
-    await this.ctx.storage.put(`member:${certificate.deviceId}`, {
+    await this.putStored("workspace", workspace);
+    await this.putStored(`member:${certificate.deviceId}`, {
       certificate,
       certificateSignature: body.certificateSignature,
       revokedAt: null,
@@ -287,7 +314,7 @@ export class WorkspaceRelayCore {
       nonce: randomId(32),
       expiresAt: Date.now() + CHALLENGE_TTL_MS,
     };
-    await this.ctx.storage.put(`challenge:${challengeId}`, challenge);
+    await this.putStored(`challenge:${challengeId}`, challenge);
     await this.scheduleCleanup(challenge.expiresAt);
     return json(challenge, 201);
   }
@@ -353,8 +380,8 @@ export class WorkspaceRelayCore {
       return problem(403, "challenge_signature_invalid", "设备未能证明自己的身份");
     }
 
-    await this.ctx.storage.delete(`challenge:${body.challengeId}`);
-    await this.ctx.storage.put(`member:${certificate.deviceId}`, {
+    await this.deleteStored(`challenge:${body.challengeId}`);
+    await this.putStored(`member:${certificate.deviceId}`, {
       certificate,
       certificateSignature: body.certificateSignature,
       revokedAt: null,
@@ -370,7 +397,7 @@ export class WorkspaceRelayCore {
       tokenHash,
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
-    await this.ctx.storage.put(`session:${tokenHash}`, session);
+    await this.putStored(`session:${tokenHash}`, session);
     await this.scheduleCleanup(session.expiresAt);
     return json({ token, expiresAt: session.expiresAt, deviceId: session.deviceId }, 201);
   }
@@ -384,7 +411,7 @@ export class WorkspaceRelayCore {
     const session = await this.getStored(`session:${tokenHash}`);
     if (!session) return null;
     if (session.expiresAt < Date.now()) {
-      await this.ctx.storage.delete(`session:${tokenHash}`);
+      await this.deleteStored(`session:${tokenHash}`);
       return null;
     }
     const member = await this.getStored(`member:${session.deviceId}`);
@@ -468,7 +495,7 @@ export class WorkspaceRelayCore {
     const inventory = normalizeInventory(body);
     const presence = { seenAt };
     if (inventory) presence.inventory = inventory;
-    await this.ctx.storage.put(`presence:${session.deviceId}`, presence);
+    await this.putStored(`presence:${session.deviceId}`, presence);
     await this.scheduleCleanup(seenAt + 60_000);
     return json({ ok: true, deviceId: session.deviceId, seenAt, inventory: inventory || null });
   }
@@ -521,8 +548,8 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt: now + P2P_SESSION_TTL_MS,
     };
-    await this.ctx.storage.put(`p2p:${p2p.sessionId}`, p2p);
-    await bumpStats(this.ctx, { p2pAttempts: 1, classAOps: 1 });
+    await this.putStored(`p2p:${p2p.sessionId}`, p2p);
+    await bumpStats(this.ctx, { p2pAttempts: 1 });
     await this.scheduleCleanup(p2p.expiresAt);
     this.sendToDevice(recipientDeviceId, {
       type: "p2p-session-ready",
@@ -537,13 +564,12 @@ export class WorkspaceRelayCore {
   }
 
   async listP2PSessions(session) {
-    const sessions = await this.listStored("p2p:");
-    const visible = [...sessions.values()]
-      .filter((value) => this.canAccessP2PSession(session, value) && value.expiresAt > Date.now())
-      .sort((left, right) => right.createdAt - left.createdAt)
-      .slice(0, 50)
-      .map((value) => this.publicP2PSession(value));
-    return json({ sessions: visible, serverTime: Date.now() });
+    const now = Date.now();
+    const indexReady = await this.p2pSessionIndex.migratePage(now);
+    if (!indexReady) await this.scheduleCleanup(now + 1000);
+    const sessions = await this.p2pSessionIndex.forDevice(session.deviceId, now);
+    const visible = [...sessions.values()].filter(value => this.canAccessP2PSession(session, value));
+    return json({ sessions: visible, serverTime: now, indexReady });
   }
 
   async getP2PSession(session, sessionId) {
@@ -584,11 +610,9 @@ export class WorkspaceRelayCore {
     };
     p2p.signals.push(signal);
     p2p.state = nextP2PState(p2p.state, signalType);
-    await this.ctx.storage.put(`p2p:${sessionId}`, p2p);
+    await this.putStored(`p2p:${sessionId}`, p2p);
     if (signalType === "connected") {
       await bumpStats(this.ctx, { p2pConnected: 1 });
-    } else if (signalType === "failed") {
-      await bumpStats(this.ctx, { r2FallbackCount: 1 });
     }
     const target = session.deviceId === p2p.initiatorDeviceId
       ? p2p.responderDeviceId : p2p.initiatorDeviceId;
@@ -598,12 +622,12 @@ export class WorkspaceRelayCore {
 
   async closeP2PSession(session, sessionId, reason) {
     const p2p = await this.getStored(`p2p:${sessionId}`);
-    if (!p2p || !this.canAccessP2PSession(session, p2p)) {
+    if (!p2p || !this.canAccessP2PSession(session, p2p) || p2p.expiresAt <= Date.now()) {
       return problem(404, "p2p_session_missing", "直连协商会话不存在");
     }
     p2p.state = reason === "failed" ? "failed" : "closed";
     p2p.closedAt = Date.now();
-    await this.ctx.storage.put(`p2p:${sessionId}`, p2p);
+    await this.putStored(`p2p:${sessionId}`, p2p);
     const target = session.deviceId === p2p.initiatorDeviceId
       ? p2p.responderDeviceId : p2p.initiatorDeviceId;
     this.sendToDevice(target, {
@@ -636,15 +660,7 @@ export class WorkspaceRelayCore {
   }
 
   async listTransfers(session, inbox) {
-    const transfers = await this.listStored("transfer:");
-    const selected = [];
-    for (const transfer of transfers.values()) {
-      const matches = inbox
-        ? transfer.recipientDeviceId === session.deviceId && transfer.status === "ready"
-        : transfer.senderDeviceId === session.deviceId &&
-          ["uploading", "ready", "completed", "cancelled", "expired"].includes(transfer.status);
-      if (matches) selected.push(transfer);
-    }
+    const selected = await this.transferIndex.forDevice(session.deviceId, inbox, 100);
     selected.sort((left, right) => right.createdAt - left.createdAt);
     const visible = [];
     for (const transfer of selected.slice(0, 100)) {
@@ -666,7 +682,7 @@ export class WorkspaceRelayCore {
       return problem(404, "device_missing", "设备未登记或已经撤销");
     }
     member.channels = { ...(member.channels || {}), remote: body.allowed };
-    await this.ctx.storage.put(`member:${deviceId}`, member);
+    await this.putStored(`member:${deviceId}`, member);
     this.sendToDevice(deviceId, {
       type: "remote-permission",
       allowed: body.allowed,
@@ -691,7 +707,7 @@ export class WorkspaceRelayCore {
     if (!member) return problem(404, "device_missing", "设备尚未登记");
     member.revokedAt = member.revokedAt || Date.now();
     member.revocationVersion = Math.max(0, Number(member.revocationVersion) || 0) + 1;
-    await this.ctx.storage.put(`member:${deviceId}`, member);
+    await this.putStored(`member:${deviceId}`, member);
     this.sendToDevice(deviceId, {
       type: "device-revoked",
       message: "这台设备的传送权限已被电脑撤销",
@@ -753,7 +769,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt: Math.min(requestedExpiry, now + MAX_TRANSFER_TTL_MS),
     };
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     await this.scheduleCleanup(transfer.expiresAt);
     return json(
       {
@@ -824,7 +840,7 @@ export class WorkspaceRelayCore {
     } else {
       await this.env.REMOTE_OBJECTS.put(key, request.body, options);
     }
-    await this.ctx.storage.put(uploadKey(transferId, index), {
+    await this.putStored(uploadKey(transferId, index), {
       bytes: objectBytes(expected),
       sha256: objectSha256(expected),
       uploadedAt: Date.now(),
@@ -857,7 +873,7 @@ export class WorkspaceRelayCore {
     }
     transfer.status = "ready";
     transfer.committedAt = Date.now();
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     await bumpStats(this.ctx, { transfers: 1 });
     this.sendToDevice(transfer.recipientDeviceId, {
       type: "transfer-ready",
@@ -909,7 +925,7 @@ export class WorkspaceRelayCore {
     await this.deleteTransferObjects(transfer);
     transfer.status = "completed";
     transfer.completedAt = Date.now();
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     this.sendToDevice(transfer.senderDeviceId, {
       type: "transfer-completed",
       transferId,
@@ -926,7 +942,7 @@ export class WorkspaceRelayCore {
     await this.deleteTransferObjects(transfer);
     transfer.status = "cancelled";
     transfer.cancelledAt = Date.now();
-    await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+    await this.putStored(`transfer:${transferId}`, transfer);
     const other =
       session.deviceId === transfer.senderDeviceId
         ? transfer.recipientDeviceId
@@ -938,67 +954,85 @@ export class WorkspaceRelayCore {
   async alarm() {
     const now = Date.now();
     let nextExpiry = null;
-    for (const prefix of ["challenge:", "session:", "p2p:"]) {
-      const expiringValues = await this.listStored(prefix);
-      for (const [key, value] of expiringValues) {
-        if (value.expiresAt <= now) {
-          await this.ctx.storage.delete(key);
+    const consider = (ts) => {
+      if (Number.isFinite(ts)) {
+        nextExpiry = nextExpiry === null ? ts : Math.min(nextExpiry, ts);
+      }
+    };
+
+    for (const idx of [this.challengeIndex, this.sessionIndex, this.presenceIndex]) {
+      const ready = await idx.migratePage(now);
+      for (const [expKey, recKey] of await idx.due(now)) {
+        const val = await this.getStored(recKey);
+        const recExpiry = idx.getExpiry(val);
+        if (!val || (Number.isFinite(recExpiry) && recExpiry <= now)) {
+          await this.deleteStored(recKey);
         } else {
-          nextExpiry =
-            nextExpiry === null ? value.expiresAt : Math.min(nextExpiry, value.expiresAt);
+          await this.ctx.storage.delete(expKey);
         }
       }
-    }
-    const presence = await this.listStored("presence:");
-    for (const [key, value] of presence) {
-      if (Number(value.seenAt || 0) < now - 60_000) await this.ctx.storage.delete(key);
-      else nextExpiry = nextExpiry === null ? value.seenAt + 60_000 : Math.min(nextExpiry, value.seenAt + 60_000);
+      if (!ready) consider(now + 1000);
+      consider(await idx.nextExpiry());
     }
 
-    const transfers = await this.listStored("transfer:");
-    for (const [key, transfer] of transfers) {
+    const txReady = await this.transferIndex.migratePage();
+    for (const [expKey, recKey] of await this.transferIndex.due(now)) {
+      const transfer = await this.getStored(recKey);
       if (
-        transfer.expiresAt <= now &&
-        transfer.status !== "completed" &&
-        transfer.status !== "cancelled" &&
-        transfer.status !== "expired"
+        !transfer ||
+        ["completed", "cancelled", "expired"].includes(transfer.status) ||
+        transfer.expiresAt > now
       ) {
-        await this.deleteTransferObjects(transfer);
-        transfer.status = "expired";
-        transfer.expiredAt = now;
-        await this.ctx.storage.put(key, transfer);
-        this.sendToDevice(transfer.senderDeviceId, {
-          type: "transfer-expired",
-          transferId: transfer.transferId,
-        });
-        this.sendToDevice(transfer.recipientDeviceId, {
-          type: "transfer-expired",
-          transferId: transfer.transferId,
-        });
-      } else if (transfer.expiresAt > now) {
-        nextExpiry = nextExpiry === null ? transfer.expiresAt : Math.min(nextExpiry, transfer.expiresAt);
+        await this.ctx.storage.delete(expKey);
+        continue;
       }
+      await this.deleteTransferObjects(transfer);
+      transfer.status = "expired";
+      transfer.expiredAt = now;
+      await this.putStored(recKey, transfer);
+      this.sendToDevice(transfer.senderDeviceId, {
+        type: "transfer-expired",
+        transferId: transfer.transferId,
+      });
+      this.sendToDevice(transfer.recipientDeviceId, {
+        type: "transfer-expired",
+        transferId: transfer.transferId,
+      });
     }
+    if (!txReady) consider(now + 1000);
+    consider(await this.transferIndex.nextExpiry());
 
-    const pulls = await this.listStored("pull:");
-    for (const [key, pull] of pulls) {
-      if (pull.expiresAt <= now && !["completed", "expired"].includes(pull.status)) {
-        if (pull.uploadedSize > 0) {
-          await this.env.REMOTE_OBJECTS.delete(catalogPullKey(pull.workspaceId, pull.pullId));
-          await adjustR2Active(this.ctx, -1, -pull.uploadedSize);
-        }
-        pull.status = "expired";
-        pull.expiredAt = now;
-        await this.ctx.storage.put(key, pull);
-        this.sendToDevice(pull.requesterDeviceId, {
-          type: "catalog-pull-expired",
-          pullId: pull.pullId,
-        });
-      } else if (pull.expiresAt > now && !["completed", "expired"].includes(pull.status)) {
-        nextExpiry = nextExpiry === null ? pull.expiresAt : Math.min(nextExpiry, pull.expiresAt);
+    const p2pIndexReady = await this.p2pSessionIndex.migratePage(now);
+    await this.p2pSessionIndex.deleteExpired(now);
+    const p2pExpiry = await this.p2pSessionIndex.nextExpiry();
+    if (p2pExpiry !== null) consider(Math.max(now + 1000, p2pExpiry));
+    if (!p2pIndexReady) consider(now + 1000);
+
+    const migration = await this.catalogPullIndex.migratePage();
+    for (const [indexKey, key] of await this.catalogPullIndex.due(now)) {
+      const pull = await this.getStored(key);
+      if (!pull || !["requested", "ready"].includes(pull.status) || pull.expiresAt > now) {
+        await this.ctx.storage.delete(indexKey);
+        continue;
       }
+      if (pull.uploadedSize > 0) {
+        await this.env.REMOTE_OBJECTS.delete(catalogPullKey(pull.workspaceId, pull.pullId));
+        await adjustR2Active(this.ctx, -1, -pull.uploadedSize);
+      }
+      pull.status = "expired";
+      pull.expiredAt = now;
+      await this.putStored(key, pull);
+      this.sendToDevice(pull.requesterDeviceId, { type: "catalog-pull-expired", pullId: pull.pullId });
     }
-    if (nextExpiry !== null) await this.ctx.storage.setAlarm(nextExpiry);
+    await this.scheduleCatalogIndex(migration, now);
+    const pullExpiry = await this.catalogPullIndex.nextExpiry();
+    if (pullExpiry !== null) consider(Math.max(now + 1000, pullExpiry));
+    if (nextExpiry !== null) await this.scheduleCleanup(Math.max(now + 1000, nextExpiry));
+  }
+
+  async scheduleCatalogIndex(migration, now) {
+    if (!migration.ready) await this.scheduleCleanup(now + 1000);
+    if (migration.completed) await this.sendToAdmins({ type: "catalog-pull-reconcile" });
   }
 
   webSocketMessage(socket, message) {
@@ -1064,7 +1098,7 @@ export class WorkspaceRelayCore {
     const uploaded = await this.listStored(`upload:${transfer.transferId}:`);
     const keys = [...uploaded.keys()];
     for (let index = 0; index < keys.length; index += 128) {
-      await this.ctx.storage.delete(keys.slice(index, index + 128));
+      await this.deleteStored(keys.slice(index, index + 128));
     }
 
     if (transfer.batchId) {
@@ -1077,7 +1111,7 @@ export class WorkspaceRelayCore {
         if (batch.activeTransferIds.length === 0 && !batch.objectsDeleted) {
           batch.objectsDeleted = true;
           batch.deletedAt = Date.now();
-          await this.ctx.storage.put(batchKey, batch);
+          await this.putStored(batchKey, batch);
           await this.env.REMOTE_OBJECTS.delete(
             batch.objects.map((item) =>
               batchObjectKey(batch.workspaceId, batch.batchId, item.index),
@@ -1086,7 +1120,7 @@ export class WorkspaceRelayCore {
           await adjustR2Active(this.ctx, -batch.objects.length, -batch.totalBytes);
           await bumpStats(this.ctx, { classAOps: batch.objects.length });
         } else {
-          await this.ctx.storage.put(batchKey, batch);
+          await this.putStored(batchKey, batch);
         }
       }
       return;
@@ -1181,7 +1215,7 @@ export class WorkspaceRelayCore {
         createdAt: now,
         expiresAt,
       };
-      await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+      await this.putStored(`transfer:${transferId}`, transfer);
       transferMappings.push({ recipientDeviceId: rid, transferId });
     }
 
@@ -1200,7 +1234,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt,
     };
-    await this.ctx.storage.put(`batch:${batchId}`, batch);
+    await this.putStored(`batch:${batchId}`, batch);
     await this.scheduleCleanup(expiresAt);
     return json(
       {
@@ -1264,7 +1298,7 @@ export class WorkspaceRelayCore {
       await adjustR2Active(this.ctx, 1, objectBytes(expected));
     }
     for (const transferId of batch.transferIds) {
-      await this.ctx.storage.put(uploadKey(transferId, index), {
+      await this.putStored(uploadKey(transferId, index), {
         bytes: objectBytes(expected),
         sha256: objectSha256(expected),
         uploadedAt,
@@ -1292,14 +1326,14 @@ export class WorkspaceRelayCore {
     }
     batch.status = "ready";
     batch.committedAt = Date.now();
-    await this.ctx.storage.put(`batch:${batchId}`, batch);
+    await this.putStored(`batch:${batchId}`, batch);
     await bumpStats(this.ctx, { transfers: batch.transferIds.length });
     for (const transferId of batch.transferIds) {
       const transfer = await this.getStored(`transfer:${transferId}`);
       if (!transfer || transfer.status !== "uploading") continue;
       transfer.status = "ready";
       transfer.committedAt = batch.committedAt;
-      await this.ctx.storage.put(`transfer:${transferId}`, transfer);
+      await this.putStored(`transfer:${transferId}`, transfer);
       this.sendToDevice(transfer.recipientDeviceId, {
         type: "transfer-ready",
         transferId,
@@ -1314,9 +1348,35 @@ export class WorkspaceRelayCore {
     return json({ ok: true, status: "ready", batchId, recipientCount: batch.transferIds.length });
   }
 
-  async getStats() {
-    const stats = await buildStatsPayload(this.ctx);
-    return json({ ok: true, ...stats });
+  async getStats(month) {
+    if (month !== null && !/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/.test(month)) {
+      return problem(400, "invalid_stats_month", "传输统计的月份格式无效");
+    }
+    const policy = await this.r2QuotaGuard.getPolicy();
+    const evalRes = evaluateR2Usage(policy.accountBilling, policy.inflightReservation);
+    const r2PolicyInfo = {
+      ratios: evalRes.valid ? evalRes.ratios : null,
+      estimatedCostUsd: evalRes.valid ? evalRes.estimatedCostUsd : null,
+      billingNote: evalRes.valid ? "已按当前账期账号级计费统计核算" : (evalRes.reason || "当前仅有项目用量。账号级账期统计尚未验证。"),
+      lockedReason: policy.locked ? policy.lockedReason : "",
+      locked: Boolean(policy.locked),
+    };
+    const stats = await buildStatsPayload(this.ctx, month, r2PolicyInfo);
+    return json({
+      ok: true,
+      ...stats,
+      r2: {
+        ...stats.r2,
+        autoProtect80Fixed: true,
+        locked: Boolean(policy.locked),
+        lockedReason: policy.lockedReason || "",
+      },
+      r2Protection: {
+        enabled: Boolean(policy.enabled),
+        reason: policy.locked ? "r2_quota_80_locked" : (evalRes.valid ? "ok" : evalRes.code),
+        accountBillingUsage: evalRes.valid ? policy.accountBilling : null,
+      },
+    });
   }
 
   async recordChannelStats(request, session) {
@@ -1369,7 +1429,7 @@ export class WorkspaceRelayCore {
       sizeBytes: bytes.byteLength,
       workCount: parsed.works.length,
     };
-    await this.ctx.storage.put("catalog:meta", meta);
+    await this.putStored("catalog:meta", meta);
     await bumpStats(this.ctx, { classAOps: 1 });
     this.broadcast({ type: "catalog-updated", ...meta }, session.deviceId);
     return json({ ok: true, ...meta });
@@ -1432,7 +1492,7 @@ export class WorkspaceRelayCore {
       await this.env.REMOTE_OBJECTS.delete(evictedKeys);
       await bumpStats(this.ctx, { classAOps: evictedKeys.length });
     }
-    await this.ctx.storage.put("catalog:thumbLru", lru);
+    await this.putStored("catalog:thumbLru", lru);
     await bumpStats(this.ctx, { classAOps: 1 });
     await adjustR2Active(this.ctx, objDelta, bytesDelta);
     return json({ ok: true, key: thumbKey, size: bytes.byteLength, evicted: evictedKeys.length });
@@ -1474,7 +1534,7 @@ export class WorkspaceRelayCore {
       createdAt: now,
       expiresAt: now + CATALOG_PULL_TTL_MS,
     };
-    await this.ctx.storage.put(`pull:${pullId}`, pull);
+    await this.putStored(`pull:${pullId}`, pull);
     await this.scheduleCleanup(pull.expiresAt);
     await this.sendToAdmins({ type: "catalog-pull-requested", pull });
     return json({ ok: true, pull }, 201);
@@ -1485,12 +1545,10 @@ export class WorkspaceRelayCore {
       return problem(403, "admin_required", "仅管理电脑可拉取待响应原图请求");
     }
     const now = Date.now();
-    const pulls = await this.listStored("pull:");
-    const pending = [...pulls.values()]
-      .filter((item) => item.status === "requested" && item.expiresAt > now)
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .slice(0, 64);
-    return json({ ok: true, pulls: pending });
+    const migration = await this.catalogPullIndex.migratePage();
+    await this.scheduleCatalogIndex(migration, now);
+    const pulls = await this.catalogPullIndex.pending(now);
+    return json({ ok: true, pulls, indexReady: migration.ready });
   }
 
   async uploadCatalogPullFile(request, session, pullId) {
@@ -1527,7 +1585,7 @@ export class WorkspaceRelayCore {
     pull.uploadedSize = contentLength;
     pull.sha256 = /^[0-9a-f]{64}$/.test(shaHeader) ? shaHeader : "";
     pull.readyAt = Date.now();
-    await this.ctx.storage.put(`pull:${pullId}`, pull);
+    await this.putStored(`pull:${pullId}`, pull);
     await bumpStats(
       this.ctx,
       { classAOps: 1, objects: 1, bytes: contentLength, r2Bytes: contentLength },
@@ -1571,7 +1629,7 @@ export class WorkspaceRelayCore {
     }
     pull.status = "completed";
     pull.completedAt = Date.now();
-    await this.ctx.storage.put(`pull:${pullId}`, pull);
+    await this.putStored(`pull:${pullId}`, pull);
     return json({ ok: true, pullId, status: "completed", r2Deleted: true });
   }
 
@@ -1589,7 +1647,7 @@ export class WorkspaceRelayCore {
       deviceName: session.deviceName || session.deviceId,
       usedAt: Date.now(),
     };
-    await this.ctx.storage.put(`use-event:${event.usedAt}:${event.eventId}`, event);
+    await this.putStored(`use-event:${event.usedAt}:${event.eventId}`, event);
     await this.sendToAdmins({ type: "catalog-work-used", event });
     return json({ ok: true, eventId: event.eventId });
   }
@@ -1607,7 +1665,7 @@ export class WorkspaceRelayCore {
     }
     if (keysToDelete.length > 0) {
       for (let i = 0; i < keysToDelete.length; i += 128) {
-        await this.ctx.storage.delete(keysToDelete.slice(i, i + 128));
+        await this.deleteStored(keysToDelete.slice(i, i + 128));
       }
     }
     return json({ ok: true, events });
@@ -1644,23 +1702,24 @@ export class WorkspaceRelayCore {
     await Promise.all(
       [...sessions.entries()]
         .filter(([, value]) => value.deviceId === deviceId)
-        .map(([key]) => this.ctx.storage.delete(key)),
+        .map(([key]) => this.deleteStored(key)),
     );
   }
 
   async invalidateP2PSessions(deviceId, reason) {
-    const sessions = await this.listStored("p2p:");
-    for (const [key, p2p] of sessions) {
-      if (p2p.initiatorDeviceId !== deviceId && p2p.responderDeviceId !== deviceId) continue;
+    const rows = await this.p2pSessionIndex.forDevice(deviceId, Date.now());
+    for (const p2p of rows.values()) {
       if (["closed", "failed"].includes(p2p.state)) continue;
-      p2p.state = "failed";
-      p2p.failedAt = Date.now();
-      p2p.failureReason = reason;
-      await this.ctx.storage.put(key, p2p);
-      const target = p2p.initiatorDeviceId === deviceId
-        ? p2p.responderDeviceId : p2p.initiatorDeviceId;
+      const key = `p2p:${p2p.sessionId}`;
+      const full = (await this.getStored(key)) || p2p;
+      full.state = "failed";
+      full.failedAt = Date.now();
+      full.failureReason = reason;
+      await this.putStored(key, full);
+      const target = full.initiatorDeviceId === deviceId
+        ? full.responderDeviceId : full.initiatorDeviceId;
       this.sendToDevice(target, {
-        type: "p2p-session-closed", sessionId: p2p.sessionId, reason,
+        type: "p2p-session-closed", sessionId: full.sessionId, reason,
       });
     }
   }
@@ -1679,6 +1738,40 @@ export class WorkspaceRelayCore {
   /** @param {string} key @returns {Promise<any>} */
   async getStored(key) {
     return this.ctx.storage.get(key);
+  }
+
+  /** @param {string} key @param {any} value */
+  async putStored(key, value) {
+    if (key.startsWith("pull:")) return this.catalogPullIndex.put(key, value);
+    if (key.startsWith("p2p:")) return this.p2pSessionIndex.put(key, value);
+    if (key.startsWith("transfer:")) return this.transferIndex.put(key, value);
+    if (key.startsWith("challenge:")) return this.challengeIndex.put(key, value);
+    if (key.startsWith("session:")) return this.sessionIndex.put(key, value);
+    if (key.startsWith("presence:")) return this.presenceIndex.put(key, value);
+    return this.ctx.storage.put(key, value);
+  }
+
+  /** @param {string | string[]} keys */
+  async deleteStored(keys) {
+    const batch = Array.isArray(keys) ? keys : [keys];
+    const pulls = batch.filter(key => key.startsWith("pull:"));
+    const p2p = batch.filter(key => key.startsWith("p2p:"));
+    const tx = batch.filter(key => key.startsWith("transfer:"));
+    const chal = batch.filter(key => key.startsWith("challenge:"));
+    const sess = batch.filter(key => key.startsWith("session:"));
+    const pres = batch.filter(key => key.startsWith("presence:"));
+    const other = batch.filter(key =>
+      !key.startsWith("pull:") && !key.startsWith("p2p:") &&
+      !key.startsWith("transfer:") && !key.startsWith("challenge:") &&
+      !key.startsWith("session:") && !key.startsWith("presence:")
+    );
+    if (pulls.length) await this.catalogPullIndex.delete(pulls);
+    if (p2p.length) await this.p2pSessionIndex.delete(p2p);
+    if (tx.length) await this.transferIndex.delete(tx);
+    if (chal.length) await this.challengeIndex.delete(chal);
+    if (sess.length) await this.sessionIndex.delete(sess);
+    if (pres.length) await this.presenceIndex.delete(pres);
+    if (other.length) await this.ctx.storage.delete(other);
   }
 
   /** @param {string} prefix @returns {Promise<Map<string, any>>} */
@@ -1885,19 +1978,6 @@ function canAccessTransfer(session, transfer) {
     (session.deviceId === transfer.senderDeviceId ||
       session.deviceId === transfer.recipientDeviceId)
   );
-}
-
-async function workspaceIdFromJson(request) {
-  if (!["POST", "PUT", "PATCH"].includes(request.method.toUpperCase())) return null;
-  const contentType = request.headers.get("Content-Type") || "";
-  if (!contentType.includes("application/json")) return null;
-  try {
-    const clone = request.clone();
-    const value = await clone.json();
-    return value?.workspaceId || value?.certificate?.workspaceId || null;
-  } catch {
-    return null;
-  }
 }
 
 async function readJson(request) {

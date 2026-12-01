@@ -97,6 +97,8 @@ public final class OnlineGalleryClient {
     private static final String THUMB_CACHE_DIR = "online_thumbs";
     /** 缩略图体积上限：超过这个大小说明服务端没生成缩略图（降级发了原图），不写进缩略图缓存 */
     private static final int THUMB_MAX_BYTES = 512 * 1024;
+    private static final long MAX_THUMB_DISK_CACHE_BYTES = 256L * 1024L * 1024L;
+    private volatile long lastThumbPruneMs = 0L;
     private static final int THUMB_CONNECT_TIMEOUT_MS = 4000;
     private static final int THUMB_READ_TIMEOUT_MS = 8000;
     /** 缩略图解码目标边长（px）：卡片显示约 84×112dp，3x 屏约 336px，取 384 留余量 */
@@ -212,59 +214,88 @@ public final class OnlineGalleryClient {
      */
     public String resolveBaseUrl() {
         RemoteRelayProfile.TransportStrategy strategy = RemoteRelayProfile.getStrategy(context);
+        boolean usbOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.USB);
+        boolean lanOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.LAN);
         if (strategy != lastResolvedStrategy) {
             lastResolvedStrategy = strategy;
             cachedBaseUrl = null;
         }
         if (cachedBaseUrl != null && !cachedBaseUrl.isEmpty()) {
-            return cachedBaseUrl;
+            boolean cachedLoop = isLoopbackUrl(cachedBaseUrl);
+            if ((cachedLoop && usbOn) || (!cachedLoop && lanOn)) {
+                return cachedBaseUrl;
+            }
+            cachedBaseUrl = null;
         }
-        if (strategy == RemoteRelayProfile.TransportStrategy.USB_FIRST) {
+        if (strategy == RemoteRelayProfile.TransportStrategy.USB_FIRST && usbOn) {
             String loopback = "http://127.0.0.1:" + DEFAULT_PC_PORT;
             cachedBaseUrl = loopback;
             return loopback;
         }
-        return resolveLanBaseUrl();
+        if (lanOn) {
+            return resolveLanBaseUrl();
+        }
+        if (usbOn) {
+            String loopback = "http://127.0.0.1:" + DEFAULT_PC_PORT;
+            cachedBaseUrl = loopback;
+            return loopback;
+        }
+        return "http://127.0.0.1:" + DEFAULT_PC_PORT;
     }
 
     private String resolveLanBaseUrl() {
+        boolean usbOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.USB);
+        boolean lanOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.LAN);
         SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
 
-        // 1) 用户在设置里手填的地址：优先级最高，明确表达意图
-        String manual = prefs.getString("manualPcServerUrl", "").trim();
-        if (!manual.isEmpty() && !isLoopbackUrl(manual)) {
-            cachedBaseUrl = manual;
-            return manual;
+        if (lanOn) {
+            // 1) 用户在设置里手填的地址：优先级最高，明确表达意图
+            String manual = prefs.getString("manualPcServerUrl", "").trim();
+            if (!manual.isEmpty() && !isLoopbackUrl(manual)) {
+                cachedBaseUrl = manual;
+                return manual;
+            }
+
+            // 2) 局域网信标（电脑主动广播，5 分钟内新鲜）—— 电脑换 IP 也能自动跟上
+            String beacon = prefs.getString("beaconPcServerUrl", "").trim();
+            long beaconAt = prefs.getLong("beaconPcServerAtMs", 0L);
+            if (!beacon.isEmpty() && System.currentTimeMillis() - beaconAt <= BEACON_FRESH_MS) {
+                cachedBaseUrl = beacon;
+                return beacon;
+            }
+
+            // 3) 自动发现/上次成功过的局域网地址
+            String custom = prefs.getString("customPcServerUrl", "").trim();
+            if (!custom.isEmpty() && !isLoopbackUrl(custom)) {
+                cachedBaseUrl = custom;
+                return custom;
+            }
+
+            String lastGood = prefs.getString("lastGoodPcServerUrl", "").trim();
+            if (!lastGood.isEmpty() && !isLoopbackUrl(lastGood)) {
+                cachedBaseUrl = lastGood;
+                return lastGood;
+            }
         }
 
-        // 2) 局域网信标（电脑主动广播，5 分钟内新鲜）—— 电脑换 IP 也能自动跟上
-        String beacon = prefs.getString("beaconPcServerUrl", "").trim();
-        long beaconAt = prefs.getLong("beaconPcServerAtMs", 0L);
-        if (!beacon.isEmpty() && System.currentTimeMillis() - beaconAt <= BEACON_FRESH_MS) {
-            cachedBaseUrl = beacon;
-            return beacon;
+        if (usbOn || !lanOn) {
+            // 4) 最后兜底：回环（仅 ADB reverse / USB 隧道有效）
+            String loopback = "http://127.0.0.1:" + DEFAULT_PC_PORT;
+            cachedBaseUrl = loopback;
+            return loopback;
         }
-
-        // 3) 自动发现/上次成功过的局域网地址
-        String custom = prefs.getString("customPcServerUrl", "").trim();
-        if (!custom.isEmpty() && !isLoopbackUrl(custom)) {
-            cachedBaseUrl = custom;
-            return custom;
-        }
-
-        String lastGood = prefs.getString("lastGoodPcServerUrl", "").trim();
-        if (!lastGood.isEmpty() && !isLoopbackUrl(lastGood)) {
-            cachedBaseUrl = lastGood;
-            return lastGood;
-        }
-
-        // 4) 最后兜底：回环（仅 ADB reverse / USB 隧道有效）
-        String loopback = "http://127.0.0.1:" + DEFAULT_PC_PORT;
-        cachedBaseUrl = loopback;
-        return loopback;
+        return "http://127.0.0.1:" + DEFAULT_PC_PORT;
     }
 
     public boolean shouldTryRemoteFirst() {
+        if (!RemoteRelayProfile.isEnrolled(context)) return false;
+        boolean p2pOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P);
+        boolean r2On = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.R2);
+        if (!p2pOn && !r2On) return false;
+        if (!RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.USB)
+                && !RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.LAN)) {
+            return true;
+        }
         android.net.ConnectivityManager manager = context.getSystemService(android.net.ConnectivityManager.class);
         if (manager != null) {
             for (android.net.Network connected : manager.getAllNetworks()) {
@@ -273,7 +304,7 @@ public final class OnlineGalleryClient {
                         || network.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))) return false;
             }
         }
-        return RemoteRelayProfile.isEnrolled(context);
+        return true;
     }
 
     private static List<OnlineWorkEntry> filterRemoteWorks(List<OnlineWorkEntry> works, String category, String query) {
@@ -359,22 +390,31 @@ public final class OnlineGalleryClient {
     public void checkConnection(Callback<Boolean> callback) {
         executor.execute(() -> {
             SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+            boolean usbOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.USB);
+            boolean lanOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.LAN);
             java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
-            if (RemoteRelayProfile.getStrategy(context) == RemoteRelayProfile.TransportStrategy.USB_FIRST) {
+            if (usbOn && RemoteRelayProfile.getStrategy(context) == RemoteRelayProfile.TransportStrategy.USB_FIRST) {
                 candidates.add("http://127.0.0.1:" + DEFAULT_PC_PORT);
             }
             candidates.add(resolveBaseUrl());
 
-            String beacon = prefs.getString("beaconPcServerUrl", "").trim();
-            if (!beacon.isEmpty()) candidates.add(beacon);
-            String customUrl = prefs.getString("customPcServerUrl", "").trim();
-            if (!customUrl.isEmpty()) candidates.add(customUrl);
-            String lastGood = prefs.getString("lastGoodPcServerUrl", "").trim();
-            if (!lastGood.isEmpty()) candidates.add(lastGood);
-            candidates.add("http://127.0.0.1:" + DEFAULT_PC_PORT);
+            if (lanOn) {
+                String beacon = prefs.getString("beaconPcServerUrl", "").trim();
+                if (!beacon.isEmpty()) candidates.add(beacon);
+                String customUrl = prefs.getString("customPcServerUrl", "").trim();
+                if (!customUrl.isEmpty()) candidates.add(customUrl);
+                String lastGood = prefs.getString("lastGoodPcServerUrl", "").trim();
+                if (!lastGood.isEmpty()) candidates.add(lastGood);
+            }
+            if (usbOn) {
+                candidates.add("http://127.0.0.1:" + DEFAULT_PC_PORT);
+            }
 
             for (String candidate : candidates) {
                 if (candidate == null || candidate.isEmpty()) continue;
+                boolean loop = isLoopbackUrl(candidate);
+                if (loop && !usbOn) continue;
+                if (!loop && !lanOn) continue;
                 if (ping(candidate)) {
                     cachedBaseUrl = candidate;
                     markBaseUrlGood(candidate);
@@ -1124,12 +1164,18 @@ public final class OnlineGalleryClient {
                 // 1) 磁盘缓存
                 if (diskFile.exists() && diskFile.length() > 512) {
                     bmp = decodeThumbFile(diskFile);
+                    if (bmp != null) {
+                        diskFile.setLastModified(System.currentTimeMillis());
+                    }
                 }
                 // 2) 网络（DSH-098：流式写盘，不再用 byte[] 中转）
                 if (bmp == null) {
                     boolean ok = downloadThumb(workId, fileName, diskFile);
                     if (ok && diskFile.exists() && diskFile.length() > 512) {
                         bmp = decodeThumbFile(diskFile);
+                        if (bmp != null) {
+                            maybePruneThumbDiskCache();
+                        }
                     }
                     if (bmp == null) throw new Exception("Failed to decode thumbnail from " + diskFile);
                 }
@@ -1179,6 +1225,9 @@ public final class OnlineGalleryClient {
      * - 错误路径必须 Log.w（堆栈）+ DiagnosticLog.write（持久化）双写
      */
     private boolean downloadThumbViaRemoteRelay(String workId, String fileName, File diskFile) {
+        if (!RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.R2)) {
+            return false;
+        }
         File tempFile = new File(diskFile.getParentFile(), diskFile.getName() + ".r2.tmp");
         try {
             RemoteRelayClient.Session session = RemoteRelayClient.ensureSession(context);
@@ -1300,6 +1349,59 @@ public final class OnlineGalleryClient {
         File dir = new File(context.getCacheDir(), THUMB_CACHE_DIR);
         if (!dir.exists()) dir.mkdirs();
         return dir;
+    }
+
+    /** Prefetches thumbnails for upcoming works (~2 screens ahead) via batch or single-flight dedup. */
+    public void prefetchThumbnails(final List<String> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        thumbExecutor.execute(() -> {
+            int count = 0;
+            for (String item : keys) {
+                if (item == null) continue;
+                int sep = item.indexOf("::");
+                if (sep <= 0 || sep >= item.length() - 2) continue;
+                String workId = item.substring(0, sep);
+                String fileName = item.substring(sep + 2);
+                File diskFile = new File(thumbCacheDir(), getDiskCacheKey(workId, fileName));
+                if (diskFile.exists() && diskFile.length() > 512) {
+                    diskFile.setLastModified(System.currentTimeMillis());
+                    continue;
+                }
+                loadThumbnail(workId, fileName, new Callback<Bitmap>() {
+                    @Override public void onSuccess(Bitmap data) {}
+                    @Override public void onError(Exception error) {}
+                });
+                if (++count >= 24) break;
+            }
+        });
+    }
+
+    /** Enforces 256MB LRU disk cap on cached thumbnails. */
+    private void maybePruneThumbDiskCache() {
+        long now = System.currentTimeMillis();
+        if (now - lastThumbPruneMs < 30_000L) return;
+        lastThumbPruneMs = now;
+        try {
+            File dir = thumbCacheDir();
+            File[] files = dir.listFiles();
+            if (files == null || files.length == 0) return;
+            long total = 0L;
+            List<File> list = new ArrayList<>(files.length);
+            for (File f : files) {
+                if (f.isFile()) {
+                    total += f.length();
+                    list.add(f);
+                }
+            }
+            if (total <= MAX_THUMB_DISK_CACHE_BYTES) return;
+            Collections.sort(list, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            long target = (long) (MAX_THUMB_DISK_CACHE_BYTES * 0.85);
+            for (File f : list) {
+                if (total <= target) break;
+                long len = f.length();
+                if (f.delete()) total -= len;
+            }
+        } catch (Throwable ignored) {}
     }
 
     private Bitmap decodeThumbFile(File file) {
@@ -2194,10 +2296,17 @@ public final class OnlineGalleryClient {
 
     private void pullFullImageFromRemote(RemoteRelayClient.Session session, String workId, String fileName,
                                          File destination) throws Exception {
-        if (RemoteRelayProfile.getStrategy(context) != RemoteRelayProfile.TransportStrategy.R2_FIRST
+        boolean p2pOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P);
+        boolean r2On = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.R2);
+        if (p2pOn && RemoteRelayProfile.getStrategy(context) != RemoteRelayProfile.TransportStrategy.R2_FIRST
                 && CatalogDirectClient.download(session, workId, fileName, destination)) {
             TransferStatsStore.record(context, "p2p", destination.length(), 1);
             return;
+        }
+        if (!r2On) {
+            throw new IllegalStateException(RemoteRelayProfile.getEffectiveRoute(context).isEmpty()
+                    ? RemoteRelayProfile.ALL_CHANNELS_OFF_MESSAGE
+                    : "R2 云端通道已关闭");
         }
         RemoteRelayClient.pullCatalogOriginal(session, workId, fileName, destination);
         TransferStatsStore.record(context, "r2", destination.length(), 1);
@@ -2241,19 +2350,24 @@ public final class OnlineGalleryClient {
         String host = url.getHost();
         if (host.matches("10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+")
                 && url.getPath().startsWith("/api/online/")) {
-            RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
-            if (profile != null) {
+            String deviceId = context.getSharedPreferences("device_share", Context.MODE_PRIVATE)
+                    .getString("deviceId", "");
+            if (deviceId == null || deviceId.isEmpty()) {
+                RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
+                deviceId = profile == null ? "" : profile.deviceId;
+            }
+            if (!deviceId.isEmpty()) {
                 String nonce = java.util.UUID.randomUUID().toString();
                 long time = System.currentTimeMillis();
                 JSONObject proof = new JSONObject();
                 proof.put("method", method);
                 proof.put("targetHash", RemoteProtocol.sha256Hex(url.getFile().getBytes(StandardCharsets.UTF_8)));
                 if (body != null) proof.put("bodyHash", RemoteProtocol.sha256Hex(body));
-                proof.put("deviceId", profile.deviceId);
+                proof.put("deviceId", deviceId);
                 proof.put("time", time);
                 proof.put("nonce", nonce);
                 connection.setInstanceFollowRedirects(false);
-                connection.setRequestProperty("X-Album-Device", profile.deviceId);
+                connection.setRequestProperty("X-Album-Device", deviceId);
                 connection.setRequestProperty("X-Album-Time", Long.toString(time));
                 connection.setRequestProperty("X-Album-Nonce", nonce);
                 connection.setRequestProperty("X-Album-Signature", RemoteProtocol.signEs256P1363(
@@ -2382,7 +2496,10 @@ public final class OnlineGalleryClient {
     private String rawHttpPost(URL url, String jsonBody) throws Exception {
         byte[] data = jsonBody.getBytes(StandardCharsets.UTF_8);
         boolean reset = "/api/online/reset-work".equals(url.getPath());
-        HttpURLConnection conn = reset ? openGalleryRequest(url, "POST", data) : (HttpURLConnection) url.openConnection();
+        boolean statsReport = "/api/online/transfer-stats/report".equals(url.getPath());
+        HttpURLConnection conn = reset || statsReport
+                ? openGalleryRequest(url, "POST", data)
+                : (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
@@ -2396,11 +2513,12 @@ public final class OnlineGalleryClient {
 
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
+            String responseMessage = conn.getResponseMessage();
+            if (statsReport || reset) conn.disconnect();
             if (reset && code == 403) {
-                conn.disconnect();
                 throw new java.io.IOException("请确认这台手机已获电脑相册授权，并连接电脑所在的 Wi-Fi");
             }
-            throw new Exception("HTTP " + code + " " + conn.getResponseMessage());
+            throw new Exception("HTTP " + code + " " + responseMessage);
         }
         InputStream in = new BufferedInputStream(conn.getInputStream());
         ByteArrayOutputStream respOut = new ByteArrayOutputStream();
@@ -2598,22 +2716,17 @@ public final class OnlineGalleryClient {
     public void reportTransferStatsAsync(String channel, long bytes, int objects) {
         executor.execute(() -> {
             try {
-                String deviceId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (deviceId == null || deviceId.trim().isEmpty()) {
-                    deviceId = android.os.Build.MODEL != null ? android.os.Build.MODEL : "android-device";
-                }
                 SharedPreferences sp = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
                 String deviceName = sp.getString("deviceName", "").trim();
                 if (deviceName.isEmpty()) {
                     deviceName = android.os.Build.MODEL != null ? android.os.Build.MODEL : "Android 手机";
                 }
                 JSONObject body = new JSONObject();
-                body.put("deviceId", deviceId);
                 body.put("deviceName", deviceName);
                 body.put("channel", channel != null ? channel : "lan");
                 body.put("bytes", Math.max(0L, bytes));
                 body.put("objects", Math.max(0, objects));
-                rawHttpPostWithLoopbackFallback("/api/online/transfer-stats/report", body.toString(), 2500, 4000);
+                rawHttpPost(new URL(resolveBaseUrl() + "/api/online/transfer-stats/report"), body.toString());
             } catch (Exception ignored) {
             }
         });
