@@ -833,17 +833,38 @@ public final class SettingsActivity extends Activity {
         copy.setLineSpacing(dp(2), 1f);
         content.addView(copy, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView download = text(
-                "手动下载最新版安装包\n" + UpdateEndpoint.RELEASE_PAGE, 14, true);
-        download.setTextColor(ThemePalette.getLinkColor(SettingsActivity.this));
-        download.setPaintFlags(download.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
-        download.setContentDescription("打开发布页手动下载最新版安装包");
-        download.setClickable(true);
-        download.setFocusable(true);
-        download.setOnClickListener(v -> openReleasePage());
-        LinearLayout.LayoutParams downloadParams = new LinearLayout.LayoutParams(-1, -2);
-        downloadParams.setMargins(0, dp(20), 0, dp(8));
-        content.addView(download, downloadParams);
+        TextView downloadTitle = text("手动下载最新版安装包", 14, true);
+        LinearLayout.LayoutParams downloadTitleParams = new LinearLayout.LayoutParams(-1, -2);
+        downloadTitleParams.setMargins(0, dp(20), 0, dp(6));
+        content.addView(downloadTitle, downloadTitleParams);
+
+        TextView downloadUrl = text(UpdateEndpoint.RELEASE_PAGE, 13, false);
+        downloadUrl.setTextColor(ThemePalette.getLinkColor(SettingsActivity.this));
+        downloadUrl.setTextIsSelectable(true);
+        LinearLayout.LayoutParams downloadUrlParams = new LinearLayout.LayoutParams(-1, -2);
+        downloadUrlParams.setMargins(0, 0, 0, dp(10));
+        content.addView(downloadUrl, downloadUrlParams);
+
+        LinearLayout releaseActions = new LinearLayout(this);
+        releaseActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button openReleaseBtn = button("打开发布页", true);
+        openReleaseBtn.setOnClickListener(v -> openReleasePage());
+        LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        openParams.setMargins(0, 0, dp(8), 0);
+        releaseActions.addView(openReleaseBtn, openParams);
+
+        Button copyReleaseBtn = button("复制链接", false);
+        copyReleaseBtn.setOnClickListener(v -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("发布页地址", UpdateEndpoint.RELEASE_PAGE));
+            }
+            toast("发布页链接已复制");
+        });
+        releaseActions.addView(copyReleaseBtn, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
+        actionsParams.setMargins(0, 0, 0, dp(8));
+        content.addView(releaseActions, actionsParams);
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
@@ -854,16 +875,18 @@ public final class SettingsActivity extends Activity {
     }
 
     private void openReleasePage() {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateEndpoint.RELEASE_PAGE));
-        if (intent.resolveActivity(getPackageManager()) == null) {
-            toast("没有可用的浏览器，无法打开发布页");
-            return;
-        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateEndpoint.RELEASE_PAGE))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             startActivity(intent);
             DiagnosticLog.write(this, "manual_download_page_opened", UpdateEndpoint.RELEASE_PAGE);
         } catch (ActivityNotFoundException error) {
-            toast("没有可用的浏览器，无法打开发布页");
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("发布页地址", UpdateEndpoint.RELEASE_PAGE));
+            }
+            toast("未找到可直接打开的浏览器，链接已复制，请粘贴到浏览器打开");
         }
     }
 

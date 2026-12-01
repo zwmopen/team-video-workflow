@@ -32,6 +32,10 @@ import java.util.zip.ZipOutputStream;
 final class TransferClient {
     interface Progress { void update(int percent, String text); }
 
+    private static final long MAX_FOLDER_ZIP_BATCH_BYTES = 1_800_000_000L;
+    private static final int MAX_FOLDER_ZIP_BATCH_FILES = 9_500;
+    private static final long MAX_SINGLE_FILE_BYTES = 4L * 1024L * 1024L * 1024L;
+
     private final Context context;
     private final ContentResolver resolver;
     private final File cacheDir;
@@ -94,14 +98,36 @@ final class TransferClient {
     }
 
     void sendFolder(PeerDevice peer, Uri tree, Progress progress) throws Exception {
-        progress.update(0, "正在整理文件夹…");
-        File archive = createFolderArchive(tree);
-        try {
-            ArrayList<Source> sources = new ArrayList<>();
-            sources.add(new Source(Uri.fromFile(archive), archive.getName(), "application/zip", archive.length(), archive));
-            send(peer, sources, "", false, progress);
-        } finally {
-            archive.delete();
+        progress.update(0, "正在扫描文件夹…");
+        String rootId = DocumentsContract.getTreeDocumentId(tree);
+        String rootName = safe(displayName(DocumentsContract.buildDocumentUriUsingTree(tree, rootId), "文件夹"));
+        ArrayList<Doc> files = new ArrayList<>();
+        collect(tree, rootId, rootName, files);
+        if (files.isEmpty()) throw new IOException("所选文件夹内没有可传送的文件");
+
+        List<List<Doc>> batches = splitFolderBatches(files);
+        int totalBatches = batches.size();
+        for (int batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
+            List<Doc> batch = batches.get(batchIndex);
+            int humanIndex = batchIndex + 1;
+            int batchStartPct = Math.round((batchIndex * 100f) / totalBatches);
+            int batchEndPct = Math.round(((batchIndex + 1) * 100f) / totalBatches);
+            String label = totalBatches > 1
+                    ? "第 " + humanIndex + "/" + totalBatches + " 批（" + batch.size() + " 个文件）"
+                    : batch.size() + " 个文件";
+            progress.update(batchStartPct, "正在打包" + label + "…");
+            File archive = createFolderArchive(batch, rootName, humanIndex, totalBatches);
+            try {
+                ArrayList<Source> sources = new ArrayList<>();
+                sources.add(new Source(Uri.fromFile(archive), archive.getName(), "application/zip", archive.length(), archive));
+                send(peer, sources, "", false, (pct, msg) -> {
+                    int overall = batchStartPct + Math.round((pct / 100f) * (batchEndPct - batchStartPct));
+                    progress.update(Math.min(100, Math.max(0, overall)),
+                            totalBatches > 1 ? "[" + humanIndex + "/" + totalBatches + "] " + msg : msg);
+                });
+            } finally {
+                archive.delete();
+            }
         }
     }
 
@@ -232,12 +258,32 @@ final class TransferClient {
         return result.toString();
     }
 
-    private File createFolderArchive(Uri tree) throws Exception {
-        String rootId = DocumentsContract.getTreeDocumentId(tree);
-        String rootName = displayName(DocumentsContract.buildDocumentUriUsingTree(tree, rootId), "文件夹");
-        ArrayList<Doc> files = new ArrayList<>();
-        collect(tree, rootId, safe(rootName), files);
-        File output = new File(cacheDir, "album-folder-" + UUID.randomUUID() + ".zip");
+    private List<List<Doc>> splitFolderBatches(List<Doc> files) throws IOException {
+        ArrayList<List<Doc>> batches = new ArrayList<>();
+        ArrayList<Doc> current = new ArrayList<>();
+        long currentBytes = 0L;
+        for (Doc file : files) {
+            if (file.size > MAX_SINGLE_FILE_BYTES) {
+                throw new IOException("单个文件超过 4GB，无法打包传送：" + file.path);
+            }
+            long itemBytes = Math.max(0L, file.size);
+            boolean overflowBytes = !current.isEmpty() && (currentBytes + itemBytes > MAX_FOLDER_ZIP_BATCH_BYTES);
+            boolean overflowCount = current.size() >= MAX_FOLDER_ZIP_BATCH_FILES;
+            if (overflowBytes || overflowCount) {
+                batches.add(current);
+                current = new ArrayList<>();
+                currentBytes = 0L;
+            }
+            current.add(file);
+            currentBytes += itemBytes;
+        }
+        if (!current.isEmpty()) batches.add(current);
+        return batches;
+    }
+
+    private File createFolderArchive(List<Doc> files, String rootName, int partIndex, int totalParts) throws Exception {
+        String suffix = totalParts > 1 ? "-part" + partIndex + "of" + totalParts : "";
+        File output = new File(cacheDir, "album-folder-" + rootName + suffix + "-" + UUID.randomUUID() + ".zip");
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(output)))) {
             zip.setMethod(ZipOutputStream.STORED);
             for (Doc file : files) {
@@ -249,6 +295,7 @@ final class TransferClient {
                     int count;
                     while ((count = input.read(buffer)) >= 0) if (count > 0) { crc.update(buffer, 0, count); size += count; }
                 }
+                if (size > MAX_SINGLE_FILE_BYTES) throw new IOException("单个文件超过 4GB：" + file.path);
                 ZipEntry entry = new ZipEntry(file.path);
                 entry.setMethod(ZipEntry.STORED);
                 entry.setSize(size);
@@ -268,17 +315,21 @@ final class TransferClient {
 
     private void collect(Uri tree, String parentId, String relative, List<Doc> files) throws Exception {
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
-        String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
+        String[] columns = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             if (cursor == null) throw new IOException("无法读取所选文件夹");
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String name = safe(cursor.getString(1));
                 String mime = cursor.getString(2);
+                long size = cursor.isNull(3) ? 0L : Math.max(0L, cursor.getLong(3));
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) collect(tree, id, relative + "/" + name, files);
-                else files.add(new Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), relative + "/" + name));
-                if (files.size() > 10_000) throw new IOException("文件夹内文件超过 10000 个，请分批传送");
+                else files.add(new Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), relative + "/" + name, size));
             }
         }
     }
@@ -315,8 +366,8 @@ final class TransferClient {
     }
 
     private static final class Doc {
-        final Uri uri; final String path;
-        Doc(Uri uri, String path) { this.uri = uri; this.path = path; }
+        final Uri uri; final String path; final long size;
+        Doc(Uri uri, String path, long size) { this.uri = uri; this.path = path; this.size = size; }
     }
 
     private static final class Source {
