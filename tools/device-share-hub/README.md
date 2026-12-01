@@ -29,9 +29,9 @@
 
 **开发与交付状态（2026-12-01 云端核对）**
 
-- 稳定版索引：Android/iOS 0.9.3（270），Windows 4.3.35；对应源码 `3344441`。
+- 正式版本以实时发布索引为准；本次 [v0.9.4 发布](https://github.com/zwmopen/gallery-updates/releases/tag/v0.9.4) 包含 Android 0.9.4（272）、iOS 0.9.3（270）及 Windows 4.3.35。构建源码 `57317c0`，CI [46600328490](https://github.com/zwmopen/team-video-workflow/actions/runs/46600328490) 7 个 job 全部通过，发布索引的源码记录已根据实际构建日志校正。
 - V19 正式实施规范已进入 main，属于确认后的开发合同，不代表全部功能已经实现。
-- 本地交付指南记录 Android 0.9.4（272）调试候选及独立 Windows 交付结构；本地真实工作树、完整构建和三端验收尚须核实。不能将其描述成正式版本。
+- Android 两台真机覆盖升级与局域网浏览验收见[闭环清单](docs/闭环清单.md)（本地执行记录）；iOS 真机验收以及 Windows 独立交付完整验收不能由 CI 成功推断。具体待办见[GitHub Issues](https://github.com/zwmopen/team-video-workflow/issues)。
 - [已确认的电脑设计](docs/prototypes/desktop-approved.html) / [手机设计](docs/prototypes/mobile-approved.html) 是开发参考，不是已发布软件截图。
 
 ## 首次使用
