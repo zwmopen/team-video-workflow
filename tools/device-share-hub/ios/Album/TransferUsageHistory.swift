@@ -2,13 +2,16 @@ import Foundation
 
 final class TransferUsageHistory {
     enum Channel: String {
-        case localNetwork, cloud, usb
+        case localNetwork, cloud, usb, p2p, r2
     }
 
     struct Snapshot {
         let total: Int64?
         let localNetwork: Int64?
         let cloud: Int64?
+        let usb: Int64?
+        let p2p: Int64?
+        let r2: Int64?
     }
 
     static let shared = TransferUsageHistory()
@@ -31,9 +34,6 @@ final class TransferUsageHistory {
         let (sum, overflow) = prior.addingReportingOverflow(bytes)
         row[channel.rawValue] = NSNumber(value: overflow ? Int64.max : sum)
         state[day] = row
-        for expired in state.keys.sorted().dropLast(35) {
-            state.removeValue(forKey: expired)
-        }
         defaults.set(state, forKey: storageKey)
     }
 
@@ -61,7 +61,9 @@ final class TransferUsageHistory {
             return overflow ? Int64.max : sum
         }
         return Snapshot(total: totals.isEmpty ? nil : total,
-                        localNetwork: totals[Channel.localNetwork.rawValue], cloud: totals[Channel.cloud.rawValue])
+                        localNetwork: totals[Channel.localNetwork.rawValue], cloud: totals[Channel.cloud.rawValue],
+                        usb: totals[Channel.usb.rawValue], p2p: totals[Channel.p2p.rawValue],
+                        r2: totals[Channel.r2.rawValue])
     }
 
     private func load() -> [String: [String: NSNumber]] {

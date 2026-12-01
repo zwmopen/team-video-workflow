@@ -9,11 +9,13 @@ import base64
 from collections import deque
 import copy
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import gallery_settings
@@ -49,16 +52,21 @@ def short_device_id(device_id: str) -> str:
 
 
 def normalize_permission(item: Optional[Dict[str, Any]]) -> str:
-    """Resolve effective permission from stored device entry (backward-compatible)."""
+    """Resolve effective permission from stored device entry (backward-compatible).
+
+    历史上本机把「已自动放行」的设备写为 allowed_at（没有 permission/approved_at）。
+    这类设备是用户日常在用的本机设备，不能因为升级版本就退回「待确认」重新授权，
+    因此 allowed_at 与 approved_at 一样按可读可写处理。
+    """
     if not isinstance(item, dict):
         return "unconfirmed"
     perm = str(item.get("permission") or "").strip().lower()
     if perm in PERMISSION_VALUES:
         return perm
-    if item.get("approved_at"):
-        return "rw"
     if item.get("banned_at"):
         return "banned"
+    if item.get("approved_at") or item.get("allowed_at"):
+        return "rw"
     return "unconfirmed"
 
 
@@ -98,7 +106,7 @@ def set_autostart_enabled(enabled: bool, startup_link: Optional[Path] = None) ->
             f"$sc.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{str(restart_ps1)}\"'; "
             f"$sc.WorkingDirectory = '{str(script_dir)}'; "
             "$sc.WindowStyle = 7; "
-            "$sc.Description = '团队工作相册开机自启'; "
+            "$sc.Description = '工作相册开机自启'; "
             "$sc.Save()"
         )
         subprocess.run(
@@ -241,10 +249,24 @@ class AdminEventLog:
 class TransferQueueManager:
     """Manages desktop-to-device file/folder transfers over Protocol V2 (LAN/USB/P2P)."""
 
-    def __init__(self, event_log: AdminEventLog, staging_dir: Path, stats_recorder: Optional[Callable[..., None]] = None):
+    MAX_ZIP_BATCH_BYTES = 1_800_000_000  # ~1.68 GiB, safely under 32-bit ZIP 4 GiB limit
+    MAX_ZIP_BATCH_FILES = 9_500          # safely under Android DocumentTreeExporter 10,000 entry limit
+    STREAM_CHUNK_BYTES = 1024 * 1024     # 1 MiB streaming buffer
+
+    def __init__(
+        self,
+        event_log: AdminEventLog,
+        staging_dir: Path,
+        stats_recorder: Optional[Callable[..., None]] = None,
+        *,
+        max_zip_batch_bytes: Optional[int] = None,
+        max_zip_batch_files: Optional[int] = None,
+    ):
         self.event_log = event_log
         self.staging_dir = Path(staging_dir)
         self.stats_recorder = stats_recorder
+        self.max_zip_batch_bytes = int(max_zip_batch_bytes or self.MAX_ZIP_BATCH_BYTES)
+        self.max_zip_batch_files = int(max_zip_batch_files or self.MAX_ZIP_BATCH_FILES)
         self._lock = threading.Lock()
         self._tasks: Dict[str, Dict[str, Any]] = {}
         self._order: deque[str] = deque(maxlen=120)
@@ -260,20 +282,175 @@ class TransferQueueManager:
                     result.append(tcopy)
             return result
 
-    def _collect_local_files(self, paths: List[str]) -> List[Tuple[str, Path]]:
-        collected: List[Tuple[str, Path]] = []
+    @staticmethod
+    def _is_reparse_point(path: Path) -> bool:
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400) or os.path.islink(path)
+        except OSError:
+            return False
+
+    def collect_local_file_specs(
+        self,
+        paths: List[str],
+        *,
+        exclude_dirs: Optional[List[str]] = None,
+        exclude_files: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        ex_dirs = {str(x).strip() for x in (exclude_dirs or []) if str(x).strip()}
+        ex_files = {str(x).strip() for x in (exclude_files or []) if str(x).strip()}
+        collected: List[Dict[str, Any]] = []
         for raw in paths:
-            p = Path(raw)
+            p = Path(str(raw))
             if p.is_file():
-                collected.append((p.name, p))
+                if p.name in ex_files:
+                    continue
+                collected.append({
+                    "name": p.name,
+                    "relName": p.name,
+                    "path": str(p),
+                    "size": p.stat().st_size,
+                })
             elif p.is_dir():
                 base = p.parent
-                for root, _, files in os.walk(p):
+                for root, dirnames, files in os.walk(p, topdown=True, followlinks=False):
+                    root_path = Path(root)
+                    pruned = []
+                    for d in sorted(dirnames):
+                        if root_path == p and d in ex_dirs:
+                            continue
+                        if self._is_reparse_point(root_path / d):
+                            continue
+                        pruned.append(d)
+                    dirnames[:] = pruned
                     for fn in sorted(files):
-                        fp = Path(root) / fn
-                        rel = str(fp.relative_to(base)).replace("\\", "/")
-                        collected.append((rel, fp))
+                        if root_path == p and fn in ex_files:
+                            continue
+                        if fn.startswith("~$") or fn.lower() in ("thumbs.db", "desktop.ini", ".ds_store"):
+                            continue
+                        fp = root_path / fn
+                        if not fp.is_file() or self._is_reparse_point(fp):
+                            continue
+                        rel = fp.relative_to(base).as_posix()
+                        collected.append({
+                            "name": fn,
+                            "relName": rel,
+                            "path": str(fp),
+                            "size": fp.stat().st_size,
+                        })
         return collected
+
+    def _collect_local_files(self, paths: List[str]) -> List[Tuple[str, Path]]:
+        return [(s["relName"], Path(s["path"])) for s in self.collect_local_file_specs(paths)]
+
+    @staticmethod
+    def _needs_folder_zip(specs: List[Dict[str, Any]]) -> bool:
+        if not specs:
+            return False
+        if len(specs) == 1 and str(specs[0].get("relName") or specs[0].get("name") or "").lower().endswith(".zip"):
+            return False
+        return any("/" in str(s.get("relName") or "") for s in specs)
+
+    def _build_zip_batches(
+        self,
+        specs: List[Dict[str, Any]],
+        task_id: str,
+        cancel_ev: Optional[threading.Event] = None,
+    ) -> Tuple[List[List[Dict[str, Any]]], Path]:
+        """Pack nested directory trees into <=1.8 GiB ZIP batches so Android SAF preserves full hierarchy
+        without exceeding the 32-bit 4 GiB ZIP limit."""
+        groups: List[List[Dict[str, Any]]] = []
+        cur: List[Dict[str, Any]] = []
+        cur_bytes = 0
+        for spec in specs:
+            sz = int(spec.get("size") or Path(spec["path"]).stat().st_size)
+            est = sz + 256
+            if cur and (cur_bytes + est > self.max_zip_batch_bytes or len(cur) >= self.max_zip_batch_files):
+                groups.append(cur)
+                cur = []
+                cur_bytes = 0
+            cur.append(spec)
+            cur_bytes += est
+        if cur:
+            groups.append(cur)
+
+        batch_dir = self.staging_dir / f"zips-{task_id}"
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        batches: List[List[Dict[str, Any]]] = []
+        for idx, group in enumerate(groups, start=1):
+            if cancel_ev and cancel_ev.is_set():
+                break
+            zip_name = f"folder-{task_id}-part{idx}of{len(groups)}.zip"
+            zip_path = batch_dir / zip_name
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED, allowZip64=False) as zf:
+                for item in group:
+                    if cancel_ev and cancel_ev.is_set():
+                        break
+                    arcname = str(item.get("relName") or item.get("name") or Path(item["path"]).name).replace("\\", "/").lstrip("/")
+                    zf.write(item["path"], arcname=arcname)
+            batches.append([{
+                "name": zip_name,
+                "relName": zip_name,
+                "path": str(zip_path),
+                "size": zip_path.stat().st_size,
+                "_sourceFileCount": len(group),
+            }])
+        return batches, batch_dir
+
+    @classmethod
+    def _sha256_file_stream(cls, fp: Path, cancel_ev: Optional[threading.Event] = None) -> Tuple[str, int]:
+        h = hashlib.sha256()
+        total = 0
+        with fp.open("rb") as f:
+            while True:
+                if cancel_ev and cancel_ev.is_set():
+                    raise RuntimeError("用户取消传送")
+                chunk = f.read(cls.STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                h.update(chunk)
+                total += len(chunk)
+        return h.hexdigest(), total
+
+    @classmethod
+    def _put_file_streaming(
+        cls,
+        ip: str,
+        port: int,
+        route: str,
+        fp: Path,
+        rel_name: str,
+        mime: str,
+        sha: str,
+        size: int,
+        cancel_ev: Optional[threading.Event],
+        on_chunk: Callable[[int], None],
+    ) -> None:
+        conn = http.client.HTTPConnection(ip, port, timeout=120)
+        try:
+            conn.putrequest("PUT", route)
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("Content-Length", str(size))
+            conn.putheader("X-File-Name", urllib.parse.quote(rel_name, safe=""))
+            conn.putheader("X-File-Mime", mime)
+            conn.putheader("X-File-Sha256", sha)
+            conn.endheaders()
+            with fp.open("rb") as f:
+                while True:
+                    if cancel_ev and cancel_ev.is_set():
+                        raise RuntimeError("用户取消传送")
+                    chunk = f.read(cls.STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+                    on_chunk(len(chunk))
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.status not in (200, 201, 204):
+                msg = body.decode("utf-8", errors="ignore")[:200]
+                raise OSError(f"上传分片失败 HTTP {resp.status} {msg}".strip())
+        finally:
+            conn.close()
 
     def enqueue_transfer(
         self,
@@ -281,11 +458,15 @@ class TransferQueueManager:
         file_specs: List[Dict[str, Any]],
         channel: str = "LAN",
         text: str = "",
+        pack_zip: Optional[bool] = None,
     ) -> Dict[str, Any]:
         if not targets:
             raise ValueError("请至少选择一台在线设备")
         if not file_specs:
             raise ValueError("请先选择或拖入要传送的文件")
+
+        if pack_zip is None:
+            pack_zip = len(file_specs) > 1 and any("/" in str(s.get("relName") or "") for s in file_specs)
 
         task_id = f"tx-{uuid.uuid4().hex[:12]}"
         total_bytes = sum(int(f.get("size") or 0) for f in file_specs)
@@ -314,6 +495,7 @@ class TransferQueueManager:
             ],
             "text": text,
             "createdAt": int(time.time() * 1000),
+            "_pack_zip": bool(pack_zip),
             "_file_specs": file_specs,
         }
         cancel_ev = threading.Event()
@@ -368,103 +550,123 @@ class TransferQueueManager:
             task["status"] = "running"
             specs = list(task["_file_specs"])
             targets = list(task["targets"])
-            total_all = max(1, task["totalBytes"] * max(1, len(targets)))
+            want_zip = bool(task.get("_pack_zip"))
 
         started = time.monotonic()
         sent_acc = 0
         errors: List[str] = []
-        for target in targets:
-            if cancel_ev and cancel_ev.is_set():
-                break
-            ip = target.get("ip")
-            port = int(target.get("port") or 45833)
-            if not ip:
-                errors.append(f"{target['name']} 缺少局域网地址")
-                continue
-            base_url = f"http://{ip}:{port}"
-            sub_task_id = f"{task_id}-{short_device_id(target['deviceId'] or ip)}"
-            try:
-                create_body = json.dumps({
-                    "taskId": sub_task_id,
-                    "text": task.get("text") or "",
-                    "autoShare": False,
-                    "fileCount": len(specs),
-                }).encode("utf-8")
-                req = urllib.request.Request(
-                    f"{base_url}/v2/tasks",
-                    data=create_body,
-                    method="POST",
-                    headers={"Content-Type": "application/json; charset=utf-8"},
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    if resp.status not in (200, 201, 202):
-                        raise OSError(f"创建传送任务失败 HTTP {resp.status}")
+        zip_dir: Optional[Path] = None
+        try:
+            if want_zip and self._needs_folder_zip(specs):
+                batches, zip_dir = self._build_zip_batches(specs, task_id, cancel_ev=cancel_ev)
+            else:
+                batches = [specs]
+            batch_total_bytes = sum(int(s.get("size") or 0) for b in batches for s in b)
+            total_all = max(1, batch_total_bytes * max(1, len(targets)))
+            with self._lock:
+                task["batchCount"] = len(batches)
 
-                for idx, spec in enumerate(specs):
-                    if cancel_ev and cancel_ev.is_set():
+            for target in targets:
+                if cancel_ev and cancel_ev.is_set():
+                    break
+                ip = target.get("ip")
+                port = int(target.get("port") or 45833)
+                if not ip:
+                    errors.append(f"{target['name']} 缺少局域网地址")
+                    continue
+                base_url = f"http://{ip}:{port}"
+                target_short = short_device_id(target["deviceId"] or ip)
+                try:
+                    for b_idx, batch_specs in enumerate(batches, start=1):
+                        if cancel_ev and cancel_ev.is_set():
+                            break
+                        sub_task_id = f"{task_id}-{target_short}" if len(batches) == 1 else f"{task_id}-{target_short}-b{b_idx}"
+                        create_body = json.dumps({
+                            "taskId": sub_task_id,
+                            "text": task.get("text") or "",
+                            "autoShare": False,
+                            "fileCount": len(batch_specs),
+                        }).encode("utf-8")
+                        req = urllib.request.Request(
+                            f"{base_url}/v2/tasks",
+                            data=create_body,
+                            method="POST",
+                            headers={"Content-Type": "application/json; charset=utf-8"},
+                        )
+                        with urllib.request.urlopen(req, timeout=15) as resp:
+                            if resp.status not in (200, 201, 202):
+                                raise OSError(f"创建传送任务失败 HTTP {resp.status}")
+
+                        for idx, spec in enumerate(batch_specs):
+                            if cancel_ev and cancel_ev.is_set():
+                                try:
+                                    urllib.request.urlopen(
+                                        urllib.request.Request(f"{base_url}/v2/tasks/{sub_task_id}/cancel", data=b"{}", method="POST"),
+                                        timeout=3,
+                                    )
+                                except Exception:
+                                    pass
+                                break
+                            fp = Path(spec["path"])
+                            sha, size = self._sha256_file_stream(fp, cancel_ev=cancel_ev)
+                            mime = mimetypes.guess_type(spec["relName"])[0] or "application/octet-stream"
+
+                            def _on_chunk(n: int) -> None:
+                                nonlocal sent_acc
+                                sent_acc += n
+                                elapsed = max(0.05, time.monotonic() - started)
+                                with self._lock:
+                                    task["sentBytes"] = sent_acc
+                                    task["progressPct"] = min(99, int(sent_acc * 100 / total_all))
+                                    task["speedBps"] = int(sent_acc / elapsed)
+
+                            self._put_file_streaming(
+                                ip,
+                                port,
+                                f"/v2/tasks/{sub_task_id}/files/{idx}",
+                                fp,
+                                spec["relName"],
+                                mime,
+                                sha,
+                                size,
+                                cancel_ev,
+                                _on_chunk,
+                            )
+
+                        if cancel_ev and cancel_ev.is_set():
+                            break
+
+                        commit_req = urllib.request.Request(
+                            f"{base_url}/v2/tasks/{sub_task_id}/commit",
+                            data=b"{}",
+                            method="POST",
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with urllib.request.urlopen(commit_req, timeout=600) as c_resp:
+                            if c_resp.status not in (200, 201, 202):
+                                raise OSError(f"确认落盘失败 HTTP {c_resp.status}")
+
+                    if self.stats_recorder and not (cancel_ev and cancel_ev.is_set()):
                         try:
-                            urllib.request.urlopen(
-                                urllib.request.Request(f"{base_url}/v2/tasks/{sub_task_id}/cancel", data=b"{}", method="POST"),
-                                timeout=3,
+                            self.stats_recorder(
+                                channel=task.get("channel", "lan").lower(),
+                                bytes_count=task["totalBytes"],
+                                objects=len(specs),
+                                works=1,
+                                success=True,
+                                duration_ms=int((time.monotonic() - started) * 1000),
+                                device_id=target.get("deviceId", ""),
+                                device_name=target.get("name", ""),
                             )
                         except Exception:
                             pass
-                        break
-                    fp = Path(spec["path"])
-                    raw_bytes = fp.read_bytes()
-                    sha = hashlib.sha256(raw_bytes).hexdigest()
-                    mime = mimetypes.guess_type(spec["relName"])[0] or "application/octet-stream"
-                    put_req = urllib.request.Request(
-                        f"{base_url}/v2/tasks/{sub_task_id}/files/{idx}",
-                        data=raw_bytes,
-                        method="PUT",
-                        headers={
-                            "Content-Type": "application/octet-stream",
-                            "Content-Length": str(len(raw_bytes)),
-                            "X-File-Name": urllib.parse.quote(spec["relName"], safe=""),
-                            "X-File-Mime": mime,
-                            "X-File-Sha256": sha,
-                        },
-                    )
-                    with urllib.request.urlopen(put_req, timeout=30) as put_resp:
-                        if put_resp.status not in (200, 201, 204):
-                            raise OSError(f"上传分片失败 HTTP {put_resp.status}")
-                    sent_acc += len(raw_bytes)
-                    elapsed = max(0.05, time.monotonic() - started)
-                    with self._lock:
-                        task["sentBytes"] = sent_acc
-                        task["progressPct"] = min(99, int(sent_acc * 100 / total_all))
-                        task["speedBps"] = int(sent_acc / elapsed)
-
-                if cancel_ev and cancel_ev.is_set():
-                    break
-
-                commit_req = urllib.request.Request(
-                    f"{base_url}/v2/tasks/{sub_task_id}/commit",
-                    data=b"{}",
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                )
-                with urllib.request.urlopen(commit_req, timeout=12) as c_resp:
-                    if c_resp.status not in (200, 201, 202):
-                        raise OSError(f"确认落盘失败 HTTP {c_resp.status}")
-
-                if self.stats_recorder:
-                    try:
-                        self.stats_recorder(
-                            channel=task.get("channel", "lan").lower(),
-                            bytes_count=task["totalBytes"],
-                            objects=len(specs),
-                            works=1,
-                            success=True,
-                            duration_ms=int((time.monotonic() - started) * 1000),
-                            device_id=target.get("deviceId", ""),
-                            device_name=target.get("name", ""),
-                        )
-                    except Exception:
-                        pass
-            except Exception as exc:
-                errors.append(f"{target['name']}: {exc}")
+                except Exception as exc:
+                    errors.append(f"{target['name']}: {exc}")
+        except Exception as exc:
+            errors.append(str(exc))
+        finally:
+            if zip_dir is not None and zip_dir.exists():
+                shutil.rmtree(zip_dir, ignore_errors=True)
 
         with self._lock:
             if cancel_ev and cancel_ev.is_set():
@@ -512,7 +714,7 @@ def build_settings_backup(
 
     core = {
         "schemaVersion": 1,
-        "product": "团队工作相册",
+        "product": "工作相册",
         "appVersion": gallery_settings.VERSION,
         "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "sourceHostId": gallery_settings.get_host_id(),
@@ -533,8 +735,8 @@ def preview_settings_backup(
     """Validate backup structure/checksum and compute diff preview without mutating anything."""
     if not isinstance(backup_obj, dict) or backup_obj.get("schemaVersion") != 1:
         raise ValueError("备份文件格式或版本号无效")
-    if backup_obj.get("product") != "团队工作相册" or not isinstance(backup_obj.get("settings"), dict):
-        raise ValueError("不是有效的团队工作相册设置备份")
+    if backup_obj.get("product") != "工作相册" or not isinstance(backup_obj.get("settings"), dict):
+        raise ValueError("不是有效的工作相册设置备份")
     expected_sha = str(backup_obj.get("sha256") or "")
     check_copy = {k: v for k, v in backup_obj.items() if k != "sha256"}
     actual_sha = hashlib.sha256(

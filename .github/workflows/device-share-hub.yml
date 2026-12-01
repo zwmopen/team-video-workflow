@@ -820,6 +820,7 @@ jobs:
           printf '%s\n' "$update_notes"
           updated_json=$(printf '%s' "$current_json" | jq \
             --arg notes "$update_notes" \
+            --arg source_commit "$GITHUB_SHA" \
             --arg version_name "$version_name" \
             --argjson version_code "$version_code" \
             --arg sha256 "$sha256" \
@@ -838,6 +839,7 @@ jobs:
             --arg windows_file_name "$windows_file_name" \
             '.version_name=$version_name
              | .notes=$notes
+             | .source_commit=$source_commit
              | .version_code=$version_code
              | .versionName=$version_name
              | .versionCode=$version_code
@@ -850,6 +852,7 @@ jobs:
                     ipa_url:$ios_ipa_url, ipa_file_name:$ios_ipa_name, release_url:$ios_release_url}
              | .windows={version:$windows_version, sha256:$windows_sha, url:$windows_url,
                         file_name:$windows_file_name, release_url:$html_url}')
+          test "$(printf '%s' "$updated_json" | jq -r '.source_commit')" = "$GITHUB_SHA"
           content=$(printf '%s' "$updated_json" | base64 -w0)
           latest_sha=$(gh api "repos/${repo}/contents/latest.json" --jq '.sha' 2>/dev/null || true)
           if [ -n "$latest_sha" ]; then

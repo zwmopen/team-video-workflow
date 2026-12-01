@@ -23,10 +23,15 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -917,12 +922,27 @@ public final class MainActivity extends Activity {
                 }
             }
         });
+        final int dragSlopPx = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        final float[] scrollDragDownY = new float[]{Float.NaN};
+        contentScroll.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                scrollDragDownY[0] = event.getY();
+            } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                if (!Float.isNaN(scrollDragDownY[0])
+                        && Math.abs(event.getY() - scrollDragDownY[0]) > dragSlopPx
+                        && searchInput != null && searchInput.isFocused()) {
+                    hideKeyboard(searchInput);
+                    searchInput.clearFocus();
+                }
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                scrollDragDownY[0] = Float.NaN;
+            }
+            return false;
+        });
         contentScroll.getViewTreeObserver().addOnScrollChangedListener(() -> {
             noteUserTouch();   // DSH-111：用户正在翻列表，自动刷新先等 8 秒
-            if (searchInput != null && searchInput.isFocused()) {
-                hideKeyboard(searchInput);
-                searchInput.clearFocus();
-            }
         });
         contentScroll.addView(root);
         FrameLayout contentFrame = new FrameLayout(this);
@@ -2223,17 +2243,17 @@ public final class MainActivity extends Activity {
                 platformRow.addView(btn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             Button reset = new Button(this);
-            styleAlbumAction(reset, "↺ 重置状态", false);
+            styleAlbumAction(reset, "重置状态", false);
             reset.setContentDescription("重置作品状态为未发布");
             reset.setOnClickListener(v -> confirmResetWork(work.id));
             Button delete = new Button(this);
-            styleAlbumAction(delete, "× 删除", true);
+            styleAlbumAction(delete, "删除", true);
             delete.setContentDescription("删除作品，移到回收站");
             delete.setOnClickListener(v -> confirmMoveWorkToTrash(work.id));
             // 本地作品底部三按钮与在线卡片保持同一顺序与居中布局。
             String localPath = work.directory != null ? work.directory.getAbsolutePath() : "";
             Button copyPath = copyPathButton(localPath, "手机本地作品");
-            styleAlbumAction(copyPath, "▣ 复制路径", false);
+            styleAlbumAction(copyPath, "复制路径", false);
             LinearLayout.LayoutParams platformRowParams = new LinearLayout.LayoutParams(-1, -2);
             platformRowParams.setMargins(0, dp(8), 0, dp(2));
             card.addView(platformRow, platformRowParams);
@@ -2243,11 +2263,12 @@ public final class MainActivity extends Activity {
             bottomActionRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
             bottomParams.setMargins(0, dp(4), 0, dp(2));
-            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, -1, 1f);
-            actionParams.setMargins(dp(3), 0, dp(3), 0);
-            bottomActionRow.addView(reset, actionParams);
-            bottomActionRow.addView(copyPath, actionParams);
-            bottomActionRow.addView(delete, actionParams);
+            for (int bIdx = 0; bIdx < 3; bIdx++) {
+                Button target = bIdx == 0 ? reset : (bIdx == 1 ? copyPath : delete);
+                LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+                actionParams.setMargins(bIdx == 0 ? 0 : dp(4), 0, bIdx == 2 ? 0 : dp(4), 0);
+                bottomActionRow.addView(target, actionParams);
+            }
             card.addView(bottomActionRow, bottomParams);
         }
         return card;
@@ -2255,6 +2276,7 @@ public final class MainActivity extends Activity {
 
     private View previewStrip(WorkLibrary.WorkEntry work) {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setTag("image_swipe_zone");
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(false);
         scroll.setClipChildren(true);
@@ -2406,17 +2428,16 @@ public final class MainActivity extends Activity {
         List<String> keys = new ArrayList<>(categoryButtons.keySet());
         int currentIndex = keys.indexOf(selectedCategory);
         if (currentIndex < 0) currentIndex = 0;
-        int nextIndex = (currentIndex + 1) % keys.size();
-        selectCategory(keys.get(nextIndex), true);
+        if (currentIndex + 1 >= keys.size()) return;
+        selectCategory(keys.get(currentIndex + 1), true);
     }
 
     public void switchToPreviousCategory() {
         if (categoryButtons.size() <= 1 || fileMode || showingTrash) return;
         List<String> keys = new ArrayList<>(categoryButtons.keySet());
         int currentIndex = keys.indexOf(selectedCategory);
-        if (currentIndex < 0) currentIndex = 0;
-        int prevIndex = (currentIndex - 1 + keys.size()) % keys.size();
-        selectCategory(keys.get(prevIndex), true);
+        if (currentIndex <= 0) return;
+        selectCategory(keys.get(currentIndex - 1), true);
     }
 
     private void selectCategory(String folderKey, boolean showToast) {
@@ -3604,24 +3625,85 @@ public final class MainActivity extends Activity {
     }
 
     private void styleAlbumAction(Button button, String label, boolean destructive) {
+        boolean dark = ThemePalette.isDarkMode(this);
+        int textColor = destructive ? (dark ? 0xFFD48080 : 0xFFB45D5D) : (dark ? 0xFFE6E8EC : 0xFF34373A);
+        int iconColor = destructive ? (dark ? 0xFFD48080 : 0xFFB45D5D) : (dark ? 0xFFA4AAB2 : 0xFF656A70);
+        int bgColor = dark ? 0xFF262A2F : 0xFFEBECEE;
+        int rippleColor = dark ? 0x22FFFFFF : 0x16000000;
+
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(12);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        button.setGravity(Gravity.CENTER);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
-        button.setMinHeight(0);
-        button.setMinimumHeight(dp(36));
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
         button.setIncludeFontPadding(false);
         button.setLetterSpacing(0);
-        button.setPadding(dp(3), dp(3), dp(3), dp(3));
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setPadding(dp(8), dp(7), dp(8), dp(7));
         button.setStateListAnimator(null);
         button.setElevation(0);
-        TypedValue feedback = new TypedValue();
-        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, feedback, true);
-        button.setBackgroundResource(feedback.resourceId);
-        button.setTextColor(destructive
-                ? (ThemePalette.isDarkMode(this) ? 0xFFF0AFAF : 0xFF9D4E51)
-                : ThemePalette.getTextSecondary(this));
+        button.setTextColor(textColor);
+
+        GradientDrawable capsule = new GradientDrawable();
+        capsule.setColor(bgColor);
+        capsule.setCornerRadius(dp(17));
+        InsetDrawable visualPill = new InsetDrawable(capsule, 0, dp(7), 0, dp(7));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), visualPill, null));
+
+        String iconKind = destructive ? "trash" : (label != null && label.contains("复制") ? "copy" : "refresh");
+        BitmapDrawable iconDrawable = buildActionVectorIcon(iconKind, iconColor);
+        button.setCompoundDrawablePadding(dp(4));
+        button.setCompoundDrawablesRelative(iconDrawable, null, null, null);
+    }
+
+    private BitmapDrawable buildActionVectorIcon(String kind, int color) {
+        int sizePx = Math.max(15, dp(15));
+        float scale = sizePx / 24f;
+        Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setColor(color);
+        p.setStrokeWidth(1.6f * scale);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+
+        Path path = new Path();
+        if ("trash".equals(kind)) {
+            path.moveTo(3f * scale, 6f * scale);
+            path.lineTo(21f * scale, 6f * scale);
+            path.moveTo(6f * scale, 6f * scale);
+            path.lineTo(7f * scale, 21f * scale);
+            path.lineTo(17f * scale, 21f * scale);
+            path.lineTo(18f * scale, 6f * scale);
+            path.moveTo(9f * scale, 6f * scale);
+            path.lineTo(9f * scale, 3f * scale);
+            path.lineTo(15f * scale, 3f * scale);
+            path.lineTo(15f * scale, 6f * scale);
+        } else if ("copy".equals(kind)) {
+            path.addRect(8f * scale, 8f * scale, 21f * scale, 21f * scale, Path.Direction.CW);
+            path.moveTo(16f * scale, 8f * scale);
+            path.lineTo(16f * scale, 3f * scale);
+            path.lineTo(3f * scale, 3f * scale);
+            path.lineTo(3f * scale, 16f * scale);
+            path.lineTo(8f * scale, 16f * scale);
+        } else {
+            // refresh
+            android.graphics.RectF arc = new android.graphics.RectF(3f * scale, 3f * scale, 21f * scale, 21f * scale);
+            path.addArc(arc, 180f, 300f);
+            path.moveTo(3f * scale, 12f * scale);
+            path.lineTo(3f * scale, 5f * scale);
+            path.moveTo(3f * scale, 12f * scale);
+            path.lineTo(10f * scale, 12f * scale);
+        }
+        canvas.drawPath(path, p);
+        BitmapDrawable d = new BitmapDrawable(getResources(), bmp);
+        d.setBounds(0, 0, sizePx, sizePx);
+        return d;
     }
 
     private LinearLayout.LayoutParams compactButtonRowParams(boolean withLeftMargin) {
@@ -4956,17 +5038,16 @@ public final class MainActivity extends Activity {
         List<String> keys = new ArrayList<>(onlineCategoryButtons.keySet());
         int currentIndex = keys.indexOf(selectedOnlineCategory);
         if (currentIndex < 0) currentIndex = 0;
-        int nextIndex = (currentIndex + 1) % keys.size();
-        selectOnlineCategory(keys.get(nextIndex), true);
+        if (currentIndex + 1 >= keys.size()) return;
+        selectOnlineCategory(keys.get(currentIndex + 1), true);
     }
 
     public void switchToPreviousOnlineCategory() {
         if (onlineCategoryButtons.size() <= 1 || !isOnlineMode) return;
         List<String> keys = new ArrayList<>(onlineCategoryButtons.keySet());
         int currentIndex = keys.indexOf(selectedOnlineCategory);
-        if (currentIndex < 0) currentIndex = 0;
-        int prevIndex = (currentIndex - 1 + keys.size()) % keys.size();
-        selectOnlineCategory(keys.get(prevIndex), true);
+        if (currentIndex <= 0) return;
+        selectOnlineCategory(keys.get(currentIndex - 1), true);
     }
 
     private void renderOnlineWorksCards(List<OnlineWorkEntry> entries, boolean animate) {
@@ -5281,6 +5362,36 @@ public final class MainActivity extends Activity {
         if (released > 0 || rebinded > 0) {
             Log.d("MainActivity", "DSH-194 recycle thumbs: retained=" + retained + " released=" + released + " rebind=" + rebinded);
         }
+        prefetchUpcomingOnlineThumbs(scrollY, screenH);
+    }
+
+    /** P21：按当前视口往下预取约 2 屏缩略图，避免翻页白块。 */
+    private void prefetchUpcomingOnlineThumbs(int scrollY, int screenH) {
+        if (onlineClient == null || worksContainer == null || screenH <= 0) return;
+        int lookaheadTop = scrollY;
+        int lookaheadBottom = scrollY + screenH * 3;
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < worksContainer.getChildCount() && keys.size() < 24; i++) {
+            View card = worksContainer.getChildAt(i);
+            if (card.getBottom() < lookaheadTop || card.getTop() > lookaheadBottom) continue;
+            List<ImageView> thumbs = onlineCardThumbIndex.get(card);
+            if (thumbs == null) continue;
+            for (ImageView iv : thumbs) {
+                if (iv.getDrawable() != null) continue;
+                Object tag = iv.getTag();
+                if (!(tag instanceof String)) continue;
+                String s = (String) tag;
+                if (!s.startsWith("online:")) continue;
+                String rest = s.substring("online:".length());
+                int sep = rest.indexOf(':');
+                if (sep <= 0) continue;
+                keys.add(rest.substring(0, sep) + "::" + rest.substring(sep + 1));
+                if (keys.size() >= 24) break;
+            }
+        }
+        if (!keys.isEmpty()) {
+            onlineClient.prefetchThumbnails(keys);
+        }
     }
 
     private View onlineWorkCard(OnlineWorkEntry work) {
@@ -5340,7 +5451,10 @@ public final class MainActivity extends Activity {
 
         StringBuilder detail = new StringBuilder();
         // Source and production date are shown from the explicit label projection only.
-        detail.append(work.imageCountText);
+        String countText = (work.imageCountText != null && !work.imageCountText.trim().isEmpty())
+                ? work.imageCountText.trim()
+                : (Math.max(0, work.imageCount) + "图");
+        detail.append(countText);
 
         if ("compare".equals(currentViewMode)) {
             if (work.similarityTag != null && !work.similarityTag.isEmpty()) {
@@ -5417,12 +5531,12 @@ public final class MainActivity extends Activity {
         // 三按钮从 platformRow 拆出，单独一行横排在平台按钮下方。
         // 重置按钮 DSH-108 同步去掉 useCount>0 守卫（与 DSH-105 iOS 对齐），常驻可见。
         Button reset = new Button(this);
-        styleAlbumAction(reset, "↺ 重置状态", false);
+        styleAlbumAction(reset, "重置状态", false);
         reset.setContentDescription("重置电脑在线作品使用记录");
         reset.setOnClickListener(v -> confirmResetOnlineWork(work.id));
 
         Button delete = new Button(this);
-        styleAlbumAction(delete, "× 删除", true);
+        styleAlbumAction(delete, "删除", true);
         delete.setContentDescription("删除电脑在线作品");
         delete.setOnClickListener(v -> confirmDeleteOnlineWork(work));
 
@@ -5431,14 +5545,14 @@ public final class MainActivity extends Activity {
         bottomActionRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
         bottomParams.setMargins(0, dp(4), 0, dp(2));
-        // DSH-108：bottomActionRow 的子视图需要用 LinearLayout.LayoutParams 才能设置 margin
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(0, -1, 1f);
-        btnParams.setMargins(dp(3), 0, dp(3), 0);
-        bottomActionRow.addView(reset, btnParams);
         Button copyPath = copyPathButton(work.path, "电脑在线作品");
-        styleAlbumAction(copyPath, "▣ 复制路径", false);
-        bottomActionRow.addView(copyPath, btnParams);
-        bottomActionRow.addView(delete, btnParams);
+        styleAlbumAction(copyPath, "复制路径", false);
+        for (int bIdx = 0; bIdx < 3; bIdx++) {
+            Button target = bIdx == 0 ? reset : (bIdx == 1 ? copyPath : delete);
+            LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            btnParams.setMargins(bIdx == 0 ? 0 : dp(4), 0, bIdx == 2 ? 0 : dp(4), 0);
+            bottomActionRow.addView(target, btnParams);
+        }
 
         LinearLayout.LayoutParams platformRowParams = new LinearLayout.LayoutParams(-1, -2);
         platformRowParams.setMargins(0, dp(8), 0, dp(2));
@@ -5710,6 +5824,7 @@ public final class MainActivity extends Activity {
 
     private View onlineImagesPreviewStrip(String workId, String workTitle, List<String> images) {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setTag("image_swipe_zone");
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(false);
         scroll.setClipChildren(true);
@@ -5776,6 +5891,7 @@ public final class MainActivity extends Activity {
     /** 紧凑列表视图走马灯（较小尺寸缩略图，提升单屏信息密度） */
     private View onlineListPreviewStrip(OnlineWorkEntry work) {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setTag("image_swipe_zone");
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(false);
         scroll.setClipChildren(true);
@@ -5840,6 +5956,7 @@ public final class MainActivity extends Activity {
     /** 对比视图专用双图预览条（左：原素材 / 右：AI成品） */
     private View onlineComparePreviewStrip(OnlineWorkEntry work) {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setTag("image_swipe_zone");
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(false);
         scroll.setClipChildren(true);

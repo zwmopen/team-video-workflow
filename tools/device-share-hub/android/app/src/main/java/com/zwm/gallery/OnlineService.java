@@ -793,11 +793,11 @@ public final class OnlineService extends Service {
                 }
                 if (parts.length == 6 && "PUT".equals(request.method) && "v2".equals(parts[1]) && "tasks".equals(parts[2]) && "files".equals(parts[4])) {
                     client.setSoTimeout(60_000);
-                    uploadFile(parts[3], parts[5], request, input, output);
+                    uploadFile(parts[3], parts[5], request, input, output, payloadChannel(client));
                     return;
                 }
                 if (parts.length == 5 && "POST".equals(request.method) && "v2".equals(parts[1]) && "tasks".equals(parts[2]) && "commit".equals(parts[4])) {
-                    commitTask(parts[3], output);
+                    commitTask(parts[3], output, payloadChannel(client));
                     return;
                 }
                 if (parts.length == 5 && "POST".equals(request.method) && "v2".equals(parts[1]) && "tasks".equals(parts[2]) && "cancel".equals(parts[4])) {
@@ -1177,7 +1177,26 @@ public final class OnlineService extends Service {
         }
     }
 
-    private void uploadFile(String taskId, String indexText, HttpRequest request, InputStream input, OutputStream output) throws Exception {
+    private RemoteRelayProfile.Channel payloadChannel(Socket socket) throws Exception {
+        NetworkInterface network = NetworkInterface.getByInetAddress(socket.getLocalAddress());
+        if (network == null || network.isLoopback()) throw new HttpError(403, "Unknown transfer interface");
+        String name = network.getName().toLowerCase(Locale.ROOT);
+        if (isUsbNetworkInterface(name)) return RemoteRelayProfile.Channel.USB;
+        if (name.startsWith("wlan") || name.startsWith("wifi") || name.startsWith("eth")
+                || name.startsWith("swlan") || name.startsWith("ap")) return RemoteRelayProfile.Channel.LAN;
+        throw new HttpError(403, "Unknown transfer interface");
+    }
+
+    private void requirePayloadChannel(RemoteRelayProfile.Channel channel, File partial) throws HttpError {
+        if (RemoteRelayProfile.isChannelEnabled(this, channel)) return;
+        if (partial != null && partial.exists() && !partial.delete()) {
+            DiagnosticLog.write(this, "partial_cleanup_failed", partial.getName());
+        }
+        throw new HttpError(403, "Transfer channel disabled");
+    }
+
+    private void uploadFile(String taskId, String indexText, HttpRequest request, InputStream input, OutputStream output, RemoteRelayProfile.Channel channel) throws Exception {
+        requirePayloadChannel(channel, null);
         acquireTransferWakeLock();
         int index;
         try { index = Integer.parseInt(indexText); } catch (NumberFormatException error) { throw new HttpError(400, "文件序号无效"); }
@@ -1236,6 +1255,7 @@ public final class OnlineService extends Service {
                 int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                 if (count < 0) throw new HttpError(400, "文件上传中断");
                 if (count == 0) continue;
+                requirePayloadChannel(channel, temp);
                 fileOutput.write(buffer, 0, count);
                 digest.update(buffer, 0, count);
                 remaining -= count;
@@ -1266,6 +1286,7 @@ public final class OnlineService extends Service {
             DiagnosticLog.write(this, "sha256_failed", originalName + " expected=" + expectedSha + " actual=" + actualSha);
             throw new HttpError(400, "SHA-256 校验失败");
         }
+        requirePayloadChannel(channel, temp);
         if (target.exists() && !target.delete()) throw new HttpError(500, "无法替换缓存文件");
         if (!temp.renameTo(target)) throw new HttpError(500, "无法保存缓存文件");
         synchronized (taskLock) {
@@ -1320,7 +1341,7 @@ public final class OnlineService extends Service {
         return 1;
     }
 
-    private synchronized void commitTask(String taskId, OutputStream output) throws Exception {
+    private synchronized void commitTask(String taskId, OutputStream output, RemoteRelayProfile.Channel channel) throws Exception {
         JSONObject committed = readCommittedTask(taskId);
         if (committed != null) {
             DiagnosticLog.write(this, "task_commit_replay", taskId + " commit");
@@ -1337,6 +1358,7 @@ public final class OnlineService extends Service {
 
         WorkLibrary library = new WorkLibrary(new File(getFilesDir(), "work-library"));
         int imported = 0;
+        requirePayloadChannel(channel, null);
         int deliveredFiles = 0;
         String autoShareWorkId = "";
         try {

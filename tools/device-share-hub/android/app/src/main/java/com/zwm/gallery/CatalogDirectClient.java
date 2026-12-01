@@ -39,7 +39,8 @@ final class CatalogDirectClient implements PeerConnection.Observer {
     private DataChannel channel;
 
     static synchronized void prewarm(Context context, RemoteRelayClient.Session session, String desktop) {
-        if (!AndroidP2pReceiver.safeId(desktop) || desktop.equals(session.deviceId)
+        if (!RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P)
+                || !AndroidP2pReceiver.safeId(desktop) || desktop.equals(session.deviceId)
                 || RemoteRelayProfile.getStrategy(context) == RemoteRelayProfile.TransportStrategy.R2_FIRST) return;
         if (current != null && !current.closed && current.session.token.equals(session.token)) return;
         if (current != null && !current.closed) current.post(current::close);

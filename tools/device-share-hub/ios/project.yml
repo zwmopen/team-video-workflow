@@ -30,14 +30,14 @@ targets:
         # via CFBundleDisplayName, avoiding IPA ZIP filename encoding failures.
         PRODUCT_NAME: Album
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CURRENT_PROJECT_VERSION: 270
-        MARKETING_VERSION: 0.9.3
+        CURRENT_PROJECT_VERSION: 272
+        MARKETING_VERSION: 0.9.4
         SWIFT_OBJC_BRIDGING_HEADER: Album/Album-Bridging-Header.h
         OTHER_LDFLAGS: "$(inherited) -lz -lc++ $(SRCROOT)/.image-processing-build/libimage_processing_core_$(PLATFORM_NAME).a"
     info:
       path: Album/Info.plist
       properties:
-        CFBundleDisplayName: 相册
+        CFBundleDisplayName: 工作相册
         CFBundleName: Album
         # ⚠️ 单一版本源：这两个值必须引用上面的 MARKETING_VERSION / CURRENT_PROJECT_VERSION，
         # 不要再硬编码字面量。2026-09-20 踩过坑：settings 里升到 0.8.17/88，这里还留着

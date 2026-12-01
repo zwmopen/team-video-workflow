@@ -361,7 +361,7 @@ public final class TransferActivity extends Activity {
         PeerDevice target = selected;
         worker.execute(() -> {
             try {
-                work.run(new TransferClient(getContentResolver(), getCacheDir()));
+                work.run(new TransferClient(this));
                 DiagnosticLog.write(this, "outgoing_done", target.name + " " + target.ip);
                 updateProgress(100, target.transport + " 传送完成 · “" + target.name + "”");
                 OperationLog.add(this, "发送完成", target.name + " · " + target.transport);

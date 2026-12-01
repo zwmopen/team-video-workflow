@@ -193,6 +193,10 @@ final class AndroidP2pReceiver {
                 });
             }
             @Override public void onMessage(DataChannel.Buffer frame) {
+                if (!payloadEnabled()) {
+                    enqueue(() -> fail("P2P disabled"));
+                    return;
+                }
                 int size = frame.data.remaining();
                 if (size > (frame.binary ? 20 + 48 * 1024 : 512 * 1024)) {
                     enqueue(() -> fail("P2P frame too large"));
@@ -205,8 +209,13 @@ final class AndroidP2pReceiver {
         });
     }
 
+    private boolean payloadEnabled() {
+        return RemoteRelayProfile.isChannelEnabled(service, RemoteRelayProfile.Channel.P2P);
+    }
+
     private void receive(byte[] bytes, boolean binary) {
         if (done) return;
+        if (!payloadEnabled()) { fail("P2P disabled"); return; }
         lastActivity = android.os.SystemClock.elapsedRealtime();
         try {
             if (binary) {

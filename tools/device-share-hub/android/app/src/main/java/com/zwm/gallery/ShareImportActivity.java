@@ -456,7 +456,7 @@ public final class ShareImportActivity extends Activity {
         renderStep();
         worker.execute(() -> {
             try {
-                TransferClient client = new TransferClient(getContentResolver(), getCacheDir());
+                TransferClient client = new TransferClient(this);
                 if (uris.isEmpty()) {
                     File textFile = new File(getCacheDir(), "分享文字.txt");
                     try (FileOutputStream output = new FileOutputStream(textFile, false)) {

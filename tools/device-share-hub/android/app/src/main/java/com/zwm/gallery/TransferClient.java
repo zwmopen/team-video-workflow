@@ -1,6 +1,7 @@
 package com.zwm.gallery;
 
 import android.content.ContentResolver;
+import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
@@ -31,12 +32,14 @@ import java.util.zip.ZipOutputStream;
 final class TransferClient {
     interface Progress { void update(int percent, String text); }
 
+    private final Context context;
     private final ContentResolver resolver;
     private final File cacheDir;
 
-    TransferClient(ContentResolver resolver, File cacheDir) {
-        this.resolver = resolver;
-        this.cacheDir = cacheDir;
+    TransferClient(Context context) {
+        this.context = context.getApplicationContext();
+        this.resolver = this.context.getContentResolver();
+        this.cacheDir = this.context.getCacheDir();
     }
 
     void sendFiles(PeerDevice peer, List<Uri> uris, Progress progress) throws Exception {
@@ -102,6 +105,13 @@ final class TransferClient {
         }
     }
 
+    private void requireChannel(PeerDevice peer) throws IOException {
+        RemoteRelayProfile.Channel channel = "USB".equals(peer.transport)
+                ? RemoteRelayProfile.Channel.USB : RemoteRelayProfile.Channel.LAN;
+        if (!RemoteRelayProfile.isChannelEnabled(context, channel))
+            throw new IOException(channel + " 传输已关闭");
+    }
+
     private void send(
             PeerDevice peer, List<Source> sources, String text, boolean autoShare,
             Progress progress) throws Exception {
@@ -110,6 +120,7 @@ final class TransferClient {
                 .put("text", text == null ? "" : text)
                 .put("autoShare", autoShare)
                 .put("fileCount", sources.size());
+        requireChannel(peer);
         request(peer, "POST", "/v2/tasks", "application/json", task.toString().getBytes(StandardCharsets.UTF_8), null);
         long total = 0;
         for (Source source : sources) total += source.size;
@@ -129,25 +140,28 @@ final class TransferClient {
                 connection.setRequestProperty("X-File-Name", Uri.encode(source.name));
                 connection.setRequestProperty("X-File-Mime", source.mime);
                 connection.setRequestProperty("X-File-Sha256", sha);
+                requireChannel(peer);
                 long base = completed;
                 try (InputStream input = source.open(resolver);
-                     OutputStream output = new BufferedOutputStream(connection.getOutputStream())) {
+                     OutputStream output = connection.getOutputStream()) {
                     byte[] buffer = new byte[128 * 1024];
                     long sent = 0;
                     int count;
                     while ((count = input.read(buffer)) >= 0) {
                         if (count == 0) continue;
+                        requireChannel(peer);
                         output.write(buffer, 0, count);
                         sent += count;
                         int percent = total == 0 ? 100 : (int) Math.min(100, (base + sent) * 100 / total);
-                        progress.update(percent, "WiFi 传送中 · “" + peer.name + "” " + percent + "%");
+                        progress.update(percent, peer.transport + " 传送中 · “" + peer.name + "” " + percent + "%");
                     }
                 }
                 check(connection);
                 completed += source.size;
             }
+            requireChannel(peer);
             request(peer, "POST", "/v2/tasks/" + taskId + "/commit", "text/plain", new byte[0], null);
-            progress.update(100, "WiFi 传送完成 · “" + peer.name + "”");
+            progress.update(100, peer.transport + " 传送完成 · “" + peer.name + "”");
         } catch (Exception error) {
             try { request(peer, "POST", "/v2/tasks/" + taskId + "/cancel", "text/plain", new byte[0], null); }
             catch (Exception ignored) { }

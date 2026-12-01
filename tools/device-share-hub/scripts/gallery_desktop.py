@@ -101,7 +101,7 @@ def gui():
     from tkinter import filedialog, messagebox, ttk
 
     app = tk.Tk()
-    app.title(f"团队工作相册 {VERSION}")
+    app.title(f"工作相册 {VERSION}")
     app.geometry("620x510")
     app.minsize(550, 500)
     app.configure(bg="#e8eef2")
@@ -123,7 +123,7 @@ def gui():
 
     body = ttk.Frame(app, padding=24)
     body.pack(fill="both", expand=True)
-    ttk.Label(body, text="团队工作相册", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(body, text="工作相册", style="Title.TLabel").pack(anchor="w")
     hint = tk.StringVar(value="正在读取服务状态…")
     ttk.Label(body, textvariable=hint).pack(anchor="w", pady=(4, 16))
 

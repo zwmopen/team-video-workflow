@@ -58,6 +58,10 @@ public final class ThemePalette {
         return getThemeStyle(context) == THEME_STYLE_FLCLASH_GLASS;
     }
 
+    public static String getThemeStyleLabel(Context context) {
+        return isFlClashGlassStyle(context) ? "玻璃" : "拟态";
+    }
+
     public static int getGlassTrackBg(Context c) {
         if (!isFlClashGlassStyle(c)) {
             return isDarkMode(c) ? Color.rgb(34, 36, 40) : Color.rgb(234, 236, 239);

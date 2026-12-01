@@ -1147,19 +1147,10 @@ struct ZipRecord {
     uint32_t offset = 0;
 };
 
-std::filesystem::path CreateFolderZip(const std::filesystem::path& folder, const std::wstring& taskId) {
-    PostStatus(L"正在整理文件夹 “" + folder.filename().wstring() + L"”…");
-    std::vector<std::filesystem::path> files;
-    for (const auto& item : std::filesystem::recursive_directory_iterator(
-             folder, std::filesystem::directory_options::skip_permission_denied)) {
-        if (!item.is_regular_file()) continue;
-        files.push_back(item.path());
-        if (files.size() > 10000) throw std::runtime_error("文件夹中的文件超过 10000 个，请分批传送");
-    }
-    if (files.empty()) throw std::runtime_error("拖入的文件夹是空的");
-    std::sort(files.begin(), files.end());
-
-    std::filesystem::path archive = std::filesystem::temp_directory_path() / (L"album-folder-" + taskId + L".zip");
+std::filesystem::path WriteFolderZipPart(
+        const std::filesystem::path& folder,
+        const std::vector<std::filesystem::path>& files,
+        const std::filesystem::path& archive) {
     std::ofstream output(archive, std::ios::binary | std::ios::trunc);
     if (!output) throw std::runtime_error("无法创建文件夹传送包");
     std::vector<ZipRecord> records;
@@ -1216,8 +1207,53 @@ std::filesystem::path CreateFolderZip(const std::filesystem::path& folder, const
     WriteLe32(output, centralSize); WriteLe32(output, centralOffset); WriteLe16(output, 0);
     output.close();
     if (!output) throw std::runtime_error("保存文件夹传送包失败");
-    WriteDiagnosticLog(L"folder_packed", folder.wstring() + L" files=" + std::to_wstring(records.size()));
     return archive;
+}
+
+std::vector<std::filesystem::path> CreateFolderZips(const std::filesystem::path& folder, const std::wstring& taskId) {
+    PostStatus(L"正在整理文件夹 “" + folder.filename().wstring() + L"”…");
+    std::vector<std::filesystem::path> files;
+    for (const auto& item : std::filesystem::recursive_directory_iterator(
+             folder, std::filesystem::directory_options::skip_permission_denied)) {
+        if (!item.is_regular_file()) continue;
+        files.push_back(item.path());
+    }
+    if (files.empty()) throw std::runtime_error("拖入的文件夹是空的");
+    std::sort(files.begin(), files.end());
+
+    // Split into <=1.8 GiB / <=9,500-file batches so large directories never hit the 4 GiB 32-bit ZIP limit.
+    constexpr uint64_t kMaxBatchBytes = 1800000000ull;
+    constexpr size_t kMaxBatchFiles = 9500;
+    std::vector<std::vector<std::filesystem::path>> groups;
+    std::vector<std::filesystem::path> current;
+    uint64_t currentBytes = 0;
+    for (const auto& file : files) {
+        uintmax_t sz = std::filesystem::file_size(file);
+        if (sz > 0xffffffffull) throw std::runtime_error("文件夹中有超过 4GB 的单个文件");
+        uint64_t est = static_cast<uint64_t>(sz) + 512;
+        if (!current.empty() && (currentBytes + est > kMaxBatchBytes || current.size() >= kMaxBatchFiles)) {
+            groups.push_back(std::move(current));
+            current.clear();
+            currentBytes = 0;
+        }
+        current.push_back(file);
+        currentBytes += est;
+    }
+    if (!current.empty()) groups.push_back(std::move(current));
+
+    std::vector<std::filesystem::path> archives;
+    for (size_t idx = 0; idx < groups.size(); ++idx) {
+        std::wstring suffix = groups.size() == 1 ? taskId : (taskId + L"-part" + std::to_wstring(idx + 1));
+        std::filesystem::path archive = std::filesystem::temp_directory_path() / (L"album-folder-" + suffix + L".zip");
+        archives.push_back(WriteFolderZipPart(folder, groups[idx], archive));
+    }
+    WriteDiagnosticLog(L"folder_packed", folder.wstring() + L" files=" + std::to_wstring(files.size())
+                                         + L" parts=" + std::to_wstring(archives.size()));
+    return archives;
+}
+
+std::filesystem::path CreateFolderZip(const std::filesystem::path& folder, const std::wstring& taskId) {
+    return CreateFolderZips(folder, taskId).front();
 }
 
 std::wstring LastNetworkError(const std::wstring& fallback) {
@@ -2454,13 +2490,20 @@ bool UploadToDevice(Device device, std::vector<std::filesystem::path> files, std
         clearTemporaryArchives();
     };
     auto prepareTransferFiles = [&]() {
+        std::vector<std::filesystem::path> expanded;
         for (size_t inputIndex = 0; inputIndex < files.size(); ++inputIndex) {
-            auto& input = files[inputIndex];
+            const auto& input = files[inputIndex];
             if (std::filesystem::is_directory(input)) {
-                input = CreateFolderZip(input, taskId + L"-" + std::to_wstring(inputIndex));
-                temporaryArchives.push_back(input);
+                auto parts = CreateFolderZips(input, taskId + L"-" + std::to_wstring(inputIndex));
+                for (const auto& part : parts) {
+                    temporaryArchives.push_back(part);
+                    expanded.push_back(part);
+                }
+            } else {
+                expanded.push_back(input);
             }
         }
+        files = std::move(expanded);
     };
     auto sendRemote = [&]() {
         const auto strategy = CurrentTransportStrategy();

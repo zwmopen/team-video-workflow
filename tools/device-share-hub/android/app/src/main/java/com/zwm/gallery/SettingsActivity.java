@@ -53,11 +53,17 @@ public final class SettingsActivity extends Activity {
     private LinearLayout deleteRowView;
     private LinearLayout styleRowView;
     private LinearLayout themeRowView;
+    private boolean editingName = false;
+    private String savedDeviceName = "我的手机";
+    private LinearLayout nameDisplayWrap;
+    private LinearLayout nameEditWrap;
+    private TextView nameDisplayText;
     private volatile OnlineGalleryClient.LiveEngineStatus cachedEngineStatus = OnlineGalleryClient.LiveEngineStatus.offline();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        RemoteRelayProfile.ensureV19DefaultsMigrated(this);
         liveQuickMenu = new com.zwm.livecore.LiveQuickMenu(this);
         ThemePalette.applySystemBarAppearance(this);
         setContentView(ScreenInsets.protect(buildUi()));
@@ -65,63 +71,67 @@ public final class SettingsActivity extends Activity {
         refreshTransferStatsAlertBadge();
     }
 
-    private SpringScrollView buildUi() {
+    private LinearLayout buildUi() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(ThemePalette.getBgPrimary(this));
+        page.addView(buildCompactTopBar());
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(20), dp(16), dp(36));
-        root.setBackgroundColor(ThemePalette.getBgPrimary(this));
+        root.setPadding(dp(16), dp(4), dp(16), dp(28));
 
-        TextView title = text("设置", 26, true);
-        root.addView(title);
-        TextView subtitle = text("常用选项集中在这里，修改后立即生效。", 12, false);
-        subtitle.setTextColor(ThemePalette.getTextSecondary(this));
-        root.addView(subtitle, margins(0, dp(4), 0, dp(20)));
+        // 1) 本机设置
+        root.addView(label("本机设置"));
+        LinearLayout g1 = groupCard();
+        savedDeviceName = getSharedPreferences(PREFS, MODE_PRIVATE).getString("deviceName", "我的手机");
+        g1.addView(buildInlineNameRow());
+        g1.addView(groupDivider());
+        LinearLayout folderRow = groupChoiceRow("作品文件夹", currentPathName());
+        pathText = (TextView) folderRow.getChildAt(1);
+        folderRow.setOnClickListener(v -> chooseFolder());
+        g1.addView(folderRow);
+        root.addView(g1);
 
-        root.addView(label("手机名称（电脑端显示）"));
-        deviceName = new EditText(this);
-        deviceName.setSingleLine(true);
-        deviceName.setText(getSharedPreferences(PREFS, MODE_PRIVATE).getString("deviceName", "我的手机"));
-        deviceName.setBackground(round(ThemePalette.getCardBg(this), 14));
-        deviceName.setTextColor(ThemePalette.getTextPrimary(this));
-        deviceName.setPadding(dp(14), 0, dp(14), 0);
-        root.addView(deviceName, new LinearLayout.LayoutParams(-1, dp(52)));
-        Button saveName = button("保存名称", true);
-        saveName.setOnClickListener(v -> saveName());
-        root.addView(saveName, margins(0, dp(10), 0, dp(20)));
-
-        root.addView(label("作品文件夹"));
-        pathText = text(currentPathName(), 16, true);
-        pathText.setBackground(round(ThemePalette.getCardBg(this), 14));
-        pathText.setTextColor(ThemePalette.getTextPrimary(this));
-        pathText.setPadding(dp(14), dp(16), dp(14), dp(16));
-        root.addView(pathText);
-        Button choose = button("更改作品文件夹", false);
-        choose.setOnClickListener(v -> chooseFolder());
-        root.addView(choose, margins(0, dp(10), 0, dp(20)));
-
-        root.addView(label("接收"));
+        // 2) 接收与连接
+        root.addView(label("接收与连接"));
+        LinearLayout g2 = groupCard();
         autoReceiveSwitch = settingSwitch(
                 "自动接收",
-                "开启时允许电脑和其他设备投送内容；关闭后只保留在线发现和本机查看",
+                "开启时允许电脑和其他设备投送；关闭后仅保留在线浏览",
                 OnlineService.isAutoReceiveEnabled(this));
         autoReceiveSwitch.setOnCheckedChangeListener((button, enabled) -> {
             OnlineService.setAutoReceiveEnabled(this, enabled);
             toast(enabled ? "自动接收已打开" : "自动接收已关闭");
         });
-        root.addView(autoReceiveSwitch, settingMargins(dp(10)));
-
+        g2.addView(autoReceiveSwitch);
+        g2.addView(groupDivider());
         SettingSwitchRow clipboardSyncSwitch = settingSwitch(
                 "跨设备剪贴板同步",
-                "电脑复制后自动同步至手机系统剪贴板，长按直接粘贴；阅后即焚防残留",
+                "电脑复制后同步至手机剪贴板；阅后即焚防残留",
                 OnlineService.isClipboardSyncEnabled(this));
         clipboardSyncSwitch.setOnCheckedChangeListener((button, enabled) -> {
             OnlineService.setClipboardSyncEnabled(this, enabled);
             toast(enabled ? "剪贴板同步已打开" : "剪贴板同步已关闭");
         });
-        root.addView(clipboardSyncSwitch, settingMargins(dp(10)));
+        g2.addView(clipboardSyncSwitch);
+        g2.addView(groupDivider());
+        strategyRowView = groupChoiceRow("连接方式", RemoteRelayProfile.formatEffectiveRouteSummary(this));
+        strategyValueText = (TextView) strategyRowView.getChildAt(1);
+        strategyRowView.setOnClickListener(v -> startActivity(new Intent(this, ConnectionModeActivity.class)));
+        g2.addView(strategyRowView);
+        g2.addView(groupDivider());
+        LinearLayout statsRow = groupChoiceRow("传输用量", "按月统计与 Cloudflare R2 额度");
+        statsValueText = (TextView) statsRow.getChildAt(1);
+        statsRow.setOnClickListener(v -> new TransferUsageDialog(this).show());
+        g2.addView(statsRow);
+        root.addView(g2);
 
+        // 3) 实况与图片加工
+        root.addView(label("实况与图片加工"));
+        LinearLayout g3 = groupCard();
         SettingSwitchRow autoLiveSwitch = settingSwitch(
-                "分享时静图自动转实况",
+                "分享时自动转实况",
                 "",
                 OnlineService.isAutoLiveOnShareEnabled(this));
         autoLiveSwitchRef = autoLiveSwitch;
@@ -131,118 +141,270 @@ public final class SettingsActivity extends Activity {
             toast(enabled ? "已开启：分享静图时自动转为实况图" : "已关闭分享自动转实况");
         });
         autoLiveSwitch.setOnRowBodyClickListener(v -> showAutoLiveModeDialog(autoLiveSwitch));
-        root.addView(autoLiveSwitch, settingMargins(dp(10)));
-        LinearLayout imageProcessing = choiceRow("图片加工", "设置分享加工、强度和效果预览");
-        imageProcessing.setOnClickListener(v -> new ProcessingSettingsDialog(this).show());
-        root.addView(imageProcessing, settingMargins(dp(10)));
-        LinearLayout engineRow = choiceRow("实况生成方式", formatEngineSummaryText());
+        g3.addView(autoLiveSwitch);
+        g3.addView(groupDivider());
+        LinearLayout engineRow = groupChoiceRow("实况生成方式", formatEngineSummaryText());
         engineValueText = (TextView) engineRow.getChildAt(1);
         liveQuickMenu.attachTapAndHold(engineRow, () -> showLiveEngineMenu(engineRow));
-        root.addView(engineRow, settingMargins(dp(20)));
+        g3.addView(engineRow);
+        g3.addView(groupDivider());
+        LinearLayout imageProcessing = groupChoiceRow("图片加工", "分享加工、强度与效果预览");
+        imageProcessing.setOnClickListener(v -> new ProcessingSettingsDialog(this).show());
+        g3.addView(imageProcessing);
+        root.addView(g3);
 
-        root.addView(label("传送与用量"));
-        strategyRowView = choiceRow(
-                "连接方式",
-                RemoteRelayProfile.getStrategy(this).title);
-        strategyValueText = (TextView) strategyRowView.getChildAt(1);
-        liveQuickMenu.attachTapAndHold(strategyRowView, this::showTransportStrategyDialog);
-        root.addView(strategyRowView, settingMargins(dp(10)));
-        LinearLayout statsRow = choiceRow(
-                "传输用量",
-                "查看本机记录、团队云端和当前连接");
-        statsValueText = (TextView) statsRow.getChildAt(1);
-        statsRow.setOnClickListener(v -> new TransferUsageDialog(this).show());
-        root.addView(statsRow, settingMargins(dp(20)));
-
+        // 4) 自动整理
         root.addView(label("自动整理"));
+        LinearLayout g4 = groupCard();
         CleanupSettings.Values cleanup = CleanupSettings.read(this);
-        moveRowView = cleanupRow("自动移入回收站", cleanup.moveHours());
+        moveRowView = groupChoiceRow("自动移入回收站", cleanupTimingText(cleanup.moveHours()));
         moveAfterText = (TextView) moveRowView.getChildAt(1);
         liveQuickMenu.attachTapAndHold(moveRowView, () -> showCleanupPicker(true));
-        root.addView(moveRowView, settingMargins(dp(8)));
-        deleteRowView = cleanupRow("自动彻底删除", cleanup.deleteHours());
+        g4.addView(moveRowView);
+        g4.addView(groupDivider());
+        deleteRowView = groupChoiceRow("自动彻底删除", cleanupTimingText(cleanup.deleteHours()));
         deleteAfterText = (TextView) deleteRowView.getChildAt(1);
         liveQuickMenu.attachTapAndHold(deleteRowView, () -> showCleanupPicker(false));
-        root.addView(deleteRowView, settingMargins(dp(20)));
+        g4.addView(deleteRowView);
+        root.addView(g4);
 
-        root.addView(label("提醒"));
+        // 5) 消息提醒
+        root.addView(label("消息提醒"));
+        LinearLayout g5 = groupCard();
         soundSwitch = settingSwitch("声音通知", "收到文件时显示通知并响铃",
                 getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("soundNotificationsEnabled", false));
         soundSwitch.setOnCheckedChangeListener((button, enabled) -> changeSoundNotifications(enabled));
-        root.addView(soundSwitch, settingMargins(dp(10)));
+        g5.addView(soundSwitch);
+        g5.addView(groupDivider());
         SettingSwitchRow vibrationSwitch = settingSwitch("震动提醒", "开始、完成或失败时震动",
                 getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("vibrationEnabled", false));
         vibrationSwitch.setOnCheckedChangeListener((button, enabled) -> {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("vibrationEnabled", enabled).apply();
             if (enabled) vibrateOnce();
         });
-        root.addView(vibrationSwitch, settingMargins(dp(20)));
+        g5.addView(vibrationSwitch);
+        root.addView(g5);
 
-        // ---- 外观风格（深色模式 + 全局玻璃视觉风格） ----
+        // 6) 外观
         root.addView(label("外观"));
-        String currentStyleText = ThemePalette.isFlClashGlassStyle(this) ? "通透玻璃（推荐）" : "经典纯色";
-        styleRowView = choiceRow("界面风格", currentStyleText);
-        liveQuickMenu.attachTapAndHold(styleRowView, this::showThemeStyleDialog);
-        root.addView(styleRowView, settingMargins(dp(10)));
-
+        LinearLayout g6 = groupCard();
+        styleRowView = groupChoiceRow("界面风格", ThemePalette.getThemeStyleLabel(this));
+        styleRowView.setOnClickListener(v -> showThemeStyleDialog());
+        styleRowView.setOnLongClickListener(v -> {
+            int next = ThemePalette.isFlClashGlassStyle(this)
+                    ? ThemePalette.THEME_STYLE_CLASSIC : ThemePalette.THEME_STYLE_FLCLASH_GLASS;
+            ThemePalette.setThemeStyle(this, next);
+            toast("已切换为：" + ThemePalette.getThemeStyleLabel(this));
+            recreate();
+            return true;
+        });
+        g6.addView(styleRowView);
+        g6.addView(groupDivider());
         int currentThemeMode = ThemePalette.getThemeMode(this);
         String currentModeText = currentThemeMode == ThemePalette.THEME_MODE_LIGHT ? "浅色模式"
                 : (currentThemeMode == ThemePalette.THEME_MODE_DARK ? "深色模式" : "跟随系统");
-        themeRowView = choiceRow("显示模式", currentModeText);
+        themeRowView = groupChoiceRow("显示模式", currentModeText);
         liveQuickMenu.attachTapAndHold(themeRowView, this::showThemeModeDialog);
-        root.addView(themeRowView, settingMargins(dp(20)));
+        g6.addView(themeRowView);
+        root.addView(g6);
 
-        root.addView(label("软件"));
+        // 7) 软件与更新
+        root.addView(label("软件与更新"));
+        LinearLayout g7 = groupCard();
         SettingSwitchRow autoUpdateSwitch = settingSwitch(
                 "自动检查更新",
-                "每次打开相册时检查；确认后应用内校验下载，再点通知安装",
+                "打开相册时检查并应用内校验下载",
                 getSharedPreferences(PREFS, MODE_PRIVATE)
                         .getBoolean(UpdateChecker.PREF_AUTO_UPDATE_ENABLED, true));
         autoUpdateSwitch.setOnCheckedChangeListener((button, enabled) ->
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putBoolean(UpdateChecker.PREF_AUTO_UPDATE_ENABLED, enabled).apply());
-        root.addView(autoUpdateSwitch, settingMargins(dp(10)));
-        String sourceLabel = "更新可从电脑或云端获取";
-        TextView updateEntry = text(sourceLabel, 15, true);
-        updateEntry.setPadding(dp(14), dp(16), dp(14), dp(16));
-        updateEntry.setBackground(round(ThemePalette.getCardBg(this), 14));
-        updateEntry.setTextColor(ThemePalette.getTextPrimary(this));
-        root.addView(updateEntry, settingMargins(dp(20)));
-        TextView version = text("当前版本  " + UpdateChecker.currentVersion(this), 16, true);
-        version.setPadding(dp(14), dp(16), dp(14), dp(16));
-        version.setBackground(round(ThemePalette.getCardBg(this), 14));
-        version.setTextColor(ThemePalette.getTextPrimary(this));
-        root.addView(version);
-        Button update = button("检查更新", false);
-        String updateLabel = update.getText().toString();
-        update.setOnClickListener(v -> {
-            update.setEnabled(false);
-            update.setText("正在检查…");
+        g7.addView(autoUpdateSwitch);
+        g7.addView(groupDivider());
+        LinearLayout updateRow = groupChoiceRow("检查更新", UpdateChecker.currentVersion(this));
+        TextView updateRight = (TextView) updateRow.getChildAt(1);
+        updateRow.setOnClickListener(v -> {
+            updateRow.setEnabled(false);
+            updateRight.setText("正在检查…");
             UpdateChecker.check(this, false, true, () -> {
-                update.setText(updateLabel);
-                update.setEnabled(true);
+                updateRight.setText(UpdateChecker.currentVersion(this));
+                updateRow.setEnabled(true);
             });
         });
-        root.addView(update, margins(0, dp(10), 0, dp(10)));
-        Button about = button("软件说明", false);
-        about.setOnClickListener(v -> showAbout());
-        root.addView(about, margins(0, 0, 0, dp(10)));
-        Button diagnostics = button("复制诊断信息", false);
-        diagnostics.setOnClickListener(v -> copyDiagnostics());
-        root.addView(diagnostics);
+        g7.addView(updateRow);
+        g7.addView(groupDivider());
+        LinearLayout aboutRow = groupChoiceRow("软件说明", "查看使用与隐私说明");
+        aboutRow.setOnClickListener(v -> showAbout());
+        g7.addView(aboutRow);
+        g7.addView(groupDivider());
+        LinearLayout diagRow = groupChoiceRow("复制诊断信息", "用于排查连接或传输问题");
+        diagRow.setOnClickListener(v -> copyDiagnostics());
+        g7.addView(diagRow);
+        root.addView(g7);
 
-        Button back = button("完成", true);
-        back.setOnClickListener(v -> finish());
-        root.addView(back, margins(0, dp(28), 0, 0));
+        TextView footerVersion = text("工作相册 v" + UpdateChecker.currentVersion(this), 12, false);
+        footerVersion.setTextColor(ThemePalette.getTextMuted(this));
+        footerVersion.setGravity(Gravity.CENTER);
+        footerVersion.setPadding(0, dp(18), 0, dp(6));
+        root.addView(footerVersion);
 
         SpringScrollView scroll = new SpringScrollView(this);
         scroll.addView(root);
-        return scroll;
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        return page;
+    }
+
+    private LinearLayout buildCompactTopBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setMinimumHeight(dp(56));
+        bar.setPadding(dp(8), 0, dp(16), 0);
+        bar.setBackgroundColor(ThemePalette.getBgPrimary(this));
+
+        android.widget.ImageButton backBtn = new android.widget.ImageButton(this);
+        backBtn.setImageDrawable(buildLinearChevronBackIcon(ThemePalette.getTextPrimary(this)));
+        backBtn.setBackgroundColor(Color.TRANSPARENT);
+        backBtn.setContentDescription("返回");
+        backBtn.setOnClickListener(v -> handleCloseSettings());
+        bar.addView(backBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        TextView title = text("设置", 17, true);
+        title.setPadding(dp(4), 0, 0, 0);
+        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        return bar;
+    }
+
+    private View buildInlineNameRow() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(14), dp(10), dp(14), dp(10));
+        container.setMinimumHeight(dp(56));
+
+        nameDisplayWrap = new LinearLayout(this);
+        nameDisplayWrap.setOrientation(LinearLayout.HORIZONTAL);
+        nameDisplayWrap.setGravity(Gravity.CENTER_VERTICAL);
+        TextView k = text("手机名称", 15, false);
+        nameDisplayWrap.addView(k, new LinearLayout.LayoutParams(0, -2, 1));
+        nameDisplayText = text(savedDeviceName, 14, false);
+        nameDisplayText.setTextColor(ThemePalette.getTextSecondary(this));
+        nameDisplayText.setGravity(Gravity.END);
+        nameDisplayWrap.addView(nameDisplayText);
+        android.widget.ImageButton editBtn = new android.widget.ImageButton(this);
+        editBtn.setImageDrawable(buildLinearEditIcon(ThemePalette.getTextSecondary(this)));
+        editBtn.setBackgroundColor(Color.TRANSPARENT);
+        editBtn.setContentDescription("编辑手机名称");
+        editBtn.setOnClickListener(v -> enterNameEditMode());
+        nameDisplayWrap.addView(editBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        nameDisplayWrap.setOnClickListener(v -> enterNameEditMode());
+        container.addView(nameDisplayWrap);
+
+        nameEditWrap = new LinearLayout(this);
+        nameEditWrap.setOrientation(LinearLayout.HORIZONTAL);
+        nameEditWrap.setGravity(Gravity.CENTER_VERTICAL);
+        nameEditWrap.setVisibility(View.GONE);
+        deviceName = new EditText(this);
+        deviceName.setSingleLine(true);
+        deviceName.setText(savedDeviceName);
+        deviceName.setTextColor(ThemePalette.getTextPrimary(this));
+        deviceName.setPadding(dp(10), dp(6), dp(10), dp(6));
+        deviceName.setBackground(round(ThemePalette.getBgPrimary(this), 10));
+        nameEditWrap.addView(deviceName, new LinearLayout.LayoutParams(0, dp(40), 1));
+
+        android.widget.ImageButton checkBtn = new android.widget.ImageButton(this);
+        checkBtn.setImageDrawable(buildLinearCheckIcon(ThemePalette.getBrandPrimary()));
+        checkBtn.setBackgroundColor(Color.TRANSPARENT);
+        checkBtn.setContentDescription("保存名称");
+        checkBtn.setOnClickListener(v -> {
+            if (saveName()) exitNameEditMode();
+        });
+        nameEditWrap.addView(checkBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        container.addView(nameEditWrap);
+        return container;
+    }
+
+    private void enterNameEditMode() {
+        editingName = true;
+        deviceName.setText(savedDeviceName);
+        nameDisplayWrap.setVisibility(View.GONE);
+        nameEditWrap.setVisibility(View.VISIBLE);
+        deviceName.requestFocus();
+        deviceName.setSelection(deviceName.getText().length());
+    }
+
+    private void exitNameEditMode() {
+        editingName = false;
+        nameDisplayText.setText(savedDeviceName);
+        nameEditWrap.setVisibility(View.GONE);
+        nameDisplayWrap.setVisibility(View.VISIBLE);
+    }
+
+    private void handleCloseSettings() {
+        if (editingName && deviceName != null) {
+            String draft = deviceName.getText().toString().trim();
+            if (!draft.equals(savedDeviceName)) {
+                new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                        .setTitle("未保存的手机名称")
+                        .setMessage("你修改了手机名称但尚未保存，是否先保存？")
+                        .setPositiveButton("保存并退出", (d, w) -> {
+                            if (saveName()) finish();
+                        })
+                        .setNeutralButton("放弃修改", (d, w) -> finish())
+                        .setNegativeButton("继续编辑", null)
+                        .show();
+                return;
+            }
+        }
+        finish();
+    }
+
+    private LinearLayout groupCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(ThemePalette.isFlClashGlassStyle(this)
+                ? ThemePalette.getGlassPlatterBg(this) : ThemePalette.getCardBg(this));
+        d.setCornerRadius(dp(14));
+        d.setStroke(1, ThemePalette.getCardStroke(this));
+        card.setBackground(d);
+        card.setClipToOutline(true);
+        return card;
+    }
+
+    private View groupDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(ThemePalette.getCardStroke(this));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 1);
+        lp.setMargins(dp(14), 0, dp(14), 0);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private LinearLayout groupChoiceRow(String title, String value) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        row.setMinimumHeight(dp(54));
+        row.setClickable(true);
+        row.setFocusable(true);
+        TextView titleView = text(title, 15, false);
+        titleView.setSingleLine(true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, -2);
+        titleLp.rightMargin = dp(12);
+        TextView valueView = text(value, 13, false);
+        valueView.setTextColor(ThemePalette.getTextSecondary(this));
+        valueView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        valueView.setMaxLines(2);
+        valueView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(titleView, titleLp);
+        row.addView(valueView, new LinearLayout.LayoutParams(0, -2, 1));
+        return row;
     }
 
     private void showThemeStyleDialog() {
-        String[] options = {"经典纯色", "通透玻璃（推荐）"};
-        int current = ThemePalette.getThemeStyle(this) == ThemePalette.THEME_STYLE_FLCLASH_GLASS ? 1 : 0;
+        String[] options = {"拟态", "玻璃"};
+        int current = ThemePalette.isFlClashGlassStyle(this) ? 1 : 0;
         liveQuickMenu.show(styleRowView, options, current, which -> {
             ThemePalette.setThemeStyle(this, which == 1
                     ? ThemePalette.THEME_STYLE_FLCLASH_GLASS
@@ -264,7 +426,7 @@ public final class SettingsActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (liveQuickMenu != null && liveQuickMenu.close()) return;
-        super.onBackPressed();
+        handleCloseSettings();
     }
 
     @Override protected void onStop() {
@@ -488,13 +650,15 @@ public final class SettingsActivity extends Activity {
                 title, pct, OnlineService.getAutoLiveDuration(this), tier.title));
     }
 
-    private void saveName() {
+    private boolean saveName() {
         String value = deviceName.getText().toString().trim();
-        if (value.isEmpty()) { toast("名称不能为空"); return; }
-        if (value.length() > 30) { toast("名称最多 30 个字"); return; }
+        if (value.isEmpty()) { toast("名称不能为空"); return false; }
+        if (value.length() > 30) { toast("名称最多 30 个字"); return false; }
+        savedDeviceName = value;
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("deviceName", value).apply();
         DiagnosticLog.write(this, "device_name_saved", value);
         toast("已保存，电脑端会自动刷新");
+        return true;
     }
 
     private void showCleanupPicker(boolean editingMove) {
@@ -574,6 +738,9 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (strategyValueText != null) {
+            strategyValueText.setText(RemoteRelayProfile.formatEffectiveRouteSummary(this));
+        }
         UpdateChecker.reportDownloadProblem(this);
         startService(new Intent(this, OnlineService.class)
                 .setAction(OnlineService.ACTION_REFRESH_STATUS));
@@ -724,10 +891,72 @@ public final class SettingsActivity extends Activity {
     }
 
     private TextView label(String value) {
-        TextView v = text(value, 14, true);
+        TextView v = text(value, 13, true);
         v.setTextColor(ThemePalette.getTextSecondary(this));
-        v.setPadding(0, 0, 0, dp(7));
+        v.setPadding(dp(4), dp(14), 0, dp(6));
         return v;
+    }
+
+    private android.graphics.drawable.Drawable buildLinearChevronBackIcon(int color) {
+        int px = Math.max(22, dp(22));
+        float s = px / 24f;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setColor(color);
+        p.setStrokeWidth(1.6f * s);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        android.graphics.Path path = new android.graphics.Path();
+        path.moveTo(15f * s, 5f * s);
+        path.lineTo(8f * s, 12f * s);
+        path.lineTo(15f * s, 19f * s);
+        c.drawPath(path, p);
+        return new android.graphics.drawable.BitmapDrawable(getResources(), bmp);
+    }
+
+    private android.graphics.drawable.Drawable buildLinearEditIcon(int color) {
+        int px = Math.max(18, dp(18));
+        float s = px / 24f;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setColor(color);
+        p.setStrokeWidth(1.6f * s);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        android.graphics.Path path = new android.graphics.Path();
+        path.moveTo(4f * s, 20f * s);
+        path.lineTo(8f * s, 19f * s);
+        path.lineTo(20f * s, 7f * s);
+        path.lineTo(16f * s, 3f * s);
+        path.lineTo(4f * s, 15f * s);
+        path.close();
+        path.moveTo(14f * s, 5f * s);
+        path.lineTo(18f * s, 9f * s);
+        c.drawPath(path, p);
+        return new android.graphics.drawable.BitmapDrawable(getResources(), bmp);
+    }
+
+    private android.graphics.drawable.Drawable buildLinearCheckIcon(int color) {
+        int px = Math.max(20, dp(20));
+        float s = px / 24f;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setColor(color);
+        p.setStrokeWidth(1.8f * s);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        android.graphics.Path path = new android.graphics.Path();
+        path.moveTo(4f * s, 12f * s);
+        path.lineTo(9f * s, 17f * s);
+        path.lineTo(20f * s, 6f * s);
+        c.drawPath(path, p);
+        return new android.graphics.drawable.BitmapDrawable(getResources(), bmp);
     }
 
     private LinearLayout cleanupRow(String title, int hours) {
@@ -793,9 +1022,8 @@ public final class SettingsActivity extends Activity {
             super(SettingsActivity.this);
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(14), dp(10), dp(14), dp(10));
-            setMinimumHeight(dp(72));
-            setBackground(round(ThemePalette.getCardBg(SettingsActivity.this), 16));
+            setPadding(dp(14), dp(11), dp(14), dp(11));
+            setMinimumHeight(dp(56));
             copy = new LinearLayout(SettingsActivity.this);
             copy.setOrientation(VERTICAL);
             TextView titleView = text(title, 15, false);
@@ -805,13 +1033,15 @@ public final class SettingsActivity extends Activity {
             detailView.setMaxLines(2);
             copy.addView(titleView, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
-            detailParams.setMargins(0, dp(3), 0, 0);
-            copy.addView(detailView, detailParams);
+            detailParams.setMargins(0, dp(2), 0, 0);
+            if (detail != null && !detail.isEmpty()) {
+                copy.addView(detailView, detailParams);
+            }
             addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
 
             control = new IOSSwitch();
             control.setChecked(checked);
-            LinearLayout.LayoutParams controlParams = new LinearLayout.LayoutParams(dp(56), dp(40));
+            LinearLayout.LayoutParams controlParams = new LinearLayout.LayoutParams(dp(44), dp(26));
             controlParams.setMargins(dp(12), 0, 0, 0);
             addView(control, controlParams);
             setOnClickListener(v -> control.toggle());
@@ -894,10 +1124,10 @@ public final class SettingsActivity extends Activity {
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             float density = getResources().getDisplayMetrics().density;
-            float left = 2f * density;
-            float top = 4f * density;
-            float right = getWidth() - 2f * density;
-            float bottom = getHeight() - 4f * density;
+            float left = 0f;
+            float top = 0f;
+            float right = getWidth();
+            float bottom = getHeight();
             float radius = (bottom - top) / 2f;
             track.set(left, top, right, bottom);
 

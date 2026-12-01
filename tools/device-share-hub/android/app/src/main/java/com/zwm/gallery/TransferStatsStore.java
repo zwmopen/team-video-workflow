@@ -49,16 +49,21 @@ public final class TransferStatsStore {
     }
 
     public static synchronized JSONObject localSnapshot(Context context) {
+        return localMonthSnapshot(context, utcKey("yyyy-MM"));
+    }
+
+    public static synchronized JSONObject localMonthSnapshot(Context context, String yyyyMM) {
         try {
             SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             JSONObject root = new JSONObject(prefs.getString("data", "{}"));
             JSONObject out = new JSONObject();
             String dayKey = utcKey("yyyy-MM-dd");
-            String monthKey = utcKey("yyyy-MM");
+            String monthKey = (yyyyMM == null || yyyyMM.trim().isEmpty()) ? utcKey("yyyy-MM") : yyyyMM.trim();
             JSONObject today = root.optJSONObject("day:" + dayKey);
             JSONObject month = root.optJSONObject("month:" + monthKey);
             out.put("today", today == null ? new JSONObject() : today);
             out.put("month", month == null ? new JSONObject() : month);
+            out.put("period", monthKey);
             return out;
         } catch (Exception e) {
             return new JSONObject();

@@ -60,16 +60,19 @@ final class RemoteRelayClient {
                             token: session.token, body: inventory, workspaceId: session.workspaceId)
     }
 
-    static func inbox(_ session: Session) throws -> [[String: Any]] {
+    static func inbox(_ session: Session, defaults: UserDefaults = .standard,
+                    transport: URLSession? = nil) throws -> [[String: Any]] {
+        guard TransferChannelPreferences.isEnabled(.r2, defaults: defaults) else { return [] }
         let response = try requestJSON(url: "\(session.endpoint)/v1/inbox", method: "GET",
                                        token: session.token, body: nil,
-                                       workspaceId: session.workspaceId)
+                                       workspaceId: session.workspaceId, transport: transport)
         return response["transfers"] as? [[String: Any]] ?? []
     }
 
     /// Creates the WebRTC signaling session; file bytes never go through these calls.
     static func createP2PSession(_ session: Session, recipientDeviceId: String,
                                  transferId: String? = nil) throws -> [String: Any] {
+        guard TransferChannelPreferences.isEnabled(.p2p) else { throw RemoteRelayError.remote("P2P 通道已关闭") }
         guard isSafeId(recipientDeviceId) else { throw RemoteRelayError.invalidPeerId }
         var body: [String: Any] = [
             "recipientDeviceId": recipientDeviceId,
@@ -89,6 +92,7 @@ final class RemoteRelayClient {
     }
 
     static func p2pSession(_ session: Session, sessionId: String) throws -> [String: Any] {
+        guard TransferChannelPreferences.isEnabled(.p2p) else { throw RemoteRelayError.remote("P2P 通道已关闭") }
         guard isSafeId(sessionId) else { throw RemoteRelayError.invalidP2PSessionId }
         let response = try requestJSON(
             url: "\(session.endpoint)/v1/p2p/sessions/\(sessionId)", method: "GET",
@@ -100,15 +104,18 @@ final class RemoteRelayClient {
         return p2p
     }
 
-    static func p2pSessions(_ session: Session) throws -> [[String: Any]] {
+    static func p2pSessions(_ session: Session, defaults: UserDefaults = .standard,
+                    transport: URLSession? = nil) throws -> [[String: Any]] {
+        guard TransferChannelPreferences.isEnabled(.p2p, defaults: defaults) else { return [] }
         let response = try requestJSON(url: "\(session.endpoint)/v1/p2p/sessions", method: "GET",
                                        token: session.token, body: nil,
-                                       workspaceId: session.workspaceId)
+                                       workspaceId: session.workspaceId, transport: transport)
         return response["sessions"] as? [[String: Any]] ?? []
     }
 
     static func sendP2PSignal(_ session: Session, sessionId: String, type: String,
                               data: [String: Any]) throws {
+        guard TransferChannelPreferences.isEnabled(.p2p) else { throw RemoteRelayError.remote("P2P 通道已关闭") }
         guard isSafeId(sessionId), !type.isEmpty else {
             throw RemoteRelayError.invalidP2PSessionId
         }
@@ -128,6 +135,7 @@ final class RemoteRelayClient {
     }
 
     static func transfer(_ session: Session, transferId: String) throws -> [String: Any] {
+        guard TransferChannelPreferences.isEnabled(.r2) else { throw RemoteRelayError.remote("R2 通道已关闭") }
         guard isSafeId(transferId) else { throw RemoteRelayError.invalidTransferId }
         let response = try requestJSON(
             url: "\(session.endpoint)/v1/transfers/\(transferId)", method: "GET",
@@ -202,6 +210,7 @@ final class RemoteRelayClient {
     static func downloadObject(_ session: Session, transferId: String, index: Int,
                                destination: URL, expectedBytes: Int64,
                                expectedSha256: String) throws {
+        guard TransferChannelPreferences.isEnabled(.r2) else { throw RemoteRelayError.remote("R2 通道已关闭") }
         guard isSafeId(transferId), index >= 0, expectedBytes > 0,
               expectedSha256.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil else {
             throw RemoteRelayError.invalidTask
@@ -215,6 +224,19 @@ final class RemoteRelayClient {
         )
     }
 
+    private static func monitorR2(_ task: URLSessionTask) throws -> NSObjectProtocol {
+        let center = NotificationCenter.default
+        let observer = center.addObserver(forName: TransferChannelPreferences.didChange, object: nil, queue: nil) { _ in
+            if !TransferChannelPreferences.isEnabled(.r2) { task.cancel() }
+        }
+        guard TransferChannelPreferences.isEnabled(.r2) else {
+            center.removeObserver(observer)
+            task.cancel()
+            throw RemoteRelayError.remote("R2 通道已关闭")
+        }
+        return observer
+    }
+
     static func downloadWithRangeAndVerify(urlString: String, session: Session,
                                            destination: URL, expectedBytes: Int64,
                                            expectedSha256: String?) throws {
@@ -226,6 +248,7 @@ final class RemoteRelayClient {
         let temporary = destination.appendingPathExtension("part")
 
         for attempt in 1...3 {
+            guard TransferChannelPreferences.isEnabled(.r2) else { throw RemoteRelayError.remote("R2 通道已关闭") }
             var existingLen: Int64 = 0
             if let attrs = try? FileManager.default.attributesOfItem(atPath: temporary.path),
                let sz = attrs[.size] as? NSNumber {
@@ -261,6 +284,8 @@ final class RemoteRelayClient {
                 responseError = error
                 semaphore.signal()
             }
+            let observer = try monitorR2(task)
+            defer { NotificationCenter.default.removeObserver(observer) }
             task.resume()
             if semaphore.wait(timeout: .now() + objectTimeout + 15) == .timedOut {
                 task.cancel()
@@ -355,13 +380,24 @@ final class RemoteRelayClient {
                                token: session.token, body: nil, workspaceId: session.workspaceId)
     }
 
+    static func fetchStats(_ session: Session, month: String) throws -> [String: Any] {
+        guard month.utf8.count == 7,
+              month.range(of: #"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil else {
+            throw RemoteRelayError.invalidURL
+        }
+        return try requestJSON(url: "\(session.endpoint)/v1/stats?month=\(month)", method: "GET",
+                               token: session.token, body: nil, workspaceId: session.workspaceId)
+    }
+
     static func fetchCatalogManifest(_ session: Session) throws -> [String: Any] {
+        guard TransferChannelPreferences.isEnabled(.r2) else { throw RemoteRelayError.remote("R2 通道已关闭") }
         return try requestJSON(url: "\(session.endpoint)/v1/catalog", method: "GET",
                                token: session.token, body: nil, workspaceId: session.workspaceId,
                                responseLimit: 16 * 1024 * 1024)
     }
 
     static func downloadCatalogThumb(_ session: Session, thumbKey: String) throws -> Data {
+        guard TransferChannelPreferences.isEnabled(.r2) else { throw RemoteRelayError.remote("R2 通道已关闭") }
         guard let url = URL(string: "\(session.endpoint)/v1/catalog/thumbs/\(thumbKey)") else {
             throw RemoteRelayError.invalidURL
         }
@@ -372,11 +408,14 @@ final class RemoteRelayClient {
         let sem = DispatchSemaphore(value: 0)
         var outData: Data?
         var status = 0
-        urlSession.dataTask(with: request) { data, response, _ in
+        let task = urlSession.dataTask(with: request) { data, response, _ in
             outData = data
             status = (response as? HTTPURLResponse)?.statusCode ?? 0
             sem.signal()
-        }.resume()
+        }
+        let observer = try monitorR2(task)
+        defer { NotificationCenter.default.removeObserver(observer) }
+        task.resume()
         if sem.wait(timeout: .now() + readTimeout + 5) == .timedOut {
             throw RemoteRelayError.endpointUnavailable
         }
@@ -391,6 +430,7 @@ final class RemoteRelayClient {
     }
 
     static func pullCatalogOriginal(_ session: Session, workId: String, fileName: String, destination: URL) throws {
+        guard TransferChannelPreferences.isEnabled(.r2) else { throw RemoteRelayError.remote("R2 通道已关闭") }
         let created = try requestJSON(url: "\(session.endpoint)/v1/catalog/pull", method: "POST",
                                       token: session.token,
                                       body: ["workId": workId, "fileName": fileName],
@@ -421,7 +461,7 @@ final class RemoteRelayClient {
             throw RemoteRelayError.remote("等待电脑上传高清原图超时：45 秒内电脑端仍未就绪")
         }
         if let size = try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-            TransferUsageHistory.shared.record(bytes: Int64(size), channel: .cloud)
+            TransferUsageHistory.shared.record(bytes: Int64(size), channel: .r2)
         }
         _ = try? requestJSON(url: "\(session.endpoint)/v1/catalog/pulls/\(pullId)/ack",
                              method: "POST", token: session.token, body: [:],
@@ -458,11 +498,12 @@ final class RemoteRelayClient {
 
     private static func requestJSON(url: String, method: String, token: String?,
                                    body: [String: Any]?, workspaceId: String? = nil,
-                                   responseLimit: Int = maxResponseBytes) throws -> [String: Any] {
+                                   responseLimit: Int = maxResponseBytes, transport: URLSession? = nil) throws -> [String: Any] {
         guard let requestURL = URL(string: url) else { throw RemoteRelayError.invalidURL }
+        let selectedConnectTimeout = token == nil ? (TransferChannelPreferences.configuredTimeout(for: .r2) ?? connectTimeout) : connectTimeout
         var request = URLRequest(url: requestURL,
                                  cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: token == nil ? connectTimeout : readTimeout)
+                                 timeoutInterval: token == nil ? selectedConnectTimeout : readTimeout)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token = token, !token.isEmpty {
@@ -480,14 +521,14 @@ final class RemoteRelayClient {
         var responseData = Data()
         var responseStatus = 0
         var responseError: Error?
-        let task = urlSession.dataTask(with: request) { data, response, error in
+        let task = (transport ?? urlSession).dataTask(with: request) { data, response, error in
             responseData = data ?? Data()
             responseStatus = (response as? HTTPURLResponse)?.statusCode ?? 0
             responseError = error
             semaphore.signal()
         }
         task.resume()
-        let waitDeadline: DispatchTime = .now() + connectTimeout + readTimeout + 15
+        let waitDeadline: DispatchTime = .now() + selectedConnectTimeout + readTimeout + 15
         // 【DSH-118】同上：这一条是**所有中继 JSON 请求**的公共出口，
         // 无超时会把整个 relay 链路（列目录 / 取状态 / 提交）拖成假死。
         if semaphore.wait(timeout: waitDeadline) == .timedOut {
