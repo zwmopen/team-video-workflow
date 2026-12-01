@@ -2370,18 +2370,16 @@ public final class OnlineGalleryClient {
     public func reportTransferStats(channel: String, bytes: Int, objects: Int) {
         let baseUrl = resolveBaseUrl()
         guard let url = URL(string: "\(baseUrl)/api/online/transfer-stats/report") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 4
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = [
+        let payload: [String: Any] = [
             "deviceId": DeviceIdentity.id,
             "deviceName": DeviceIdentity.name,
             "channel": channel,
             "bytes": max(0, bytes),
             "objects": max(0, objects)
         ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var req = galleryRead(url, body: body)
+        req.timeoutInterval = 4
         session.dataTask(with: galleryTimedRequest(req)) { _, _, _ in }.resumeGalleryDirect()
     }
 

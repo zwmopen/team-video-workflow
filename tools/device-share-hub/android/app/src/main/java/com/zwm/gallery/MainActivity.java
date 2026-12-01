@@ -922,12 +922,27 @@ public final class MainActivity extends Activity {
                 }
             }
         });
+        final int dragSlopPx = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        final float[] scrollDragDownY = new float[]{Float.NaN};
+        contentScroll.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                scrollDragDownY[0] = event.getY();
+            } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                if (!Float.isNaN(scrollDragDownY[0])
+                        && Math.abs(event.getY() - scrollDragDownY[0]) > dragSlopPx
+                        && searchInput != null && searchInput.isFocused()) {
+                    hideKeyboard(searchInput);
+                    searchInput.clearFocus();
+                }
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                scrollDragDownY[0] = Float.NaN;
+            }
+            return false;
+        });
         contentScroll.getViewTreeObserver().addOnScrollChangedListener(() -> {
             noteUserTouch();   // DSH-111：用户正在翻列表，自动刷新先等 8 秒
-            if (searchInput != null && searchInput.isFocused()) {
-                hideKeyboard(searchInput);
-                searchInput.clearFocus();
-            }
         });
         contentScroll.addView(root);
         FrameLayout contentFrame = new FrameLayout(this);
@@ -5436,7 +5451,10 @@ public final class MainActivity extends Activity {
 
         StringBuilder detail = new StringBuilder();
         // Source and production date are shown from the explicit label projection only.
-        detail.append(work.imageCountText);
+        String countText = (work.imageCountText != null && !work.imageCountText.trim().isEmpty())
+                ? work.imageCountText.trim()
+                : (Math.max(0, work.imageCount) + "图");
+        detail.append(countText);
 
         if ("compare".equals(currentViewMode)) {
             if (work.similarityTag != null && !work.similarityTag.isEmpty()) {

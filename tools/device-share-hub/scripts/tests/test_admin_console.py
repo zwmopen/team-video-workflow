@@ -359,6 +359,64 @@ class TestAdminConsoleEndToEnd(unittest.TestCase):
         self.assertEqual(admin_console.normalize_permission({}), "unconfirmed")
         self.assertEqual(admin_console.normalize_permission(None), "unconfirmed")
 
+    def test_large_nested_folder_transfer_preserves_hierarchy_and_splits_batches(self):
+        """大目录直传自动打包为多个不超过上限的 ZIP 批次，保留完整子目录结构且全部提交落盘。"""
+        import zipfile
+
+        phone_srv = _MockPhoneV2Server()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hr_dir = tmp_path / "行政HR资料"
+            (hr_dir / "001.制度").mkdir(parents=True)
+            (hr_dir / "002.方案" / "子目录").mkdir(parents=True)
+            (hr_dir / "001.制度" / "制度A.pdf").write_bytes(b"%PDF-1.4-A-" + b"x" * 900)
+            (hr_dir / "002.方案" / "子目录" / "方案B.pptx").write_bytes(b"PK-PPTX-B-" + b"y" * 900)
+            (hr_dir / "HR产线资料库").mkdir()
+            (hr_dir / "HR产线资料库" / "ignore.md").write_text("skip", encoding="utf-8")
+            (hr_dir / "001.制度" / "~$lock.doc").write_text("lock", encoding="utf-8")
+
+            log = admin_console.AdminEventLog(tmp_path / "events.jsonl")
+            # Force 2 batches by setting max_zip_batch_bytes=1200
+            mgr = admin_console.TransferQueueManager(
+                log,
+                tmp_path / "staging",
+                max_zip_batch_bytes=1200,
+                max_zip_batch_files=10,
+            )
+            specs = mgr.collect_local_file_specs(
+                [str(hr_dir)],
+                exclude_dirs=["HR产线资料库"],
+            )
+            rels = sorted(s["relName"] for s in specs)
+            self.assertEqual(
+                rels,
+                ["行政HR资料/001.制度/制度A.pdf", "行政HR资料/002.方案/子目录/方案B.pptx"],
+            )
+            task = mgr.enqueue_transfer(
+                [{"deviceId": "huawei_test", "displayName": "华为手机", "ip": "127.0.0.1", "port": phone_srv.port}],
+                specs,
+                channel="LAN",
+                pack_zip=True,
+            )
+            tid = task["taskId"]
+            for _ in range(60):
+                cur = next(x for x in mgr.list_tasks() if x["taskId"] == tid)
+                if cur["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(cur["status"], "completed", msg=cur.get("error"))
+            self.assertEqual(cur["batchCount"], 2)
+            self.assertEqual(len(phone_srv.tasks), 2)
+            self.assertTrue(all(v["committed"] for v in phone_srv.tasks.values()))
+
+            extracted_names = []
+            for idx, fobj in enumerate(phone_srv.files.values()):
+                zp = tmp_path / f"recv_{idx}.zip"
+                zp.write_bytes(fobj["bytes"])
+                with zipfile.ZipFile(zp, "r") as zf:
+                    extracted_names.extend(zf.namelist())
+            self.assertEqual(sorted(extracted_names), rels)
+        phone_srv.close()
 
 if __name__ == "__main__":
     unittest.main()

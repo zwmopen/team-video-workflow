@@ -8966,6 +8966,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return
             target_ids = list(req.get("targetIds") or [])
             files = list(req.get("files") or [])
+            local_paths = list(req.get("paths") or [])
+            exclude_dirs = list(req.get("excludeDirs") or [])
+            exclude_files = list(req.get("excludeFiles") or [])
             channel = str(req.get("channel") or "LAN").strip().upper()
             if channel != "LAN":
                 return self.send_json(400, {"ok": False, "error": "此入口目前只支持局域网传送；没有改走其他通道"})
@@ -8978,7 +8981,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "所选设备当前不在线或不存在"})
             staging = Path(os.environ.get("DSH_GALLERY_STAGING_DIR") or (gallery_settings.APP_DIR / "staging")) / uuid.uuid4().hex[:10]
             staging.mkdir(parents=True, exist_ok=True)
+            mgr = self._transfer_queue()
             specs = []
+            if local_paths:
+                specs.extend(mgr.collect_local_file_specs(local_paths, exclude_dirs=exclude_dirs, exclude_files=exclude_files))
             for idx, item in enumerate(files):
                 rel = str(item.get("relName") or item.get("name") or f"file_{idx}").replace("\\", "/").lstrip("/")
                 safe_parts = [p for p in rel.split("/") if p and p not in (".", "..")]
@@ -8992,7 +8998,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     dst.write_bytes(raw)
                     specs.append({"name": dst.name, "relName": rel_clean, "path": str(dst), "size": len(raw)})
             try:
-                task = self._transfer_queue().enqueue_transfer(targets, specs, channel=channel, text=str(req.get("text") or ""))
+                has_dir = any(Path(str(p)).is_dir() for p in local_paths)
+                pack_zip = bool(req.get("packZip")) or has_dir or (len(specs) > 1 and any("/" in str(s.get("relName") or "") for s in specs))
+                task = mgr.enqueue_transfer(targets, specs, channel=channel, text=str(req.get("text") or ""), pack_zip=pack_zip)
                 return self.send_json(200, {"ok": True, "task": task})
             except ValueError as exc:
                 return self.send_json(400, {"ok": False, "error": str(exc)})

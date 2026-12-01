@@ -117,6 +117,7 @@ const LOG_CAT_LABEL={device:'设备',transfer:'传送',change:'修改',runtime:'
 
 let tab=0,openId='',grid=true,query='',selected=new Set(),logCat='all',logQuery='',adv=false;
 let pendingFiles=[]; // [{name, relName, file}]
+let pendingPaths=[]; // [localDirPath]
 let devices=[],transfers=[],logs=[],settings={},serviceInfo={ok:true,port:45835,ip:'127.0.0.1',totalWorks:0,profile:'folders'};
 let busyKeys=new Set(),backupPreview=null,backupRaw=null;
 
@@ -275,13 +276,28 @@ async function collectDataTransfer(dt){
 }
 
 function takeFileList(fileList){
+  pendingPaths=[];
   pendingFiles=Array.from(fileList||[]).map(f=>({name:f.name,relName:f.webkitRelativePath||f.name,file:f}));
   render();
+}
+
+async function pickLargeFolder(){
+  try{
+    const res=await api('/api/admin/pick-folder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({current:pendingPaths[0]||settings.root||''})});
+    if(res.selected){
+      pendingFiles=[];
+      pendingPaths=[res.selected];
+      render();
+    }
+  }catch(err){
+    toast('选择目录失败：'+err.message);
+  }
 }
 
 async function dropOnCommon(e){
   e.preventDefault();
   e.currentTarget.classList.remove('dragover');
+  pendingPaths=[];
   pendingFiles=await collectDataTransfer(e.dataTransfer);
   render();
 }
@@ -291,6 +307,7 @@ async function dropOnDevice(e,deviceId){
   e.currentTarget.classList.remove('dragover');
   const dropped=await collectDataTransfer(e.dataTransfer);
   if(!dropped.length)return;
+  pendingPaths=[];
   pendingFiles=dropped;
   selected=new Set([deviceId]);
   await sendFilesToSelected();
@@ -304,24 +321,33 @@ function formatBytes(n){
 }
 
 async function sendFilesToSelected(){
-  if(!pendingFiles.length||!selected.size)return;
+  if((!pendingFiles.length&&!pendingPaths.length)||!selected.size)return;
   const targets=[...selected];
   const filesPayload=[];
   try{
-    for(const item of pendingFiles){
-      const buf=await item.file.arrayBuffer();
-      const bytes=new Uint8Array(buf);
-      let bin='';
-      for(let i=0;i<bytes.length;i+=8192){bin+=String.fromCharCode(...bytes.subarray(i,i+8192))}
-      filesPayload.push({name:item.name,relName:item.relName,size:item.file.size,dataB64:btoa(bin)});
+    if(pendingPaths.length){
+      await api('/api/admin/transfers/send',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({targetIds:targets,paths:pendingPaths,channel:'LAN'})
+      });
+    }else{
+      for(const item of pendingFiles){
+        const buf=await item.file.arrayBuffer();
+        const bytes=new Uint8Array(buf);
+        let bin='';
+        for(let i=0;i<bytes.length;i+=8192){bin+=String.fromCharCode(...bytes.subarray(i,i+8192))}
+        filesPayload.push({name:item.name,relName:item.relName,size:item.file.size,dataB64:btoa(bin)});
+      }
+      await api('/api/admin/transfers/send',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({targetIds:targets,files:filesPayload,channel:'LAN'})
+      });
     }
-    await api('/api/admin/transfers/send',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({targetIds:targets,files:filesPayload,channel:'LAN'})
-    });
     toast('已加入传送队列（'+targets.length+' 台设备）');
     pendingFiles=[];
+    pendingPaths=[];
     await loadState(false);
   }catch(err){
     toast('发起传送失败：'+err.message);
@@ -354,13 +380,13 @@ function updateTransferDOM(){
   if($('count'))$('count').textContent='已选 '+selected.size+' 台';
   if($('send')){
     $('send').textContent='发送至已选设备 ('+selected.size+')';
-    $('send').disabled=!pendingFiles.length||!selected.size;
+    $('send').disabled=(!pendingFiles.length&&!pendingPaths.length)||!selected.size;
   }
 }
 
 function transfer(){
   const onlineCount=devices.filter(d=>d.online).length;
-  const fileText=pendingFiles.length?(pendingFiles.slice(0,3).map(f=>f.relName).join('、')+(pendingFiles.length>3?' 等 '+pendingFiles.length+' 项':'')):'尚未选择文件';
+  const fileText=pendingPaths.length?('本机目录（直传分批打包）：'+pendingPaths[0]):(pendingFiles.length?(pendingFiles.slice(0,3).map(f=>f.relName).join('、')+(pendingFiles.length>3?' 等 '+pendingFiles.length+' 项':'')):'尚未选择文件');
   const queueHtml=transfers.length?transfers.map(t=>{
     const targetsTxt=(t.targets||[]).map(x=>x.name).join('、');
     const stLabel=t.status==='completed'?'已完成':t.status==='failed'?('失败：'+(t.error||'未知错误')):t.status==='cancelled'?'已取消':t.status==='running'?'传送中':'排队中';
@@ -368,7 +394,7 @@ function transfer(){
     return '<div class="card" style="padding:10px 12px"><div class="row">'+ic('file')+'<div class="spacer"><b>'+E(t.fileName)+'</b><p class="muted">'+E(targetsTxt)+' · '+E(t.channel||'LAN')+' · '+formatBytes(t.totalBytes||0)+spd+' · '+E(stLabel)+'</p><div class="bar"><i style="width:'+Math.min(100,t.progressPct||0)+'%;'+(t.status==='failed'?'background:var(--red)':'')+'"></i></div></div><b>'+(t.progressPct||0)+'%</b>'+(t.status==='running'||t.status==='queued'?'<button style="padding:5px 9px" onclick="cancelTask('+E(JSON.stringify(String(t.taskId)))+')">取消</button>':(t.status==='failed'||t.status==='cancelled'?'<button style="padding:5px 9px" onclick="retryTask('+E(JSON.stringify(String(t.taskId)))+')">重试</button>':''))+'</div></div>';
   }).join(''):'<div class="drop" style="min-height:95px"><small>暂无传送任务，可拖入文件或拖到右侧设备</small></div>';
 
-  return '<div class="row"><h2>文件传送</h2><span class="spacer"></span><small>'+onlineCount+' 台设备在线</small><button style="padding:5px 10px" onclick="loadState(true)">扫描设备</button></div><div class="transfer"><div><div class="drop" ondragover="event.preventDefault();this.classList.add(\'dragover\')" ondragleave="this.classList.remove(\'dragover\')" ondrop="dropOnCommon(event)">'+ic('upload')+'<b>拖入文件</b><small>支持文件或文件夹</small><div class="row"><button class="pill" onclick="$(\'pick\').click()">选择文件</button><button class="pill" onclick="$(\'pickDir\').click()">选文件夹</button></div><input id="pick" type="file" multiple hidden onchange="takeFileList(this.files)"><input id="pickDir" type="file" webkitdirectory directory multiple hidden onchange="takeFileList(this.files)"><small>'+E(fileText)+'</small></div><p class="muted" style="margin:10px 0">选择右侧设备后发送，或直接拖到设备卡片</p><button id="send" style="width:100%" '+(!pendingFiles.length||!selected.size?'disabled':'')+' onclick="sendFilesToSelected()">发送至已选设备 ('+selected.size+')</button></div><div><div class="row"><b>在线设备</b><span class="spacer"></span><button class="'+(grid?'selected':'')+'" onclick="grid=true;render()">'+ic('grid')+'</button><button class="'+(!grid?'selected':'')+'" onclick="grid=false;render()">'+ic('list')+'</button></div><input style="width:100%;margin:9px 0" placeholder="搜索设备" value="'+E(query)+'" oninput="query=this.value;updateTransferDOM()"><div class="row" style="margin-bottom:7px"><button onclick="selectAll()">全选 / 取消全选</button><span class="spacer"></span><small id="count">已选 '+selected.size+' 台</small></div><div id="devices" class="devices '+(!grid?'list':'')+'">'+deviceCardsHtml()+'</div></div></div><div class="sep"></div><div class="row"><b>传送队列</b><span class="spacer"></span><small>'+(transfers.length?transfers.length+' 条记录':'暂无传送任务')+'</small></div><div style="margin-top:12px">'+queueHtml+'</div>';
+  return '<div class="row"><h2>文件传送</h2><span class="spacer"></span><small>'+onlineCount+' 台设备在线</small><button style="padding:5px 10px" onclick="loadState(true)">扫描设备</button></div><div class="transfer"><div><div class="drop" ondragover="event.preventDefault();this.classList.add(\'dragover\')" ondragleave="this.classList.remove(\'dragover\')" ondrop="dropOnCommon(event)">'+ic('upload')+'<b>拖入文件</b><small>支持文件或大文件夹（自动分批保留目录）</small><div class="row"><button class="pill" onclick="$(\'pick\').click()">选择文件</button><button class="pill" onclick="$(\'pickDir\').click()">选文件夹</button><button class="pill" onclick="pickLargeFolder()">选本机大目录</button></div><input id="pick" type="file" multiple hidden onchange="takeFileList(this.files)"><input id="pickDir" type="file" webkitdirectory directory multiple hidden onchange="takeFileList(this.files)"><small>'+E(fileText)+'</small></div><p class="muted" style="margin:10px 0">选择右侧设备后发送，或直接拖到设备卡片</p><button id="send" style="width:100%" '+((!pendingFiles.length&&!pendingPaths.length)||!selected.size?'disabled':'')+' onclick="sendFilesToSelected()">发送至已选设备 ('+selected.size+')</button></div><div><div class="row"><b>在线设备</b><span class="spacer"></span><button class="'+(grid?'selected':'')+'" onclick="grid=true;render()">'+ic('grid')+'</button><button class="'+(!grid?'selected':'')+'" onclick="grid=false;render()">'+ic('list')+'</button></div><input style="width:100%;margin:9px 0" placeholder="搜索设备" value="'+E(query)+'" oninput="query=this.value;updateTransferDOM()"><div class="row" style="margin-bottom:7px"><button onclick="selectAll()">全选 / 取消全选</button><span class="spacer"></span><small id="count">已选 '+selected.size+' 台</small></div><div id="devices" class="devices '+(!grid?'list':'')+'">'+deviceCardsHtml()+'</div></div></div><div class="sep"></div><div class="row"><b>传送队列</b><span class="spacer"></span><small>'+(transfers.length?transfers.length+' 条记录':'暂无传送任务')+'</small></div><div style="margin-top:12px">'+queueHtml+'</div>';
 }
 
 async function exportLogs(){
