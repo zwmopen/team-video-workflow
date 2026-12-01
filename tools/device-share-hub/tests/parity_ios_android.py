@@ -556,11 +556,17 @@ def main():
         if len(online_card_window) > 1 else ""
 
     a7_and_split = "bottomActionRow" in and_main
-    a7_and_order = re.search(
-        r"bottomActionRow\.addView\(reset[,\s]"
-        r".*?bottomActionRow\.addView\(copyPath(?:Button)?[,\s]"
-        r".*?bottomActionRow\.addView\(delete[,\s]",
-        and_main, re.DOTALL) is not None
+    a7_and_order = (
+        re.search(
+            r"bottomActionRow\.addView\(reset[,\s]"
+            r".*?bottomActionRow\.addView\(copyPath(?:Button)?[,\s]"
+            r".*?bottomActionRow\.addView\(delete[,\s]",
+            and_main, re.DOTALL) is not None
+        or re.search(
+            r"bIdx\s*==\s*0\s*\?\s*reset\s*:\s*\(\s*bIdx\s*==\s*1\s*\?\s*copyPath(?:Button)?\s*:\s*delete\s*\)"
+            r".*?bottomActionRow\.addView\(target[,\s]",
+            online_card_body, re.DOTALL) is not None
+    )
     # 强校验：onlineWorkCard 内的 platformRow 不再混 reset/delete/copyPathButton（已拆出）
     # 用 split 缩到 onlineWorkCard 窗内，避免命中本地 workCard 的同名 patternRow
     a7_and_no_mix = re.search(

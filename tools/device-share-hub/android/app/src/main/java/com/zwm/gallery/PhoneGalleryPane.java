@@ -251,7 +251,7 @@ final class PhoneGalleryPane {
 
         TextView permTitle = text("授权读取本机相册", 16, true, ThemePalette.getTextPrimary(activity));
         TextView permDesc = text(
-                "在「团队工作相册」内直接浏览本机照片：点击看大图、系统编辑/删除、长按并滑动连选，手机本地 1440P 硬件直出实况图并分享。",
+                "在「工作相册」内直接浏览本机照片：点击看大图、系统编辑/删除、长按并滑动连选，手机本地 1440P 硬件直出实况图并分享。",
                 13, false, ThemePalette.getTextSecondary(activity));
         Button grantBtn = actionBtn("允许读取本机相册", true);
         grantBtn.setOnClickListener(v -> requestGalleryPermission());

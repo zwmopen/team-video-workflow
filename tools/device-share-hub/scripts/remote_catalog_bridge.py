@@ -204,9 +204,9 @@ class LocalTransferStatsStore:
                         days.pop(old_k, None)
             self._save_locked()
 
-    def snapshot(self) -> Dict[str, Any]:
+    def snapshot(self, month_key: Optional[str] = None) -> Dict[str, Any]:
         day_k = time.strftime("%Y-%m-%d", time.gmtime())
-        month_k = time.strftime("%Y-%m", time.gmtime())
+        month_k = month_key or time.strftime("%Y-%m", time.gmtime())
         with self._lock:
             d_devs = self._data.get("deviceDays", {}).get(day_k, {}) or {}
             m_devs = self._data.get("deviceMonths", {}).get(month_k, {}) or {}
@@ -721,9 +721,9 @@ class RemoteCatalogBridge:
             self._last_error = str(exc)
         return self._cached_cloud_stats
 
-    def get_combined_transfer_stats(self) -> Dict[str, Any]:
-        local_snap = self.stats_store.snapshot()
-        cloud = self.fetch_cloud_stats()
+    def get_combined_transfer_stats(self, include_cloud: bool = True, month_key: Optional[str] = None) -> Dict[str, Any]:
+        local_snap = self.stats_store.snapshot(month_key=month_key)
+        cloud = self.fetch_cloud_stats() if include_cloud else None
         merged_by_id: Dict[str, Dict[str, Any]] = {}
         for row in local_snap.get("devices") or []:
             did = str(row.get("deviceId") or "")

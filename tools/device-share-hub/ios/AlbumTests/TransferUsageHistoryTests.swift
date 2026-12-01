@@ -20,5 +20,13 @@ final class TransferUsageHistoryTests: XCTestCase {
         XCTAssertNil(restored.today(at: today).cloud)
         XCTAssertEqual(restored.month(at: today).total, 693)
         XCTAssertEqual(restored.month(at: today).cloud, 333)
+        XCTAssertNil(restored.month(at: today).r2)
+        history.record(bytes: 42, channel: .r2, at: today)
+        history.record(bytes: 33, channel: .p2p, at: yesterday)
+        let month = restored.month(at: today)
+        XCTAssertEqual(month.usb, 120)
+        XCTAssertEqual(month.r2, 42)
+        XCTAssertEqual(month.p2p, 33)
+        XCTAssertEqual(month.total, 768)
     }
 }

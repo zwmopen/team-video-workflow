@@ -3,16 +3,64 @@ package com.zwm.gallery;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+
 /**
- * Persists enrolled Cloudflare workspace certificate profile & selectable cross-network TransportStrategy.
+ * Persists enrolled Cloudflare workspace certificate profile, selectable cross-network
+ * TransportStrategy, V19 per-channel switches/priorities/timeouts, and R2 80% billing lockout.
  */
 public final class RemoteRelayProfile {
     private static final String PREFS = "album_prefs";
     private static final String KEY_PROFILE_JSON = "remoteRelayProfileJson";
     private static final String KEY_STRATEGY = "transportStrategy";
+    private static final String KEY_V19_R2_DEFAULT_OFF_MIGRATED = "v19_r2_default_off_migrated";
+    private static final String KEY_AUTO_ORDER = "v19_auto_channel_order";
+    private static final String KEY_CH_PREFIX = "v19_channel_enabled_";
+    private static final String KEY_TIMEOUT_PREFIX = "v19_channel_timeout_";
+    private static final String KEY_R2_LOCKED_OUT = "v19_r2_locked_out";
+    private static final String KEY_R2_LOCKED_PERIOD = "v19_r2_locked_period";
+    private static final String KEY_R2_LOCK_REASON = "v19_r2_lock_reason";
+    private static final String KEY_R2_POLICY_SNAPSHOT = "v19_r2_policy_snapshot";
     public static final String DEFAULT_ENDPOINT = "https://zwm-device-share-relay.zwmrpg.workers.dev";
+    public static final String ALL_CHANNELS_OFF_MESSAGE = "所有通道均已关闭，无法传送文件";
+
+    public enum Channel {
+        USB("usb", "USB", true, 5),
+        LAN("lan", "局域网", true, 5),
+        P2P("p2p", "P2P", true, 10),
+        R2("r2", "R2 云端", false, 15);
+
+        public final String id;
+        public final String title;
+        public final boolean defaultEnabled;
+        public final int defaultTimeoutSec;
+
+        Channel(String id, String title, boolean defaultEnabled, int defaultTimeoutSec) {
+            this.id = id;
+            this.title = title;
+            this.defaultEnabled = defaultEnabled;
+            this.defaultTimeoutSec = defaultTimeoutSec;
+        }
+
+        public static Channel fromId(String raw) {
+            if (raw != null) {
+                for (Channel ch : values()) {
+                    if (ch.id.equalsIgnoreCase(raw.trim())) return ch;
+                }
+            }
+            return null;
+        }
+    }
 
     public enum TransportStrategy {
         AUTO("auto", "自动选择（推荐）", "USB -> 局域网 -> 远程中继/在线相册"),
@@ -120,6 +168,209 @@ public final class RemoteRelayProfile {
                 .edit()
                 .putString(KEY_STRATEGY, strategy == null ? TransportStrategy.AUTO.id : strategy.id)
                 .apply();
+    }
+
+    public static synchronized void ensureV19DefaultsMigrated(Context context) {
+        if (context == null) return;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_V19_R2_DEFAULT_OFF_MIGRATED, false)) return;
+        SharedPreferences.Editor ed = prefs.edit();
+        ed.putBoolean(KEY_V19_R2_DEFAULT_OFF_MIGRATED, true);
+        if (!prefs.contains(KEY_CH_PREFIX + Channel.USB.id)) ed.putBoolean(KEY_CH_PREFIX + Channel.USB.id, true);
+        if (!prefs.contains(KEY_CH_PREFIX + Channel.LAN.id)) ed.putBoolean(KEY_CH_PREFIX + Channel.LAN.id, true);
+        if (!prefs.contains(KEY_CH_PREFIX + Channel.P2P.id)) ed.putBoolean(KEY_CH_PREFIX + Channel.P2P.id, true);
+        // V19 one-time default-off migration for R2 cost protection; never re-forced after migration.
+        ed.putBoolean(KEY_CH_PREFIX + Channel.R2.id, false);
+        ed.apply();
+    }
+
+    public static boolean isChannelEnabled(Context context, Channel channel) {
+        if (context == null || channel == null) return channel != null && channel.defaultEnabled;
+        ensureV19DefaultsMigrated(context);
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean(KEY_CH_PREFIX + channel.id, channel.defaultEnabled);
+        if (channel == Channel.R2 && isR2LockedOutForPeriod(context, currentUtcPeriod())) {
+            return false;
+        }
+        return enabled;
+    }
+
+    public static boolean setChannelEnabled(Context context, Channel channel, boolean enabled) {
+        if (context == null || channel == null) return false;
+        ensureV19DefaultsMigrated(context);
+        if (channel == Channel.R2 && enabled && !canEnableR2(context, currentUtcPeriod())) {
+            return false;
+        }
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit().putBoolean(KEY_CH_PREFIX + channel.id, enabled);
+        if (channel == Channel.R2 && enabled) {
+            ed.putBoolean(KEY_R2_LOCKED_OUT, false).putString(KEY_R2_LOCK_REASON, "");
+        }
+        ed.apply();
+        return true;
+    }
+
+    public static int getChannelTimeoutSec(Context context, Channel channel) {
+        if (channel == null) return 10;
+        if (context == null) return channel.defaultTimeoutSec;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int raw = prefs.getInt(KEY_TIMEOUT_PREFIX + channel.id, channel.defaultTimeoutSec);
+        return Math.max(3, Math.min(60, raw));
+    }
+
+    public static void setChannelTimeoutSec(Context context, Channel channel, int seconds) {
+        if (context == null || channel == null) return;
+        int clamped = Math.max(3, Math.min(60, seconds));
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(KEY_TIMEOUT_PREFIX + channel.id, clamped).apply();
+    }
+
+    public static List<Channel> defaultAutoOrder() {
+        List<Channel> list = new ArrayList<>(4);
+        list.add(Channel.USB);
+        list.add(Channel.LAN);
+        list.add(Channel.P2P);
+        list.add(Channel.R2);
+        return list;
+    }
+
+    public static List<Channel> getAutoOrder(Context context) {
+        if (context == null) return defaultAutoOrder();
+        String raw = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_AUTO_ORDER, "");
+        LinkedHashSet<Channel> ordered = new LinkedHashSet<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String token : raw.split(",")) {
+                Channel ch = Channel.fromId(token);
+                if (ch != null) ordered.add(ch);
+            }
+        }
+        for (Channel fallback : Channel.values()) ordered.add(fallback);
+        return new ArrayList<>(ordered);
+    }
+
+    public static void setAutoOrder(Context context, List<Channel> order) {
+        if (context == null) return;
+        LinkedHashSet<Channel> clean = new LinkedHashSet<>();
+        if (order != null) {
+            for (Channel ch : order) if (ch != null) clean.add(ch);
+        }
+        for (Channel fallback : Channel.values()) clean.add(fallback);
+        StringBuilder sb = new StringBuilder();
+        for (Channel ch : clean) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(ch.id);
+        }
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_AUTO_ORDER, sb.toString()).apply();
+    }
+
+    public static void resetAutoOrder(Context context) {
+        setAutoOrder(context, defaultAutoOrder());
+    }
+
+    public static List<Channel> getEffectiveRoute(Context context) {
+        ensureV19DefaultsMigrated(context);
+        List<Channel> autoOrder = getAutoOrder(context);
+        java.util.EnumSet<Channel> enabled = java.util.EnumSet.noneOf(Channel.class);
+        for (Channel ch : autoOrder) {
+            if (isChannelEnabled(context, ch)) enabled.add(ch);
+        }
+        return planRoute(getStrategy(context), autoOrder, enabled);
+    }
+
+    static List<Channel> planRoute(TransportStrategy strategy, List<Channel> autoOrder,
+                                   java.util.Set<Channel> enabled) {
+        Channel preferred = null;
+        if (strategy == TransportStrategy.USB_FIRST) preferred = Channel.USB;
+        else if (strategy == TransportStrategy.LAN_FIRST) preferred = Channel.LAN;
+        else if (strategy == TransportStrategy.P2P_FIRST) preferred = Channel.P2P;
+        else if (strategy == TransportStrategy.R2_FIRST) preferred = Channel.R2;
+
+        List<Channel> route = new ArrayList<>();
+        if (preferred != null && enabled.contains(preferred)) {
+            route.add(preferred);
+        }
+        for (Channel ch : autoOrder) {
+            if (ch != preferred && enabled.contains(ch)) {
+                route.add(ch);
+            }
+        }
+        return route;
+    }
+
+    public static String formatEffectiveRouteSummary(Context context) {
+        List<Channel> route = getEffectiveRoute(context);
+        if (route.isEmpty()) return ALL_CHANNELS_OFF_MESSAGE;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < route.size(); i++) {
+            if (i > 0) sb.append(" → ");
+            sb.append(route.get(i).title);
+        }
+        return sb.toString();
+    }
+
+    public static boolean isR2LockedOutForPeriod(Context context, String currentPeriod) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        // Only a new server policy can release the lock, not the device's calendar.
+        return prefs.getBoolean(KEY_R2_LOCKED_OUT, false);
+    }
+
+    public static boolean canEnableR2(Context context, String currentPeriod) {
+        return !isR2LockedOutForPeriod(context, currentPeriod);
+    }
+
+    public static String getR2LockReason(Context context) {
+        if (context == null) return "";
+        return context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_R2_LOCK_REASON, "");
+    }
+
+    public static String getR2LockedPeriod(Context context) {
+        if (context == null) return "";
+        return context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_R2_LOCKED_PERIOD, "");
+    }
+
+    public static synchronized void applyServerR2Policy(Context context, JSONObject policy) {
+        if (context == null || policy == null) return;
+        ensureV19DefaultsMigrated(context);
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        JSONObject state = policy.optJSONObject("policy");
+        if (state == null || !state.has("enabled") || !state.has("locked")) return;
+        boolean lockedOut = state.optBoolean("locked", false);
+        String lockedPeriod = state.optString("lockedPeriod", "");
+        String lockReason = state.optString("lockedReason", "");
+        SharedPreferences.Editor ed = prefs.edit();
+        ed.putBoolean(KEY_R2_LOCKED_OUT, lockedOut);
+        ed.putString(KEY_R2_LOCKED_PERIOD, lockedPeriod);
+        ed.putString(KEY_R2_LOCK_REASON, lockReason);
+        ed.putString(KEY_R2_POLICY_SNAPSHOT, policy.toString());
+        if (lockedOut) {
+            ed.putBoolean(KEY_CH_PREFIX + Channel.R2.id, false);
+        } else {
+            ed.putBoolean(KEY_CH_PREFIX + Channel.R2.id, state.optBoolean("enabled", false));
+        }
+        ed.apply();
+    }
+
+    public static JSONObject getCachedServerR2Policy(Context context) {
+        if (context == null) return null;
+        String raw = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_R2_POLICY_SNAPSHOT, "");
+        if (raw == null || raw.isEmpty()) return null;
+        try { return new JSONObject(raw); } catch (Exception ignored) { return null; }
+    }
+
+    public static String currentUtcPeriod() {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date());
     }
 
     public static String normalizeEndpoint(String raw) {

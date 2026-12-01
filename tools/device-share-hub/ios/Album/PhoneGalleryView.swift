@@ -178,7 +178,7 @@ final class PhoneGalleryViewController: UIViewController,
 
         let permDesc = UILabel()
         permDesc.translatesAutoresizingMaskIntoConstraints = false
-        permDesc.text = "在「团队工作相册」内直接浏览本机照片：点开看大图、删图、长按/滑动多选，手机本地 1440P 实时渲染原生动态实况并分享。"
+        permDesc.text = "在「工作相册」内直接浏览本机照片：点开看大图、删图、长按/滑动多选，手机本地 1440P 实时渲染原生动态实况并分享。"
         permDesc.font = .systemFont(ofSize: 13)
         permDesc.textColor = AppColors.secondaryText
         permDesc.numberOfLines = 0

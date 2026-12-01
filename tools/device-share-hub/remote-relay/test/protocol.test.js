@@ -45,13 +45,21 @@ class MemoryStorage {
     return this.values.get(key);
   }
   async put(key, value) {
-    this.values.set(key, structuredClone(value));
+    const entries = typeof key === "string" ? [[key, value]] : Object.entries(key);
+    for (const [name, data] of entries) this.values.set(name, structuredClone(data));
+  }
+  async transaction(fn) {
+    return fn(this);
   }
   async delete(key) {
     for (const item of Array.isArray(key) ? key : [key]) this.values.delete(item);
   }
-  async list({ prefix }) {
-    return new Map([...this.values].filter(([key]) => key.startsWith(prefix)));
+  async list({ prefix = "", start = "", startAfter, end, limit = Infinity }) {
+    return new Map([...this.values]
+      .filter(([key]) => key.startsWith(prefix) && key >= start &&
+        (startAfter === undefined || key > startAfter) && (end === undefined || key < end))
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .slice(0, limit).map(([key, value]) => [key, structuredClone(value)]));
   }
   async getAlarm() {
     return this.alarm;
@@ -97,17 +105,18 @@ class MemoryBucket {
   }
 }
 
-function createRelay() {
+function createRelay(allowR2DataPlane = false) {
   const storage = new MemoryStorage();
   const bucket = new MemoryBucket();
+  const sockets = [];
   const context = {
     storage,
-    acceptWebSocket() {},
+    acceptWebSocket(socket) { sockets.push(socket); },
     getWebSockets() {
-      return [];
+      return sockets;
     },
   };
-  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }), storage, bucket };
+  return { relay: new WorkspaceRelayCore(context, { REMOTE_OBJECTS: bucket }, () => allowR2DataPlane), storage, bucket, sockets };
 }
 
 async function jsonRequest(path, body, token = null, method = "POST") {
@@ -120,8 +129,8 @@ async function jsonRequest(path, body, token = null, method = "POST") {
   });
 }
 
-async function bootstrap() {
-  const { relay, storage, bucket } = createRelay();
+async function bootstrap({ allowR2DataPlane = true } = {}) {
+  const { relay, storage, bucket, sockets } = createRelay(allowR2DataPlane);
   const admin = await generateIdentity();
   const member = await generateIdentity();
   const now = Date.now();
@@ -180,6 +189,7 @@ async function bootstrap() {
     relay,
     storage,
     bucket,
+    sockets,
     admin,
     member,
     adminCertificate,
@@ -815,6 +825,11 @@ test("batch multi-recipient transfer reuses one R2 blob and deletes only after a
 
 test("authenticated remote online album enforces device roles, serves thumbs/manifest, pulls HD original, and cleans R2 on ACK/alarm", async () => {
   const state = await bootstrap();
+  const socketEvents = [];
+  state.sockets.push({
+    deserializeAttachment: () => ({ deviceId: state.memberCertificate.deviceId }),
+    send: (message) => socketEvents.push(JSON.parse(message)),
+  });
   const adminToken = await createAdminSession(state);
   const workspaceId = state.adminCertificate.workspaceId;
 
@@ -866,6 +881,15 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   assert.equal(res.status, 201);
   const { pull } = await res.json();
 
+  // Mobile clients may retry only this explicit temporary state. A missing or expired
+  // pull has a different code and must not be treated as readiness polling.
+  res = await state.relay.fetch(new Request(`https://relay.test/v1/catalog/pulls/${pull.pullId}/file`, {
+    headers: { Authorization: `Bearer ${state.token}` },
+  }));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).code, "pull_not_ready");
+  assert.equal(await state.bucket.head(`${workspaceId}/pulls/${pull.pullId}.bin`), null);
+
   res = await state.relay.fetch(new Request("https://relay.test/v1/catalog/pulls/pending", {
     headers: { Authorization: `Bearer ${adminToken}` },
   }));
@@ -885,6 +909,7 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   }));
   assert.equal(res.status, 200);
 
+  assert.ok(socketEvents.some((event) => event.type === "catalog-pull-ready" && event.pullId === pull.pullId));
   let pullDl = await state.relay.fetch(new Request(`https://relay.test/v1/catalog/pulls/${pull.pullId}/file`, {
     headers: { Authorization: `Bearer ${state.token}` },
   }));
@@ -924,4 +949,170 @@ test("authenticated remote online album enforces device roles, serves thumbs/man
   assert.ok(myDev, "stats.devices should track per-device traffic");
   assert.equal(myDev.deviceName, "测试手机 A");
   assert.ok(myDev.monthBytes >= 4096 + 128);
+});
+
+
+test("pull index backfills bounded pages and never re-reads history after restart", async () => {
+  const { relay, storage } = createRelay();
+  const originalList = storage.list.bind(storage);
+  const scans = [];
+  storage.list = async options => {
+    if (options.prefix === "pull:") scans.push(options);
+    return originalList(options);
+  };
+  const now = Date.now();
+  const session = { role: "admin", workspaceId: "ws_test", deviceId: "device_a" };
+  const get = instance => instance.listPendingCatalogPulls(session).then(response => response.json());
+  for (let i = 0; i < 1000; i += 1) {
+    await storage.put("pull:old" + i, { pullId: "old" + i, status: "completed", expiresAt: now + 60000 });
+  }
+  await storage.put("pull:z", { pullId: "z", status: "requested", expiresAt: now + 30000 });
+  await relay.putStored("pull:a", { pullId: "a", status: "requested", expiresAt: now + 60000 });
+  assert.equal((await get(relay)).indexReady, false);
+  assert.equal(scans.length, 1);
+  // Simulate a restart on the same durable storage in the middle of backfill.
+  const restarted = new WorkspaceRelayCore(relay.ctx, relay.env);
+  for (let i = 0; i < 6; i += 1) assert.equal((await get(restarted)).indexReady, false);
+  assert.deepEqual((await get(restarted)).pulls.map(p => p.pullId), ["z", "a"]);
+  assert.equal(scans.length, 8);
+  assert.ok(scans.every(call => call.limit === 128));
+  assert.ok(scans.slice(1).every(call => call.startAfter));
+  const cold = new WorkspaceRelayCore(relay.ctx, relay.env);
+  for (let i = 0; i < 20; i += 1) assert.equal((await get(cold)).pulls.length, 2);
+  await cold.putStored("pull:a", { pullId: "a", status: "ready", expiresAt: now + 60000 });
+  await cold.deleteStored("pull:z");
+  assert.deepEqual((await get(cold)).pulls, []);
+  assert.equal(scans.length, 8);
+  assert.equal((await storage.get("pull:old42")).status, "completed");
+});
+
+test("pull expiry index bounds activity and never returns already expired requests", async () => {
+  const { relay, storage } = createRelay();
+  const now = Date.now();
+  for (let i = 0; i < 65; i += 1) {
+    await relay.putStored("pull:due" + i, { pullId: "due" + i, status: "requested", expiresAt: now - 1000 });
+  }
+  await relay.putStored("pull:future", { pullId: "future", status: "requested", expiresAt: now + 60000 });
+  const listed = await relay.listPendingCatalogPulls({ role: "admin" }).then(response => response.json());
+  assert.deepEqual(listed.pulls.map(pull => pull.pullId), ["future"]);
+  await relay.alarm();
+  const incomplete = [...storage.values.entries()].filter(([key, value]) =>
+    key.startsWith("pull:due") && value.status === "requested");
+  assert.equal(incomplete.length, 1);
+  await relay.alarm();
+  assert.equal((await storage.get(incomplete[0][0])).status, "expired");
+  assert.equal((await storage.get("pull:future")).status, "requested");
+});
+
+test("P2P list uses bounded device projections and excludes signals through migration and restart", async () => {
+  const { relay, storage, bucket } = createRelay();
+  const now = Date.now();
+  const record = { sessionId: "p1", workspaceId: "ws_test", initiatorDeviceId: "a", responderDeviceId: "b",
+    createdAt: now, expiresAt: now + 60000, state: "open", signals: [{ payload: "private" }] };
+  for (let i = 0; i < 1000; i++) {
+    await storage.put(`p2p:history_${String(i).padStart(4, "0")}`, { ...record, expiresAt: now - 1000 });
+  }
+  const reads = [];
+  const originalList = storage.list.bind(storage);
+  storage.list = async options => { reads.push(options); return originalList(options); };
+  await relay.putStored("p2p:p1", record);
+  const get = async (deviceId, core = relay) =>
+    (await (await core.listP2PSessions({ workspaceId: "ws_test", deviceId })).json()).sessions;
+  assert.equal((await get("a"))[0].sessionId, "p1");
+  assert.equal((await get("b"))[0].signals, undefined);
+  assert.deepEqual(await get("c"), []);
+  const restart = new WorkspaceRelayCore(relay.ctx, { REMOTE_OBJECTS: bucket });
+  while (!(await restart.p2pSessionIndex.migratePage(now))) {}
+  const historyReads = reads.filter(query => query.prefix === "p2p:");
+  assert.equal(historyReads.length, 8);
+  assert.ok(historyReads.every(query => query.limit === 128));
+  assert.equal((await storage.list({ prefix: "idx:p2p:v1:expiry:" })).size, 1);
+  reads.length = 0;
+  await relay.putStored("p2p:p1", { ...record, state: "closed" });
+  assert.equal((await get("a", restart))[0].state, "closed");
+  await relay.deleteStored(["p2p:p1"]);
+  assert.deepEqual(await get("a", restart), []);
+  assert.ok(reads.every(query => query.prefix === "idx:p2p:v1:device:a:" && query.limit === 50));
+});
+
+test("P2P expiry pages remove old projections without reading unrelated records", async () => {
+  const { relay, storage } = createRelay();
+  const now = Date.now();
+  for (let i = 0; i < 65; i++) {
+    const key = `p2p:p${i}`;
+    await relay.putStored(key, { sessionId: key, initiatorDeviceId: "a", responderDeviceId: "b", expiresAt: now - 1 });
+  }
+  await relay.putStored("p2p:future", { sessionId: "future", initiatorDeviceId: "a", responderDeviceId: "b", expiresAt: now + 1000 });
+  await relay.p2pSessionIndex.deleteExpired(now);
+  assert.equal((await storage.list({ prefix: "p2p:" })).size, 2);
+  assert.equal((await relay.p2pSessionIndex.forDevice("a", now)).size, 1);
+  await relay.p2pSessionIndex.deleteExpired(now);
+  assert.equal((await storage.list({ prefix: "p2p:" })).size, 1);
+});
+
+test("relay fails closed for R2 routes before reading or mutating bucket data", async () => {
+  const state = await bootstrap({ allowR2DataPlane: false });
+  const { relay, token, bucket } = state;
+  const adminToken = await createAdminSession(state);
+  for (const operation of ["put", "head", "get", "delete"]) {
+    bucket[operation] = () => assert.fail(`unexpected bucket operation: ${operation}`);
+  }
+  const routes = [
+    ["GET", "/v1/inbox"],
+    ["POST", "/v1/transfers"],
+    ["POST", "/v1/transfers/batch"],
+    ["PUT", "/v1/batches/batch_id_1/objects/0"],
+    ["POST", "/v1/batches/batch_id_1/commit"],
+    ["PUT", "/v1/transfers/transfer_id_1/objects/0"],
+    ["GET", "/v1/transfers/transfer_id_1/objects/0"],
+    ["POST", "/v1/transfers/transfer_id_1/commit"],
+    ["PUT", "/v1/catalog"],
+    ["GET", "/v1/catalog"],
+    ["PUT", "/v1/catalog/thumbs/work.jpg"],
+    ["GET", "/v1/catalog/thumbs/work.jpg"],
+    ["POST", "/v1/catalog/pull"],
+    ["GET", "/v1/catalog/pulls/pending"],
+    ["PUT", "/v1/catalog/pulls/pull_id_1/file"],
+    ["GET", "/v1/catalog/pulls/pull_id_1/file"],
+  ];
+  for (const [method, path] of routes) {
+    const request = await jsonRequest(path, {}, adminToken, method);
+    const response = await relay.fetch(request);
+    assert.equal(response.status, 503, `${method} ${path}`);
+    assert.equal((await response.json()).code, "r2_usage_unavailable");
+    assert.equal(request.bodyUsed, false);
+  }
+  const anonymous = await relay.fetch(await jsonRequest("/v1/catalog", {}, null, "GET"));
+  assert.equal(anonymous.status, 401);
+  for (const path of ["/v1/devices", "/v1/p2p/sessions", "/v1/outbox", "/v1/catalog/events"]) {
+    const response = await relay.fetch(await jsonRequest(path, {}, adminToken, "GET"));
+    assert.equal(response.status, 200, path);
+  }
+  const stats = await relay.fetch(await jsonRequest("/v1/stats", {}, token, "GET"));
+  assert.deepEqual((await stats.json()).r2Protection, {
+    enabled: false, reason: "r2_usage_unavailable", accountBillingUsage: null,
+  });
+});
+
+
+test("transfer statistics preserve selected months and unknown billing data", async () => {
+  const { relay, storage, token } = await bootstrap({ allowR2DataPlane: false });
+  await storage.put("stats:month:2025-12", { bytes: 321, classAOps: 2 });
+  await storage.put("stats:devices:month:2025-12", { friend: { deviceName: "Friend", bytes: 321 } });
+  await storage.put("stats:r2Active", { bytes: 36, objects: 1 });
+  const read = async month => relay.fetch(await jsonRequest("/v1/stats?month=" + month, {}, token, "GET"));
+  const invalid = await read("2025-13");
+  assert.equal(invalid.status, 400);
+  const past = await (await read("2025-12")).json();
+  assert.equal(past.monthKey, "2025-12");
+  assert.equal(past.month.bytes, 321);
+  assert.equal(past.devices[0].monthBytes, 321);
+  assert.equal(past.r2.activeBytes, 36);
+  assert.equal(past.r2.estimatedCostUsd, null);
+  assert.equal(past.r2.quotas.storageUsageRatio, null);
+  const missing = await (await read("2026-01")).json();
+  assert.equal(missing.month, null);
+  assert.deepEqual(missing.devices, []);
+  assert.equal(missing.r2.activeBytes, 36);
+  assert.equal(missing.r2Protection.accountBillingUsage, null);
 });

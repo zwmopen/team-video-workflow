@@ -21,7 +21,27 @@ public final class LanDiscovery {
     private var isProbing = false
     private let stateLock = NSLock()
 
-    private init() {}
+    private var generation: UInt64 = 0
+    private var active = [ObjectIdentifier: URLSessionTask]()
+    private var observer: NSObjectProtocol?
+
+    private init() {
+        observer = NotificationCenter.default.addObserver(forName: TransferChannelPreferences.didChange,
+                object: nil, queue: nil) { [weak self] note in
+            guard let self = self, (note.object as? TransferChannel) == .lan,
+                  !TransferChannelPreferences.isEnabled(.lan) else { return }
+            self.stateLock.lock()
+            self.generation &+= 1
+            let tasks = Array(self.active.values)
+            self.stateLock.unlock()
+            tasks.forEach { $0.cancel() }
+        }
+    }
+
+    private func permitted(_ ticket: UInt64) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return generation == ticket && TransferChannelPreferences.isEnabled(.lan)
+    }
 
     /// 主动探测报文。电脑端 `online_gallery_service.py` 的信标循环收到含 `ZWMDS2` 的报文后
     /// 会**立刻单播回一条 JSON 信标**（含它当前的 `url`/`ip`+`port`）。
@@ -36,29 +56,31 @@ public final class LanDiscovery {
     /// 发广播 + 收**单播**回信不需要任何权限，因此这条路在所有侧载方式下都成立。
     public func probeBeacon(timeout: TimeInterval = 2.5, completion: @escaping (String?) -> Void) {
         stateLock.lock()
-        if isProbing {
+        if isProbing || !TransferChannelPreferences.isEnabled(.lan) {
             stateLock.unlock()
             completion(nil)
             return
         }
+        let ticket = generation
         isProbing = true
         stateLock.unlock()
 
         workQueue.async { [weak self] in
             guard let self = self else { return }
-            let found = self.sendProbeAndWait(timeout: timeout)
+            let found = self.sendProbeAndWait(timeout: TransferChannelPreferences.configuredTimeout(for: .lan) ?? timeout, ticket: ticket)
             self.stateLock.lock()
             self.isProbing = false
             self.stateLock.unlock()
 
-            if let url = found {
+            if let url = found, self.permitted(ticket) {
                 OnlineGalleryClient.shared.setCustomBaseUrl(url)
             }
-            DispatchQueue.main.async { completion(found) }
+            DispatchQueue.main.async { completion(self.permitted(ticket) ? found : nil) }
         }
     }
 
-    private func sendProbeAndWait(timeout: TimeInterval) -> String? {
+    private func sendProbeAndWait(timeout: TimeInterval, ticket: UInt64) -> String? {
+        guard permitted(ticket) else { return nil }
         let handle = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard handle >= 0 else { return nil }
         defer { Darwin.close(handle) }
@@ -73,6 +95,7 @@ public final class LanDiscovery {
 
         let probe = Array(Self.probeMagic.utf8)
         for target in Self.localBroadcastTargets() {
+            guard permitted(ticket) else { return nil }
             var address = sockaddr_in()
             address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             address.sin_family = sa_family_t(AF_INET)
@@ -91,7 +114,7 @@ public final class LanDiscovery {
 
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = [UInt8](repeating: 0, count: 2048)
-        while Date() < deadline {
+        while permitted(ticket) && Date() < deadline {
             var from = sockaddr_in()
             var fromLength = socklen_t(MemoryLayout<sockaddr_in>.size)
             let received = withUnsafeMutablePointer(to: &from) { pointer in
@@ -151,38 +174,39 @@ public final class LanDiscovery {
     /// 开始扫描。命中回调 URL；未命中回调 nil。可在失败后反复调用（带内部互斥）。
     public func discover(completion: @escaping (String?) -> Void) {
         stateLock.lock()
-        if isRunning {
+        if isRunning || !TransferChannelPreferences.isEnabled(.lan) {
             stateLock.unlock()
             completion(nil)
             return
         }
+        let ticket = generation
         isRunning = true
         stateLock.unlock()
 
         workQueue.async { [weak self] in
             guard let self = self else { return }
-            let found = self.scan()
+            let found = self.scan(ticket: ticket)
             self.stateLock.lock()
             self.isRunning = false
             self.stateLock.unlock()
 
-            if let url = found {
+            if let url = found, self.permitted(ticket) {
                 OnlineGalleryClient.shared.setCustomBaseUrl(url)
             }
-            DispatchQueue.main.async { completion(found) }
+            DispatchQueue.main.async { completion(self.permitted(ticket) ? found : nil) }
         }
     }
 
     // MARK: - 扫描主体
 
-    private func scan() -> String? {
+    private func scan(ticket: UInt64) -> String? {
         var candidates: [String] = []
 
         // 1) 历史可用地址优先（电脑 IP 通常不变）
         let prefs = UserDefaults.standard
         for key in [OnlineGalleryClient.prefLastGoodKey, OnlineGalleryClient.prefBeaconUrlKey] {
             if let value = prefs.string(forKey: key), let host = Self.host(from: value),
-               !host.isEmpty, !candidates.contains(host) {
+               host.lowercased() != "localhost", !host.hasPrefix("127."), !host.isEmpty, !candidates.contains(host) {
                 candidates.append(host)
             }
         }
@@ -221,7 +245,7 @@ public final class LanDiscovery {
             resultLock.lock()
             let done = found != nil
             resultLock.unlock()
-            if done || Date() > deadline { break }
+            if !permitted(ticket) || done || Date() > deadline { break }
 
             slots.wait()
             group.enter()
@@ -236,7 +260,7 @@ public final class LanDiscovery {
                 resultLock.unlock()
                 if alreadyFound { return }
 
-                if self.probe(host: host) {
+                if self.probe(host: host, ticket: ticket) {
                     resultLock.lock()
                     if found == nil { found = "http://\(host):\(Self.galleryPort)" }
                     resultLock.unlock()
@@ -252,12 +276,12 @@ public final class LanDiscovery {
     }
 
     /// 单播探测：命中则返回 true（返回体必须带服务标识，避免误判其它 45835 占用者）
-    private func probe(host: String) -> Bool {
+    private func probe(host: String, ticket: UInt64) -> Bool {
         guard let url = URL(string: "http://\(host):\(Self.galleryPort)/api/online/status") else {
             return false
         }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 1.0
+        request.timeoutInterval = TransferChannelPreferences.configuredTimeout(for: .lan) ?? 1.0
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         let sem = DispatchSemaphore(value: 0)
@@ -270,9 +294,19 @@ public final class LanDiscovery {
                   text.contains(Self.serviceMarker) else { return }
             hit = true
         }
+        let key = ObjectIdentifier(task)
+        stateLock.lock()
+        guard generation == ticket, TransferChannelPreferences.isEnabled(.lan) else {
+            stateLock.unlock(); task.cancel(); return false
+        }
+        active[key] = task
         task.resume()
-        _ = sem.wait(timeout: .now() + 1.6)
-        return hit
+        stateLock.unlock()
+        defer {
+            stateLock.lock(); active.removeValue(forKey: key); stateLock.unlock()
+        }
+        guard sem.wait(timeout: .now() + request.timeoutInterval + 0.6) == .success else { task.cancel(); return false }
+        return permitted(ticket) && hit
     }
 
     // MARK: - 工具

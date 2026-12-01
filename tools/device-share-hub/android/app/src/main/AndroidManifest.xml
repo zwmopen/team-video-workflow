@@ -21,7 +21,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="团队工作相册"
+        android:label="工作相册"
         android:requestLegacyExternalStorage="true"
         android:largeHeap="true"
         android:supportsRtl="true"
@@ -36,6 +36,16 @@
 
         <activity
             android:name=".SettingsActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme" />
+
+        <activity
+            android:name=".ConnectionModeActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme" />
+
+        <activity
+            android:name=".CloudflareR2DetailActivity"
             android:exported="false"
             android:theme="@style/AppTheme" />
 

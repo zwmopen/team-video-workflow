@@ -2,15 +2,22 @@ plugins {
     id("com.android.application")
 }
 
+val excludeWebRtc = providers.gradleProperty("dshExcludeWebRtc").orNull.toBoolean()
+
 android {
     namespace = "com.zwm.gallery"
     compileSdk = 36
     ndkVersion = "27.2.12479018"
 
-    externalNativeBuild {
-        cmake {
-            path = file("../../../image-processing-core/adapters/android/CMakeLists.txt")
-            version = "3.22.1"
+    val excludeImageProc = (findProperty("dshExcludeImageProcessing") as String?)?.toBoolean() == true
+
+
+    if (!excludeImageProc) {
+        externalNativeBuild {
+            cmake {
+                path = file("../../../image-processing-core/adapters/android/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 
@@ -18,8 +25,10 @@ android {
         applicationId = "com.zwm.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 270
-        versionName = "0.9.3"
+        versionCode = 272
+        versionName = "0.9.4"
+        buildConfigField("boolean", "DSH_EXCLUDE_IMAGE_PROCESSING", excludeImageProc.toString())
+        buildConfigField("boolean", "DSH_EXCLUDE_WEBRTC", excludeWebRtc.toString())
     }
 
     buildTypes {
@@ -41,6 +50,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     lint {
         disable.add("PropertyEscape")
         abortOnError = false
@@ -50,7 +63,11 @@ android {
 dependencies {
     implementation(project(":live-core"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.getstream:stream-webrtc-android:1.3.10")
+    if (excludeWebRtc) {
+        compileOnly("io.getstream:stream-webrtc-android:1.3.10")
+    } else {
+        implementation("io.getstream:stream-webrtc-android:1.3.10")
+    }
     testImplementation("junit:junit:4.13.2")
     // Android's platform org.json methods are not executable in local JVM tests.
     testImplementation("org.json:json:20240303")

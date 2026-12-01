@@ -13,9 +13,6 @@ final class OutgoingTransferClient: NSObject, URLSessionTaskDelegate {
     // 【DSH-118】等待对方响应的兜底上限。必须大于 URLSession 的请求超时（30s），
     // 又不能太大 —— 否则用户要盯着转圈等很久才知道失败。取 45 秒。
     private static let timeoutSeconds: TimeInterval = 45
-    private static var requestWaitTimeout: DispatchTimeInterval {
-        .milliseconds(Int(timeoutSeconds * 1000))
-    }
     private let queue = DispatchQueue(label: "com.zwm.album.outgoing-transfer")
     private var progress: Progress?
     private var completedBytes: Int64 = 0
@@ -80,7 +77,10 @@ final class OutgoingTransferClient: NSObject, URLSessionTaskDelegate {
     private func perform(peer: TransferPeer, method: String, path: String, body: Data?, file: URL?,
                          headers: [String: String]) throws {
         guard let url = URL(string: "http://\(peer.host):\(peer.port)\(path)") else { throw OutgoingError.invalidDevice }
+        let channel: TransferChannel = TransferUsageHistory.albumChannel(for: url) == .usb ? .usb : .lan
+        let timeout = TransferChannelPreferences.configuredTimeout(for: channel)
         var request = URLRequest(url: url)
+        if let timeout = timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
         let semaphore = DispatchSemaphore(value: 0)
@@ -96,15 +96,27 @@ final class OutgoingTransferClient: NSObject, URLSessionTaskDelegate {
         let task: URLSessionTask
         if let file = file { task = session.uploadTask(with: request, fromFile: file, completionHandler: completion) }
         else { request.httpBody = body; task = session.dataTask(with: request, completionHandler: completion) }
+
+        let observer = NotificationCenter.default.addObserver(forName: TransferChannelPreferences.didChange,
+                                                               object: nil, queue: nil) { notification in
+            guard let changed = notification.object as? TransferChannel, changed == channel,
+                  !TransferChannelPreferences.isEnabled(channel) else { return }
+            task.cancel()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        guard TransferChannelPreferences.isEnabled(channel) else {
+            task.cancel()
+            throw OutgoingError.remote(channel == .usb ? "USB 传输已关闭" : "局域网传输已关闭")
+        }
         task.resume()
         // 【DSH-118】原本是 `semaphore.wait()` 无超时：对方设备中途断连 / 息屏 /
         // 切后台导致回调永远不来时，这个线程就永久挂住 —— 传送界面一直转圈，
         // 既不报错也不超时，只能杀 App。给一个比请求超时略宽的兜底窗口，
         // 超时即取消任务并显式抛错（用户能看见「对方无响应」，而不是无限等待）。
-        let waitDeadline: DispatchTime = .now() + Self.requestWaitTimeout
+        let waitDeadline: DispatchTime = .now() + (timeout.map { $0 + 15 } ?? Self.timeoutSeconds)
         if semaphore.wait(timeout: waitDeadline) == .timedOut {
             task.cancel()
-            throw OutgoingError.remote("对方 \(Self.timeoutSeconds) 秒无响应，已取消本次请求")
+            throw OutgoingError.remote("对方 \(timeout.map { $0 + 15 } ?? Self.timeoutSeconds) 秒无响应，已取消本次请求")
         }
         if let error = resultError { throw error }
         guard (200..<300).contains(status) else {

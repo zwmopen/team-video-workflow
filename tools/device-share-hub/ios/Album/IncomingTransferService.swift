@@ -276,7 +276,7 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
                 guard receivedCount > 0 else { throw RemoteRelayError.invalidTask }
                 markRemoteImported(task.transferId)
                 for object in task.objects {
-                    TransferUsageHistory.shared.record(bytes: Int64(object.bytes), channel: .cloud)
+                    TransferUsageHistory.shared.record(bytes: Int64(object.bytes), channel: .r2)
                 }
                 DispatchQueue.main.async { [weak library] in
                     library?.finishIncomingTransfer(itemCount: receivedCount)
@@ -347,6 +347,9 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
             }
             guard imported > 0 else { throw RemoteRelayError.invalidTask }
             markRemoteImported(transfer.transferId)
+            for object in transfer.objects {
+                TransferUsageHistory.shared.record(bytes: Int64(object.bytes), channel: .p2p)
+            }
             library.finishIncomingTransfer(itemCount: imported)
             p2pEngines = p2pEngines.filter { $0.value !== engine }
             success = true
@@ -1067,6 +1070,28 @@ final class HTTPRequestReader {
     private var parsedHeaders = false
     private var finished = false
     private var keepAlive: HTTPRequestReader?
+    private var preferenceObserver: NSObjectProtocol?
+    private var channel: TransferChannel {
+        connection.currentPath?.usesInterfaceType(.loopback) == true ? .usb : .lan
+    }
+
+    // Normalize segments just as the task router does; cancellation is cleanup.
+    private var isTransferRequest: Bool {
+        let parts = path.split(separator: "/")
+        guard parts.count >= 2, parts[0] == "v2", parts[1] == "tasks" else { return false }
+        return !(method == "POST" && parts.count == 4 && parts.last == "cancel")
+    }
+
+    private func checkChannel() throws {
+        if isTransferRequest && !TransferChannelPreferences.isEnabled(channel) {
+            throw TransferServiceError.forbidden("Transfer channel disabled")
+        }
+    }
+
+    deinit {
+        if let observer = preferenceObserver { NotificationCenter.default.removeObserver(observer) }
+    }
+
 
     init(connection: NWConnection, queue: DispatchQueue,
          handler: @escaping (HTTPRequest) -> HTTPResponse) {
@@ -1077,6 +1102,14 @@ final class HTTPRequestReader {
 
     func start() {
         keepAlive = self
+        preferenceObserver = NotificationCenter.default.addObserver(forName: TransferChannelPreferences.didChange, object: nil, queue: nil) { [weak self] note in
+            guard let changed = note.object as? TransferChannel, !TransferChannelPreferences.isEnabled(changed) else { return }
+            self?.queue.async { [weak self] in
+                guard let self = self, !self.finished, self.isTransferRequest, self.channel == changed else { return }
+                self.finished = true
+                self.cleanup()
+            }
+        }
         connection.stateUpdateHandler = { [weak self] state in
             if case .failed = state { self?.cleanup() }
         }
@@ -1114,7 +1147,7 @@ final class HTTPRequestReader {
             headerBuffer.removeAll(keepingCapacity: false)
             parsedHeaders = true
             if !remainder.isEmpty { try consumeBody(remainder) }
-            if expectedLength == 0 { finishRequest() }
+            if expectedLength == 0 { try finishRequest() }
             return
         }
         try consumeBody(data)
@@ -1129,6 +1162,7 @@ final class HTTPRequestReader {
         guard requestLine.count >= 2 else { throw TransferServiceError.badRequest("请求格式无效") }
         method = String(requestLine[0]).uppercased()
         path = String(requestLine[1])
+        try checkChannel()
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let name = line[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1153,15 +1187,17 @@ final class HTTPRequestReader {
     }
 
     private func consumeBody(_ data: Data) throws {
+        try checkChannel()
         guard receivedLength + UInt64(data.count) <= expectedLength else {
             throw TransferServiceError.badRequest("收到的数据超过声明长度")
         }
         if let file = bodyFile { file.write(data) } else { bodyData.append(data) }
         receivedLength += UInt64(data.count)
-        if receivedLength == expectedLength { finishRequest() }
+        if receivedLength == expectedLength { try finishRequest() }
     }
 
-    private func finishRequest() {
+    private func finishRequest() throws {
+        try checkChannel()
         bodyFile?.closeFile()
         bodyFile = nil
         let request = HTTPRequest(method: method, path: path, headers: headers,

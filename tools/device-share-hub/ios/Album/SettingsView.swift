@@ -31,14 +31,14 @@ final class SettingsViewController: UITableViewController {
     private func refreshPcTransferStats() {
         OnlineGalleryClient.shared.fetchPcTransferStats { [weak self] stats in
             self?.pcTransferStats = stats
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
     private func refreshLiveEngineStatus(force: Bool) {
         OnlineGalleryClient.shared.fetchLiveEngineStatus(forceRefresh: force) { [weak self] snap in
             self?.engineStatus = snap
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
@@ -55,50 +55,47 @@ final class SettingsViewController: UITableViewController {
         }
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { return 6 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return [9, 2, 2, 2, 2, 5][section]
+    private enum Row: String {
+        case name = "iphone", folder = "folder", receiver = "antenna.radiowaves.left.and.right", clipboard = "doc.on.clipboard", connection = "link", usage = "chart.bar", autoLive = "livephoto", engine = "cpu", processing = "slider.horizontal.3", recycle = "trash", delete = "trash.slash", sound = "speaker.wave.2", vibration = "waveform", style = "paintbrush", mode = "circle.lefthalf.fill", update = "arrow.down.circle", about = "info.circle", diagnostics = "doc.on.doc"
     }
-
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return ["设备", "作品文件夹", "自动整理", "提醒", "外观", "软件"][section]
-    }
-
+    private let groups: [(String, [Row])] = [
+        ("本机设置", [.name, .folder]), ("接收与连接", [.receiver, .clipboard, .connection, .usage]),
+        ("实况与图片加工", [.autoLive, .engine, .processing]), ("自动整理", [.recycle, .delete]),
+        ("消息提醒", [.sound, .vibration]), ("外观", [.style, .mode]), ("软件与更新", [.update, .about, .diagnostics])
+    ]
+    private func row(at path: IndexPath) -> Row { groups[path.section].1[path.row] }
+    override func numberOfSections(in tableView: UITableView) -> Int { groups.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { groups[section].1.count }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { groups[section].0 }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 0 { return "电脑复制文案时自动同步至手机剪贴板；默认180秒自动清空，不留输入法永久记录。" }
-        if section == 1 { return "当前文件夹就是作品与普通文件的唯一真实来源。" }
-        if section == 4 { return "可手动切换浅色或深色模式，默认跟随 iOS 系统设置。" }
-        if section == 5 { return "素材与记录只保存在所选文件夹，不上传服务器，也不自动读取截图或系统剪切板。" }
+        if section == 1 { return "电脑复制文案时自动同步至手机剪贴板；默认180秒自动清空。" }
+        if section == 6 { return "相册 · \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")" }
         return nil
     }
-
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let usesSubtitle = indexPath.section == 3 || indexPath.section == 5 || (indexPath.section == 0 && indexPath.row >= 3)
-        let cell = UITableViewCell(style: usesSubtitle ? .subtitle : .value1, reuseIdentifier: nil)
+        let item = row(at: indexPath)
+        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         cell.textLabel?.numberOfLines = 0
         cell.detailTextLabel?.numberOfLines = 0
         cell.detailTextLabel?.font = .systemFont(ofSize: 12)
         cell.detailTextLabel?.textColor = AppColors.secondaryText
         cell.selectionStyle = .none
-        switch (indexPath.section, indexPath.row) {
-        case (0, 0):
+        switch item {
+        case .name:
             cell.textLabel?.text = "手机名称"
             cell.detailTextLabel?.text = DeviceIdentity.name
-        case (0, 1):
-            cell.textLabel?.text = "修改手机名称"
-            cell.textLabel?.textColor = view.tintColor
-            cell.selectionStyle = .default
-        case (0, 2):
+            configureNameCell(cell)
+        case .receiver:
             cell.textLabel?.text = "局域网接收"
             cell.detailTextLabel?.text = library.networkStatus
-        case (0, 3):
+        case .clipboard:
             cell.textLabel?.text = "跨设备剪贴板同步"
             cell.detailTextLabel?.text = "电脑复制文案自动同步至手机剪切板，长按粘贴；阅后即焚防残留"
             let toggle = UISwitch()
             toggle.isOn = ClipboardSyncPreferences.isEnabled
             toggle.addTarget(self, action: #selector(clipboardSyncSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
-        case (0, 4):
+        case .autoLive:
             cell.textLabel?.text = "分享时静图自动转实况"
             cell.detailTextLabel?.text = "当前效果：\(AutoLivePreferences.motionMode.title) · 点文字切换效果"
             cell.selectionStyle = .default
@@ -106,11 +103,11 @@ final class SettingsViewController: UITableViewController {
             toggle.isOn = AutoLivePreferences.isEnabled
             toggle.addTarget(self, action: #selector(autoLiveSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
-        case (0, 5):
+        case .connection:
             cell.textLabel?.text = "连接方式"
             cell.detailTextLabel?.text = RemoteRelayProfile.transportStrategy.title
             cell.selectionStyle = .default
-        case (0, 6):
+        case .usage:
             cell.textLabel?.text = "传输用量"
             let alert80 = (pcTransferStats?["quotaAlert80"] as? Bool) == true
             let devCount = (pcTransferStats?["devices"] as? [[String: Any]])?.count ?? 0
@@ -123,67 +120,58 @@ final class SettingsViewController: UITableViewController {
                 cell.detailTextLabel?.text = "查看本机记录、团队云端和当前连接"
             }
             cell.selectionStyle = .default
-        case (0, 7):
+        case .engine:
             cell.textLabel?.text = "实况生成方式"
             cell.detailTextLabel?.text = formattedEngineSummary()
             cell.selectionStyle = .default
-        case (0, 8):
+        case .processing:
             cell.textLabel?.text = "图片加工"
             cell.detailTextLabel?.text = "设置分享加工、强度和效果预览"
             cell.selectionStyle = .default
             cell.accessoryType = .disclosureIndicator
-        case (1, 0):
-            cell.textLabel?.text = "当前文件夹"
-            cell.detailTextLabel?.text = library.rootDescription
-        case (1, 1):
-            cell.textLabel?.text = "选择作品文件夹"
-            cell.textLabel?.textColor = view.tintColor
-            cell.selectionStyle = .default
-        case (2, 0):
+        case .folder:
+            cell.textLabel?.text = "作品文件夹"
+            cell.detailTextLabel?.text = library.folderName ?? library.rootDescription
+        case .recycle:
             cell.textLabel?.text = "自动移入回收站"
             cell.detailTextLabel?.text = cleanupTimingText(CleanupPreferences.moveHours)
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
-        case (2, 1):
+        case .delete:
             cell.textLabel?.text = "自动彻底删除"
             cell.detailTextLabel?.text = cleanupTimingText(CleanupPreferences.deleteHours)
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
-        case (3, 0):
+        case .sound:
             cell.textLabel?.text = "声音通知"
             cell.detailTextLabel?.text = "收到文件时显示通知并响铃"
             let toggle = UISwitch()
             toggle.isOn = NotificationPreferences.notificationsEnabled
             toggle.addTarget(self, action: #selector(notificationSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
-        case (3, 1):
+        case .vibration:
             cell.textLabel?.text = "震动提醒"
             cell.detailTextLabel?.text = "开始、完成或失败时震动"
             let toggle = UISwitch()
             toggle.isOn = NotificationPreferences.vibrationEnabled
             toggle.addTarget(self, action: #selector(vibrationSwitchChanged(_:)), for: .valueChanged)
             cell.accessoryView = toggle
-        case (4, 0):
+        case .style:
             cell.textLabel?.text = "界面风格"
-            cell.detailTextLabel?.text = AppThemePreferences.currentStyle.title
+            cell.detailTextLabel?.text = AppThemePreferences.currentStyle == .classic ? "拟态" : "玻璃"
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
-        case (4, 1):
+        case .mode:
             cell.textLabel?.text = "显示模式"
             cell.detailTextLabel?.text = AppThemePreferences.currentMode.title
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
-        case (5, 0):
-            cell.textLabel?.text = "名称"
-            cell.detailTextLabel?.text = "相册"
-        case (5, 1):
-            cell.textLabel?.text = "版本"
-            cell.detailTextLabel?.text = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.3"
-        case (5, 2):
-            cell.textLabel?.text = "检查版本更新"
+        case .update:
+            cell.textLabel?.text = "检查更新"
+            cell.detailTextLabel?.text = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
-        case (5, 3):
+        case .about:
             cell.textLabel?.text = "软件说明"
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
@@ -192,54 +180,62 @@ final class SettingsViewController: UITableViewController {
             cell.textLabel?.textColor = view.tintColor
             cell.selectionStyle = .default
         }
+        if #available(iOS 13.0, *) { cell.imageView?.image = UIImage(systemName: item.rawValue) }
+        cell.imageView?.tintColor = AppColors.secondaryText
+        if item == .style { cell.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(toggleTheme(_:)))) }
+        if item != .receiver && cell.accessoryView == nil && item != .name { cell.accessoryType = .disclosureIndicator }
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 0 && indexPath.row == 1 {
+        if indexPath == namePath { promptForDeviceName(); return }
+        if originalName != nil {
+            leaveName { self.tableView(tableView, didSelectRowAt: indexPath) }
+            return
+        }
+        if row(at: indexPath) == .name {
             promptForDeviceName()
-        } else if indexPath.section == 0 && indexPath.row == 4 {
+        } else if row(at: indexPath) == .autoLive {
             if let cell = tableView.cellForRow(at: indexPath) { showAutoLiveModeChoices(anchor: cell) }
-        } else if indexPath.section == 0 && indexPath.row == 5 {
-            let anchor = tableView.cellForRow(at: indexPath) ?? tableView
-            showTransportStrategyChoices(anchor: anchor)
-        } else if indexPath.section == 0 && indexPath.row == 6 {
+        } else if row(at: indexPath) == .connection {
+            presentSettingsPanel(TransferChannelSettingsView())
+        } else if row(at: indexPath) == .usage {
             presentSettingsPanel(TransferUsageView())
-        } else if indexPath.section == 0 && indexPath.row == 7 {
+        } else if row(at: indexPath) == .engine {
             if let cell = tableView.cellForRow(at: indexPath) {
                 showLiveEngineChoices(anchor: cell)
             }
-        } else if indexPath.section == 0 && indexPath.row == 8 {
+        } else if row(at: indexPath) == .processing {
             presentSettingsPanel(ProcessingSettingsView())
-        } else if indexPath.section == 1 && indexPath.row == 1 {
+        } else if row(at: indexPath) == .folder {
             if library.supportsExternalFolderSelection {
                 guard #available(iOS 13.0, *) else { return }
                 let picker = FolderPickerController()
                 picker.onPick = { [weak self] url in
                     self?.library.selectFolder(url)
-                    self?.tableView.reloadData()
+                    if self?.originalName == nil { self?.tableView.reloadData() }
                 }
                 present(picker, animated: true)
             } else {
                 let picker = ManagedFolderPickerViewController(library: library)
-                picker.onPick = { [weak self] in self?.tableView.reloadData() }
+                picker.onPick = { [weak self] in if self?.originalName == nil { self?.tableView.reloadData() } }
                 present(UINavigationController(rootViewController: picker), animated: true)
             }
-        } else if indexPath.section == 2 {
+        } else if row(at: indexPath) == .recycle || row(at: indexPath) == .delete {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
-            showCleanupChoices(editingMove: indexPath.row == 0, anchor: anchor)
-        } else if indexPath.section == 4 && indexPath.row == 0 {
+            showCleanupChoices(editingMove: row(at: indexPath) == .recycle, anchor: anchor)
+        } else if row(at: indexPath) == .style {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
             showThemeStyleChoices(anchor: anchor)
-        } else if indexPath.section == 4 {
+        } else if row(at: indexPath) == .mode {
             let anchor = tableView.cellForRow(at: indexPath) ?? tableView
             showThemeModeChoices(anchor: anchor)
-        } else if indexPath.section == 5 && indexPath.row == 2 {
+        } else if row(at: indexPath) == .update {
             AlbumUpdateChecker.check(from: self)
-        } else if indexPath.section == 5 && indexPath.row == 3 {
+        } else if row(at: indexPath) == .about {
             showAbout()
-        } else if indexPath.section == 5 && indexPath.row == 4 {
+        } else if row(at: indexPath) == .diagnostics {
             library.copyDiagnostics()
             let alert = UIAlertController(title: nil, message: "诊断信息已复制", preferredStyle: .alert)
             present(alert, animated: true)
@@ -257,7 +253,7 @@ final class SettingsViewController: UITableViewController {
         ) { [weak self] idx in
             RemoteRelayProfile.transportStrategy = strategies[idx]
             OnlineGalleryClient.shared.invalidateBaseUrl()
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
@@ -325,15 +321,25 @@ final class SettingsViewController: UITableViewController {
         present(panel, animated: true)
     }
 
+    @objc private func toggleTheme(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        leaveName { [weak self] in self?.applyAlternateTheme() }
+    }
+
+    private func applyAlternateTheme() {
+        AppThemePreferences.currentStyle = AppThemePreferences.currentStyle == .classic ? .flclashGlass : .classic
+        tableView.reloadData()
+    }
+
     private func showThemeStyleChoices(anchor: UIView) {
         let options: [(AppThemeStyle, String)] = [
-            (.classic, "经典纯色"),
-            (.flclashGlass, "通透玻璃（推荐）")
+            (.classic, "拟态"),
+            (.flclashGlass, "玻璃")
         ]
         let selected = options.firstIndex { $0.0 == AppThemePreferences.currentStyle } ?? 1
         liveQuickMenu.show(anchor: anchor, labels: options.map { $0.1 }, selected: selected) { [weak self] idx in
             AppThemePreferences.currentStyle = options[idx].0
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
@@ -346,7 +352,7 @@ final class SettingsViewController: UITableViewController {
         let selected = options.firstIndex { $0.0 == AppThemePreferences.currentMode } ?? 0
         liveQuickMenu.show(anchor: anchor, labels: options.map { $0.1 }, selected: selected) { [weak self] idx in
             AppThemePreferences.currentMode = options[idx].0
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
@@ -384,7 +390,7 @@ final class SettingsViewController: UITableViewController {
             selected: tiers.firstIndex(of: cur) ?? 0
         ) { [weak self] idx in
             AutoLivePreferences.qualityTier = tiers[idx]
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
@@ -402,19 +408,22 @@ final class SettingsViewController: UITableViewController {
         liveQuickMenu.show(anchor: anchor, labels: options.map { $0.0 }, selected: selected) { [weak self] idx in
             AutoLivePreferences.motionRatio = options[idx].1
             AutoLivePreferences.motionDuration = options[idx].2
-            self?.tableView.reloadData()
+            if self?.originalName == nil { self?.tableView.reloadData() }
         }
     }
 
     @objc private func clipboardSyncSwitchChanged(_ sender: UISwitch) {
+        if deferNameSwitch(sender) { return }
         ClipboardSyncPreferences.isEnabled = sender.isOn
     }
 
     @objc private func autoLiveSwitchChanged(_ sender: UISwitch) {
+        if deferNameSwitch(sender) { return }
         AutoLivePreferences.isEnabled = sender.isOn
     }
 
     @objc private func notificationSwitchChanged(_ sender: UISwitch) {
+        if deferNameSwitch(sender) { return }
         TransferNotifications.shared.setNotificationsEnabled(sender.isOn) { [weak self, weak sender] granted in
             guard !granted else { return }
             sender?.setOn(false, animated: true)
@@ -427,6 +436,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     @objc private func vibrationSwitchChanged(_ sender: UISwitch) {
+        if deferNameSwitch(sender) { return }
         NotificationPreferences.vibrationEnabled = sender.isOn
         if sender.isOn { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
     }
@@ -500,30 +510,110 @@ final class SettingsViewController: UITableViewController {
         return hours == 0 ? "立刻" : "\(hours) 小时后"
     }
 
-    private func promptForDeviceName() {
-        let alert = UIAlertController(title: "修改手机名称",
-                                      message: "保存后，电脑端会在下一次刷新时显示这个名称。",
-                                      preferredStyle: .alert)
-        alert.addTextField { field in
-            field.text = DeviceIdentity.name
-            field.placeholder = "例如：发布机 1"
-            field.clearButtonMode = .whileEditing
+    private let namePath = IndexPath(row: 0, section: 0)
+    private let nameField = UITextField()
+    private var originalName: String?
+    private var previousLeft: UIBarButtonItem?
+    private var previousPopEnabled = true
+    private lazy var backEdge: UIScreenEdgePanGestureRecognizer = {
+        let gesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(nameEdge(_:)))
+        gesture.edges = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+        return gesture
+    }()
+    private lazy var outsideTap = UITapGestureRecognizer(target: self, action: #selector(nameOutside(_:)))
+
+    private func configureNameCell(_ cell: UITableViewCell) {
+        cell.selectionStyle = .default
+        if originalName != nil {
+            cell.detailTextLabel?.text = nil
+            cell.accessoryView = nameField
+        } else {
+            cell.detailTextLabel?.text = DeviceIdentity.name
+            let pencil = UILabel()
+            pencil.text = "✎"
+            pencil.textColor = view.tintColor
+            pencil.sizeToFit()
+            cell.accessoryView = pencil
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            do {
-                try DeviceIdentity.saveName(alert?.textFields?.first?.text ?? "")
-                self?.tableView.reloadData()
-                let done = UIAlertController(title: nil, message: "名称已保存，电脑端刷新后可见", preferredStyle: .alert)
-                self?.present(done, animated: true)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { done.dismiss(animated: true) }
-            } catch {
-                let failed = UIAlertController(title: "没有保存", message: error.localizedDescription,
-                                               preferredStyle: .alert)
-                failed.addAction(UIAlertAction(title: "知道了", style: .default))
-                self?.present(failed, animated: true)
+    }
+
+    private func promptForDeviceName() {
+        if originalName == nil {
+            originalName = DeviceIdentity.name
+            nameField.text = originalName
+            nameField.frame.size = CGSize(width: min(220, tableView.bounds.width * 0.5), height: 44)
+            nameField.textAlignment = .right
+            nameField.accessibilityLabel = "手机名称"
+            nameField.clearButtonMode = .whileEditing
+            nameField.returnKeyType = .done
+            nameField.removeTarget(self, action: #selector(nameDone), for: .editingDidEndOnExit)
+            nameField.addTarget(self, action: #selector(nameDone), for: .editingDidEndOnExit)
+            previousLeft = navigationItem.leftBarButtonItem
+            navigationItem.leftBarButtonItem = UIBarButtonItem(title: "‹ 返回", style: .plain, target: self, action: #selector(nameBack))
+            previousPopEnabled = navigationController?.interactivePopGestureRecognizer?.isEnabled ?? true
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+            view.addGestureRecognizer(backEdge)
+            outsideTap.cancelsTouchesInView = false
+            view.addGestureRecognizer(outsideTap)
+        }
+        tableView.scrollToRow(at: namePath, at: .none, animated: false)
+        tableView.layoutIfNeeded()
+        if let cell = tableView.cellForRow(at: namePath) { configureNameCell(cell) }
+        nameField.becomeFirstResponder()
+    }
+
+    @objc private func nameOutside(_ tap: UITapGestureRecognizer) {
+        if tableView.indexPathForRow(at: tap.location(in: tableView)) == nil { leaveName {} }
+    }
+    @objc private func nameEdge(_ swipe: UIScreenEdgePanGestureRecognizer) {
+        if swipe.state == .ended { nameBack() }
+    }
+    @objc private func nameBack() { leaveName { self.navigationController?.popViewController(animated: true) } }
+    @objc private func nameDone() { leaveName {} }
+
+    private func deferNameSwitch(_ sender: UISwitch) -> Bool {
+        guard originalName != nil else { return false }
+        let requested = sender.isOn
+        sender.setOn(!requested, animated: false)
+        leaveName {
+            sender.setOn(requested, animated: false)
+            sender.sendActions(for: .valueChanged)
+            self.tableView.reloadData()
+        }
+        return true
+    }
+
+    private func leaveName(_ resume: @escaping () -> Void) {
+        guard let original = originalName else { resume(); return }
+        guard presentedViewController == nil else { return }
+        let draft = nameField.text ?? ""
+        func finish() {
+            originalName = nil
+            nameField.resignFirstResponder()
+            view.removeGestureRecognizer(outsideTap)
+            view.removeGestureRecognizer(backEdge)
+            navigationItem.leftBarButtonItem = previousLeft
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = previousPopEnabled
+            tableView.reloadData()
+            resume()
+        }
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines) != original else { finish(); return }
+        let alert = UIAlertController(title: "是否保存修改后的名称？", message: nil, preferredStyle: .alert)
+        func afterDismiss(_ action: @escaping () -> Void) {
+            alert.dismiss(animated: true, completion: action)
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { _ in
+            afterDismiss {
+                do { try DeviceIdentity.saveName(draft); finish() }
+                catch {
+                    let errorAlert = UIAlertController(title: "没有保存", message: error.localizedDescription, preferredStyle: .alert)
+                    errorAlert.addAction(UIAlertAction(title: "继续编辑", style: .default) { _ in self.promptForDeviceName() })
+                    self.present(errorAlert, animated: true)
+                }
             }
         })
+        alert.addAction(UIAlertAction(title: "不保存", style: .destructive) { _ in afterDismiss(finish) })
+        alert.addAction(UIAlertAction(title: "继续编辑", style: .cancel) { _ in afterDismiss { self.promptForDeviceName() } })
         present(alert, animated: true)
     }
 }

@@ -83,9 +83,9 @@ public final class SpringScrollView extends ScrollView {
         super.requestDisallowInterceptTouchEvent(disallow);
     }
 
-    private static HorizontalScrollView findHorizontalScrollViewAt(View view, float rawX, float rawY) {
+    private static View findHorizontalExemptChildAt(View view, float rawX, float rawY) {
         if (view == null || view.getVisibility() != View.VISIBLE) return null;
-        if (view instanceof HorizontalScrollView) {
+        if (view instanceof HorizontalScrollView || "image_swipe_zone".equals(view.getTag())) {
             int[] loc = new int[2];
             view.getLocationOnScreen(loc);
             int left = loc[0];
@@ -93,13 +93,13 @@ public final class SpringScrollView extends ScrollView {
             int right = left + view.getWidth();
             int bottom = top + view.getHeight();
             if (rawX >= left && rawX <= right && rawY >= top && rawY <= bottom) {
-                return (HorizontalScrollView) view;
+                return view;
             }
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
-                HorizontalScrollView child = findHorizontalScrollViewAt(group.getChildAt(i), rawX, rawY);
+                View child = findHorizontalExemptChildAt(group.getChildAt(i), rawX, rawY);
                 if (child != null) return child;
             }
         }
@@ -118,7 +118,7 @@ public final class SpringScrollView extends ScrollView {
             lastY = ev.getY();
             isHorizontalSwipe = false;
             disallowIntercept = false;
-            touchStartedInHorizontalChild = (findHorizontalScrollViewAt(this, ev.getRawX(), ev.getRawY()) != null);
+            touchStartedInHorizontalChild = (findHorizontalExemptChildAt(this, ev.getRawX(), ev.getRawY()) != null);
             if (velocityTracker == null) velocityTracker = VelocityTracker.obtain();
             else velocityTracker.clear();
             velocityTracker.addMovement(ev);

@@ -10,7 +10,7 @@ import java.io.File;
 import java.io.IOException;
 
 /**
- * Shared live-photo engine delegate for 团队工作相册.
+ * Shared live-photo engine delegate for 工作相册.
  * All conversion runs through com.zwm.livecore.LiveMotionPhotoConverter (lossless JPEG passthrough + 3 quality tiers).
  */
 public final class LiveLocalConverter {

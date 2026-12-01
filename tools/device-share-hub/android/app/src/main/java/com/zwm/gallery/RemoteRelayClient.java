@@ -113,7 +113,14 @@ public final class RemoteRelayClient {
         public final String token;
         public final long expiresAtMs;
 
+        private final java.util.function.BooleanSupplier r2Enabled;
+
         Session(String endpoint, String workspaceId, String deviceId, String token, long expiresAtMs) {
+            this(() -> false, endpoint, workspaceId, deviceId, token, expiresAtMs);
+        }
+
+        Session(java.util.function.BooleanSupplier r2Enabled, String endpoint, String workspaceId, String deviceId, String token, long expiresAtMs) {
+            this.r2Enabled = r2Enabled;
             this.endpoint = endpoint;
             this.workspaceId = workspaceId;
             this.deviceId = deviceId;
@@ -195,7 +202,8 @@ public final class RemoteRelayClient {
                     sesReq.toString());
             String token = sesJson.getString("token");
             long exp = sesJson.optLong("expiresAt", System.currentTimeMillis() + 3600_000L);
-            return new Session(endpoint, profile.workspaceId, profile.deviceId, token, exp);
+            Context app = context.getApplicationContext();
+            return new Session(() -> RemoteRelayProfile.isChannelEnabled(app, RemoteRelayProfile.Channel.R2), endpoint, profile.workspaceId, profile.deviceId, token, exp);
     }
 
     private static boolean endpointUnavailable(Exception failure) {
@@ -257,8 +265,10 @@ public final class RemoteRelayClient {
                 String resp = stream == null ? "{}" : readStreamText(stream);
                 JSONObject parsed = new JSONObject(resp);
                 if (success && parsed.optBoolean("ok", false)) {
-                    RemoteRelayProfile.save(context, resp);
-                    cachedSession = null;
+                    if (!parsed.optBoolean("localApproved", false)) {
+                        RemoteRelayProfile.save(context, resp);
+                        cachedSession = null;
+                    }
                     main.post(() -> callback.onSuccess(true));
                 } else if (code == 403 && "approval_pending".equals(parsed.optString("code"))) {
                     main.post(() -> callback.onSuccess(false));
@@ -326,8 +336,16 @@ public final class RemoteRelayClient {
                 null);
     }
 
+    private static final class R2DisabledException extends IllegalStateException {
+        R2DisabledException() { super("R2 disabled"); }
+    }
+
+    private static void requireR2(Session session) {
+        if (!session.r2Enabled.getAsBoolean()) throw new R2DisabledException();
+    }
+
     public static byte[] downloadCatalogThumb(Session session, String thumbKey) throws Exception {
-        return downloadSmallBytes(
+        return downloadSmallBytes(session,
                 session.endpoint + "/v1/catalog/thumbs/" + thumbKey,
                 session.token,
                 session.workspaceId,
@@ -350,6 +368,7 @@ public final class RemoteRelayClient {
      * with Range resume, SHA-256 verification, and immediate ACK cleanup.
      */
     public static void pullCatalogOriginal(Session session, String workId, String fileName, File destFile) throws Exception {
+        requireR2(session);
         long startedAt = android.os.SystemClock.elapsedRealtime();
         JSONObject body = new JSONObject();
         body.put("workId", workId);
@@ -364,29 +383,35 @@ public final class RemoteRelayClient {
         String pullId = pull.getString("pullId");
         String fileUrl = session.endpoint + "/v1/catalog/pulls/" + pullId + "/file";
 
-        // Poll up to 45s for PC bridge to upload original into R2
-        long deadline = System.currentTimeMillis() + 45_000L;
+        // Register before the first read so a ready event can wake this download. The existing
+        // presence socket is reused; bounded HTTP retries cover missed or unavailable events.
+        CatalogPullReadySignal.Waiter readyEvent = CatalogPullReadySignal.register(session.workspaceId, pullId);
+        long deadline = android.os.SystemClock.elapsedRealtime() + CatalogPullRetryPolicy.DEADLINE_MS;
         Exception lastErr = null;
         boolean downloaded = false;
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                downloadWithResumeAndVerify(
-                        fileUrl,
-                        session.token,
-                        session.workspaceId,
-                        -1L,
-                        null,
-                        destFile);
-                downloaded = true;
-                break;
-            } catch (HttpStatusException hse) {
-                lastErr = hse;
-                if (hse.statusCode == 404 || hse.statusCode == 409) {
-                    Thread.sleep(650L);
-                    continue;
+        int retryIndex = 0;
+        try {
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    downloadWithResumeAndVerify(session,
+                            fileUrl,
+                            session.token,
+                            session.workspaceId,
+                            -1L,
+                            null,
+                            destFile);
+                    downloaded = true;
+                    break;
+                } catch (HttpStatusException hse) {
+                    lastErr = hse;
+                    if (!CatalogPullRetryPolicy.isNotReady(hse.statusCode, hse.errorCode)) throw hse;
+                    long remainingMs = deadline - android.os.SystemClock.elapsedRealtime();
+                    if (remainingMs <= 0) break;
+                    readyEvent.await(Math.min(CatalogPullRetryPolicy.retryDelayMillis(retryIndex++), remainingMs));
                 }
-                throw hse;
             }
+        } finally {
+            readyEvent.close();
         }
         if (!downloaded) {
             throw lastErr != null ? lastErr : new IllegalStateException("等待电脑上传原图超时（电脑可能不在线）");
@@ -409,10 +434,10 @@ public final class RemoteRelayClient {
                                               long expectedBytes, String expectedSha256,
                                               File destFile) throws Exception {
         String url = session.endpoint + "/v1/transfers/" + transferId + "/objects/" + index;
-        downloadWithResumeAndVerify(url, session.token, session.workspaceId, expectedBytes, expectedSha256, destFile);
+        downloadWithResumeAndVerify(session, url, session.token, session.workspaceId, expectedBytes, expectedSha256, destFile);
     }
 
-    public static void downloadWithResumeAndVerify(String urlStr, String token, String workspaceId,
+    private static void downloadWithResumeAndVerify(Session session, String urlStr, String token, String workspaceId,
                                                    long expectedBytes, String expectedSha256,
                                                    File destFile) throws Exception {
         File parent = destFile.getParentFile();
@@ -420,6 +445,7 @@ public final class RemoteRelayClient {
         File partFile = new File(parent, destFile.getName() + ".part");
 
         for (int attempt = 1; attempt <= 3; attempt++) {
+            requireR2(session);
             long existingLen = partFile.isFile() ? partFile.length() : 0L;
             if (expectedBytes > 0 && existingLen > expectedBytes) {
                 partFile.delete();
@@ -435,7 +461,7 @@ public final class RemoteRelayClient {
                     continue;
                 }
                 if (code != 200 && code != 206) {
-                    throw new HttpStatusException(code, "HTTP " + code);
+                    throw pullDownloadStatusException(response, code);
                 }
                 String headerSha = response.header("X-Object-Sha256");
                 String wantSha = (expectedSha256 != null && !expectedSha256.isEmpty())
@@ -447,6 +473,7 @@ public final class RemoteRelayClient {
                     byte[] buf = new byte[64 * 1024];
                     int n;
                     while ((n = in.read(buf)) != -1) {
+                        requireR2(session);
                         out.write(buf, 0, n);
                     }
                     out.flush();
@@ -463,11 +490,14 @@ public final class RemoteRelayClient {
                         throw new IllegalStateException("远程文件 SHA-256 校验失败");
                     }
                 }
+                requireR2(session);
                 if (destFile.exists()) destFile.delete();
                 if (!partFile.renameTo(destFile)) {
                     throw new IllegalStateException("保存下载文件失败");
                 }
                 return;
+            } catch (R2DisabledException disabled) {
+                throw disabled;
             } catch (HttpStatusException hse) {
                 throw hse;
             } catch (Exception e) {
@@ -477,7 +507,24 @@ public final class RemoteRelayClient {
         }
     }
 
-    private static byte[] downloadSmallBytes(String urlStr, String token, String workspaceId, int maxBytes) throws Exception {
+    private static HttpStatusException pullDownloadStatusException(Response response, int statusCode) {
+        String message = "HTTP " + statusCode;
+        if (statusCode == 404) {
+            try {
+                JSONObject payload = new JSONObject(response.peekBody(8192L).string());
+                String code = payload.optString("code", payload.optString("error", ""));
+                if (CatalogPullRetryPolicy.isNotReady(statusCode, code)) {
+                    return new HttpStatusException(statusCode, message, "pull_not_ready");
+                }
+            } catch (Exception ignored) {
+                // Unrecognized responses are terminal. Never expose their contents.
+            }
+        }
+        return new HttpStatusException(statusCode, message);
+    }
+
+    private static byte[] downloadSmallBytes(Session session, String urlStr, String token, String workspaceId, int maxBytes) throws Exception {
+        requireR2(session);
         Request request = relayRequest(urlStr, token, workspaceId).build();
         try (Response response = relayHttp(request, false).newCall(request).execute()) {
             int code = response.code();
@@ -490,6 +537,7 @@ public final class RemoteRelayClient {
                 int n;
                 int total = 0;
                 while ((n = in.read(buf)) != -1) {
+                    requireR2(session);
                     total += n;
                     if (total > maxBytes) throw new IllegalStateException("响应超出大小限制");
                     bos.write(buf, 0, n);
@@ -499,10 +547,31 @@ public final class RemoteRelayClient {
         }
     }
 
+    static okhttp3.WebSocket openPresenceSocket(Session session, okhttp3.WebSocketListener listener) {
+        Request request = relayRequest(session.endpoint + "/v1/socket", session.token, session.workspaceId).build();
+        return relayHttp(request, false).newBuilder().pingInterval(25, java.util.concurrent.TimeUnit.SECONDS)
+                .build().newWebSocket(request, listener);
+    }
+
     static JSONObject p2pRequest(Session session, String suffix, JSONObject body) throws Exception {
         return requestJson(session.endpoint + "/v1/p2p/sessions" + suffix,
                 body == null ? "GET" : "POST", session.token, session.workspaceId,
                 body == null ? null : body.toString());
+    }
+
+    public static JSONObject fetchR2Policy(Session session) throws Exception {
+        return requestJson(session.endpoint + "/v1/r2/policy",
+                "GET", session.token, session.workspaceId, null);
+    }
+
+    public static JSONObject updateR2Policy(Session session, boolean enabled, String reason) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("enabled", enabled);
+        if (reason != null && !reason.trim().isEmpty()) {
+            body.put("reason", reason.trim());
+        }
+        return requestJson(session.endpoint + "/v1/r2/policy",
+                "POST", session.token, session.workspaceId, body.toString());
     }
 
     private static JSONObject requestJson(String urlStr, String method, String token,

@@ -935,6 +935,19 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         togglePinnedOnlineCategory(key: button.folderKey, display: button.displayLabel)
     }
 
+    private func stepOnlineCategory(_ step: Int) {
+        guard isOnlineMode else { return }
+        let buttons = filterStackView.arrangedSubviews.compactMap { $0 as? CategoryFilterButton }
+        guard let index = buttons.firstIndex(where: { $0.folderKey == selectedOnlineCategory }),
+              buttons.indices.contains(index + step) else { return }
+        let target = buttons[index + step]
+        filterButtonTapped(target)
+        if let current = filterButtons[target.folderKey] {
+            filterScrollView.layoutIfNeeded()
+            filterScrollView.scrollRectToVisible(current.convert(current.bounds, to: filterScrollView), animated: true)
+        }
+    }
+
     @objc private func filterButtonTapped(_ sender: CategoryFilterButton) {
         if isOnlineMode {
             guard selectedOnlineCategory != sender.folderKey else { return }
@@ -1363,6 +1376,38 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         } else {
             render()
         }
+    }
+
+    private var pendingListWindow: DispatchWorkItem?
+    private var lastWindowOffset: CGFloat = 0
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard isOnlineMode else { return }
+        let y = collectionView.contentOffset.y
+        let forward = y >= lastWindowOffset
+        lastWindowOffset = y
+        pendingListWindow?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isOnlineMode, self.collectionView.window != nil else { return }
+            let visible = self.collectionView.indexPathsForVisibleItems.map { $0.item }
+            guard let first = visible.min(), let last = visible.max() else { return }
+            let budget = min(16, max(2, visible.count * 2))
+            let entries = self.filteredOnlineWorks
+            let start = forward ? last + 1 : max(0, first - budget)
+            let end = min(entries.count, forward ? start + budget : first)
+            if forward && end > self.onlinePageLimit {
+                self.onlinePageLimit += LibraryViewController.onlinePageStep
+                self.collectionView.reloadData()
+            }
+            guard start < end else { return }
+            for offset in 0..<(end - start) {
+                let entry = entries[forward ? start + offset : end - 1 - offset]
+                guard let cover = entry.images.first else { continue }
+                OnlineGalleryClient.shared.loadImage(path: cover, workId: entry.id, isThumbnail: true, maxPixel: 200) { _ in }
+            }
+        }
+        pendingListWindow = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
     }
 
     // MARK: - DSH-092 C6 在线列表分页（对齐 Android「加载更多作品」）
@@ -1866,6 +1911,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             guard indexPath.item < displayedOnlineWorks.count else { return cell }
             let entry = displayedOnlineWorks[indexPath.item]
             cell.configureOnline(entry, viewMode: currentViewMode)
+            cell.onCategoryStep = { [weak self] step in self?.stepOnlineCategory(step) }
             cell.onOnlineShare = { [weak self, weak cell] item in
                 self?.shareOnline(entry, item: item, source: cell)
             }
@@ -2693,7 +2739,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         case .compare:
             baseH = WorkCell.compareBaseHeight
         }
-        let height = baseH + 37
+        let height = baseH + 37 + WorkCapsuleButton.touchHeight - 36
             + CGFloat(max(rows, 1) - 1) * (WorkCell.platformRowHeight + WorkCell.platformSpacing)
             + max(0, WorkCell.platformRowHeight - 36)
             + CGFloat(extraDetailLines) * WorkCell.cardDetailLineStep
@@ -3192,6 +3238,14 @@ private final class ThumbnailButton: UIButton {
                     self.imageViewWidget.tintColor = AppColors.secondaryText
                 }
                 self.accessibilityLabel = "缩略图加载失败，轻点重试"
+                if !showsRetryProgress {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                        guard let self = self, let window = self.window,
+                              self.currentOnlinePath == path, self.currentOnlineWorkId == workId,
+                              self.convert(self.bounds, to: window).intersects(window.bounds) else { return }
+                        _ = self.retryOnlineLoadIfNeeded()
+                    }
+                }
             } else {
                 self.accessibilityLabel = "查看图片"
             }
@@ -3718,17 +3772,47 @@ private final class PlatformFlowView: UIView {
     }
 }
 
-private final class WorkCell: UICollectionViewCell {
+private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate {
+    var onCategoryStep: ((Int) -> Void)?
+    private lazy var categoryPan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(categoryDragged(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        return pan
+    }()
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === categoryPan else { return true }
+        return onCategoryStep != nil && touch.location(in: previewScroll).y >= previewScroll.bounds.maxY
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === categoryPan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        let delta = categoryPan.translation(in: contentView)
+        return abs(delta.x) > abs(delta.y) * 1.5
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        return gestureRecognizer === categoryPan && other === (other.view as? UICollectionView)?.panGestureRecognizer
+    }
+
+    @objc private func categoryDragged(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended else { return }
+        let delta = pan.translation(in: contentView)
+        guard abs(delta.x) >= 32, abs(delta.x) > abs(delta.y) * 1.5 else { return }
+        onCategoryStep?(delta.x < 0 ? 1 : -1)
+    }
+
     private let icon = UILabel()
     private let count = UILabel()
     private let name = UILabel()
     private let previewScroll = UIScrollView()
     private let previewStack = UIStackView()
     private let detail = UILabel()
-    private let resetButton = UIButton(type: .system)
-    private let deleteButton = UIButton(type: .system)
+    private let resetButton = WorkCapsuleButton(type: .custom)
+    private let deleteButton = WorkCapsuleButton(type: .custom)
     /// 「复制路径」：紧跟在「删除」之后，复制该作品文件夹的绝对路径
-    private let copyPathButton = UIButton(type: .system)
+    private let copyPathButton = WorkCapsuleButton(type: .custom)
     /// 平台按钮区（可横向滚动）。
     /// 按钮**数量由解析结果决定**：V4.5 多版本文案（`<<<COPY_FORMAT:MULTI>>>`）会解析出
     /// 11 个版本，因此不能像旧版那样写死三个按钮 —— 与 Android 的动态渲染对齐。
@@ -3832,6 +3916,7 @@ private final class WorkCell: UICollectionViewCell {
         detail.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
         let detailTap = UITapGestureRecognizer(target: self, action: #selector(cardHeaderTapped))
         detail.addGestureRecognizer(detailTap)
+        contentView.addGestureRecognizer(categoryPan)
         previewScroll.showsHorizontalScrollIndicator = false
         previewScroll.alwaysBounceHorizontal = false
         previewScroll.accessibilityLabel = "作品缩略图，可横向查看全部图片"
@@ -3859,7 +3944,7 @@ private final class WorkCell: UICollectionViewCell {
         platformRow.translatesAutoresizingMaskIntoConstraints = false
 
         actionRow.axis = .horizontal
-        actionRow.spacing = 6
+        actionRow.spacing = 8
         actionRow.alignment = .fill
         actionRow.distribution = .fillEqually
         platformContainer.axis = .vertical
@@ -3867,7 +3952,7 @@ private final class WorkCell: UICollectionViewCell {
         platformContainer.addArrangedSubview(platformRow)
         platformContainer.addArrangedSubview(actionRow)
         actionRow.translatesAutoresizingMaskIntoConstraints = false
-        actionRow.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        actionRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         actionRow.setContentCompressionResistancePriority(.required, for: .vertical)
         platformContainer.setContentCompressionResistancePriority(.required, for: .vertical)
 
@@ -3915,6 +4000,7 @@ private final class WorkCell: UICollectionViewCell {
         onDelete = nil
         onOnlineShare = nil
         onOnlinePreview = nil
+        onCategoryStep = nil
         onOnlineComparePreview = nil
         onOnlineDelete = nil
         onOnlineReset = nil
@@ -4385,44 +4471,9 @@ private final class WorkCell: UICollectionViewCell {
         deleteButton.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
     }
 
-    private func configureResetButton() {
-        // DSH-097：撤销 DSH-096 高对比（橙底橙字），与 Android 行动行「重置/删除/复制路径」统一浅灰。
-        resetButton.setTitle("↺ 重置状态", for: .normal)
-        resetButton.setTitleColor(AppColors.actionGrayText, for: .normal)
-        resetButton.backgroundColor = .clear
-        resetButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        resetButton.layer.cornerRadius = 8
-        resetButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        resetButton.translatesAutoresizingMaskIntoConstraints = false
-        resetButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    }
-
-    private func configureDeleteButton() {
-        // DSH-097：撤销 DSH-096 高对比（红底红字），与 Android 行动行「重置/删除/复制路径」统一浅灰。
-        deleteButton.setTitle("× 删除", for: .normal)
-        deleteButton.setTitleColor(AppColors.albumCopyRedText, for: .normal)
-        deleteButton.backgroundColor = .clear
-        deleteButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        deleteButton.layer.cornerRadius = 8
-        deleteButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        deleteButton.translatesAutoresizingMaskIntoConstraints = false
-        deleteButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    }
-
-    /// 与 Android 的「重置/删除/复制路径」行动行同色系（拟态灰底灰字）。
-    private func configureCopyPathButton() {
-        // DSH-097：保持浅灰（与重置/删除同色），与 Android 行动行三件套统一。
-        copyPathButton.setTitle("▣ 复制路径", for: .normal)
-        copyPathButton.setTitleColor(AppColors.actionGrayText, for: .normal)
-        copyPathButton.backgroundColor = .clear
-        copyPathButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        copyPathButton.layer.cornerRadius = 8
-        copyPathButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        copyPathButton.translatesAutoresizingMaskIntoConstraints = false
-        copyPathButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        copyPathButton.accessibilityLabel = "复制作品文件夹路径"
-    }
-
+    private func configureResetButton() { resetButton.apply(.reset, title: "重置状态") }
+    private func configureCopyPathButton() { copyPathButton.apply(.copy, title: "复制路径") }
+    private func configureDeleteButton() { deleteButton.apply(.trash, title: "删除") }
     @objc private func resetTapped() { onReset?() }
     @objc private func deleteTapped() { onDelete?() }
     @objc private func copyPathTapped() { onCopyPath?() }
@@ -4457,7 +4508,7 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     // 请求竞态防乱序标识
     private var currentRequestId = UUID().uuidString
     // 静默预加载防乱序与生命周期标识
-    private var currentPrefetchId = UUID().uuidString
+    private var adjacentThumbnailRequests: [ImageLoadRequest] = []
 
     init(entry: OnlineWorkEntry, initialIndex: Int, initialImage: UIImage? = nil) {
         self.entry = entry
@@ -4619,17 +4670,17 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     @objc private func close() {
-        currentPrefetchId = ""
+        adjacentThumbnailRequests.forEach { $0.cancel() }
         dismiss(animated: true)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        currentPrefetchId = ""
+        adjacentThumbnailRequests.forEach { $0.cancel() }
     }
 
     deinit {
-        currentPrefetchId = ""
+        adjacentThumbnailRequests.forEach { $0.cancel() }
     }
 
     @objc private func nextImage() {
@@ -4856,61 +4907,11 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
             }
         }
 
-        // 4. 【同作品大图后台并发静默预加载】
-        prefetchRemainingImages(for: entry, startingAt: currentIndex)
-    }
-
-    /// 同作品大图后台并发静默预加载：
-    /// 打开大图或切换图片时，自动遍历除当前图外的所有图片。
-    /// 先预加载所有剩余图片的缩略图（isThumbnail: true），0秒充盈磁盘与内存缓存；
-    /// 紧接着在后台按滑动可能顺序（currentIndex+1, currentIndex-1, currentIndex+2...）逐张预加载 100% 高清原图（isThumbnail: false）；
-    /// 保证用户向左/向右滑动翻页时直接 0 延迟秒开！
-    private func prefetchRemainingImages(for entry: OnlineWorkEntry, startingAt currentIndex: Int) {
-        guard entry.images.count > 1 else { return }
-        let prefetchId = UUID().uuidString
-        self.currentPrefetchId = prefetchId
-
-        var orderedIndices: [Int] = []
-        var step = 1
-        while orderedIndices.count < entry.images.count - 1 {
-            let next = currentIndex + step
-            if next >= 0 && next < entry.images.count && next != currentIndex && !orderedIndices.contains(next) {
-                orderedIndices.append(next)
-            }
-            let prev = currentIndex - step
-            if prev >= 0 && prev < entry.images.count && prev != currentIndex && !orderedIndices.contains(prev) {
-                orderedIndices.append(prev)
-            }
-            step += 1
-            if step > entry.images.count { break }
-        }
-
-        // 1. 优先并发预加载所有剩余图片的缩略图（isThumbnail: true），0秒充盈磁盘与内存缓存
-        for idx in orderedIndices {
-            let path = entry.images[idx]
-            OnlineGalleryClient.shared.loadImage(path: path, workId: entry.id, isThumbnail: true) { _ in }
-        }
-
-        // 2. 紧接着在后台按滑动可能顺序逐张预加载 100% 高清原图（isThumbnail: false）
-        prefetchNextFullImage(for: entry, orderedIndices: orderedIndices, pointer: 0, prefetchId: prefetchId)
-    }
-
-    private func prefetchNextFullImage(for entry: OnlineWorkEntry, orderedIndices: [Int], pointer: Int, prefetchId: String) {
-        guard pointer < orderedIndices.count else { return }
-        guard self.currentPrefetchId == prefetchId else { return }
-
-        let idx = orderedIndices[pointer]
-        let path = entry.images[idx]
-
-        // 检查原图是否已在磁盘/内存中缓存，若已就绪直接递归检查下一张
-        if OnlineGalleryClient.shared.hasFullImageCached(path: path, workId: entry.id) {
-            self.prefetchNextFullImage(for: entry, orderedIndices: orderedIndices, pointer: pointer + 1, prefetchId: prefetchId)
-            return
-        }
-
-        OnlineGalleryClient.shared.loadImage(path: path, workId: entry.id, isThumbnail: false) { [weak self] _ in
-            guard let self = self, self.currentPrefetchId == prefetchId else { return }
-            self.prefetchNextFullImage(for: entry, orderedIndices: orderedIndices, pointer: pointer + 1, prefetchId: prefetchId)
+        adjacentThumbnailRequests.forEach { $0.cancel() }
+        adjacentThumbnailRequests.removeAll()
+        for index in [currentIndex + 1, currentIndex - 1] where entry.images.indices.contains(index) {
+            let request = OnlineGalleryClient.shared.loadImage(path: entry.images[index], workId: entry.id, isThumbnail: true) { _ in }
+            adjacentThumbnailRequests.append(request)
         }
     }
 
@@ -5688,7 +5689,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         guard generation == pageLoadGeneration else { return }
         cancelComparePrefetch()
         var paths: [String] = []
-        for pageIndex in [currentIndex + 1, currentIndex + 2] where pageIndex < entry.images.count {
+        for pageIndex in [currentIndex + 1, currentIndex - 1] where entry.images.indices.contains(pageIndex) {
             paths.append(entry.images[pageIndex])
             if pageIndex < entry.sourceImages.count {
                 let sourcePath = entry.sourceImages[pageIndex]
@@ -5713,7 +5714,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
               comparePrefetchIndex < comparePrefetchQueue.count else { return }
         let path = comparePrefetchQueue[comparePrefetchIndex]
         comparePrefetchIndex += 1
-        let request = OnlineGalleryClient.shared.loadImage(path: path, workId: entry.id, isThumbnail: false) { [weak self] _ in
+        let request = OnlineGalleryClient.shared.loadImage(path: path, workId: entry.id, isThumbnail: true) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self = self, self.pageLoadGeneration == generation else { return }
                 self.activeComparePrefetchRequest = nil
