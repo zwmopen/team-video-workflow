@@ -229,12 +229,14 @@ final class WorkDetailViewController: UIViewController, UICollectionViewDataSour
     }
 
     private func openPreview(initialIndex: Int) {
-        let preview = ImagePreviewController(workName: work.name, urls: work.imageURLs, initialIndex: initialIndex, onDelete: { [weak self] targetURL in
+        let preview = ImagePreviewController(workName: work.name, urls: work.imageURLs, initialIndex: initialIndex)
+        preview.onDelete = { [weak self] targetURL in
             guard let self = self else { return "作品已关闭，无法删除图片。" }
             return self.deletePreviewImage(targetURL)
-        }, onImageUpdated: { [weak self] in
+        }
+        preview.onImageUpdated = { [weak self] in
             self?.render()
-        })
+        }
         preview.modalPresentationStyle = .fullScreen
         preview.modalTransitionStyle = .crossDissolve
         present(preview, animated: true)
@@ -623,8 +625,8 @@ final class ImagePreviewController: UIViewController, UIScrollViewDelegate, UIGe
     private let workName: String
     private var urls: [URL]
     private var currentIndex: Int
-    private let onDelete: (URL) -> String?
-    private let onImageUpdated: (() -> Void)?
+    var onDelete: ((URL) -> String?)?
+    var onImageUpdated: (() -> Void)?
 
     private let scrollView = UIScrollView()
     private let imageView = UIImageView()
@@ -634,14 +636,10 @@ final class ImagePreviewController: UIViewController, UIScrollViewDelegate, UIGe
     private var swipeRightRecognizer: UISwipeGestureRecognizer?
     private var dismissPanGesture: UIPanGestureRecognizer?
 
-    init(workName: String, urls: [URL], initialIndex: Int,
-         onDelete: @escaping (URL) -> String?,
-         onImageUpdated: (() -> Void)? = nil) {
+    init(workName: String, urls: [URL], initialIndex: Int) {
         self.workName = workName
         self.urls = urls
         self.currentIndex = max(0, min(initialIndex, max(0, urls.count - 1)))
-        self.onDelete = onDelete
-        self.onImageUpdated = onImageUpdated
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -815,7 +813,7 @@ final class ImagePreviewController: UIViewController, UIScrollViewDelegate, UIGe
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "移到回收站", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
-            if let err = self.onDelete(targetURL) {
+            if let err = self.onDelete?(targetURL) {
                 UnifiedPreviewChrome.showToast("删除失败：\(err)", in: self.view)
                 return
             }

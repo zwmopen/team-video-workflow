@@ -320,7 +320,7 @@ public final class WorkDetailActivity extends Activity {
         fullView.setBackgroundColor(Color.BLACK);
         container.addView(fullView, new FrameLayout.LayoutParams(-1, -1));
 
-        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        final Dialog dialog = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
         final Runnable[] renderHolder = new Runnable[1];
 
         Runnable goPrev = () -> {
