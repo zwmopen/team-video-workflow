@@ -41,6 +41,10 @@ public class ZoomableImageView extends ImageView {
 
     private float currentScale = 1.0f;
     private boolean isAnimating = false;
+    private float downX = 0f;
+    private float downY = 0f;
+    private boolean swipeDispatched = false;
+    private boolean multiTouchSeen = false;
 
     public ZoomableImageView(Context context) {
         super(context);
@@ -118,7 +122,7 @@ public class ZoomableImageView extends ImageView {
 
             @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
-                if (currentScale <= 1.05f && e1 != null && e2 != null) {
+                if (!swipeDispatched && !multiTouchSeen && currentScale <= 1.05f && e1 != null && e2 != null) {
                     float diffX = e2.getX() - e1.getX();
                     float diffY = e2.getY() - e1.getY();
                     float density = getResources().getDisplayMetrics().density;
@@ -126,6 +130,7 @@ public class ZoomableImageView extends ImageView {
                     float velocityThreshold = 80 * density;
 
                     if (Math.abs(diffX) > Math.abs(diffY) && Math.abs(diffX) > threshold && Math.abs(velocityX) > velocityThreshold) {
+                        swipeDispatched = true;
                         if (diffX < 0) {
                             if (swipeListener != null) swipeListener.onSwipeLeft();
                         } else {
@@ -150,8 +155,31 @@ public class ZoomableImageView extends ImageView {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (isAnimating) return true;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            swipeDispatched = false;
+            multiTouchSeen = false;
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() > 1) {
+            multiTouchSeen = true;
+        }
         boolean scaleHandled = scaleDetector.onTouchEvent(event);
         boolean gestureHandled = gestureDetector.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP && !swipeDispatched && !multiTouchSeen && currentScale <= 1.05f) {
+            float diffX = event.getX() - downX;
+            float diffY = event.getY() - downY;
+            float threshold = 48 * getResources().getDisplayMetrics().density;
+            if (Math.abs(diffX) > threshold && Math.abs(diffX) > Math.abs(diffY) * 1.25f) {
+                swipeDispatched = true;
+                if (diffX < 0) {
+                    if (swipeListener != null) swipeListener.onSwipeLeft();
+                } else {
+                    if (swipeListener != null) swipeListener.onSwipeRight();
+                }
+                return true;
+            }
+        }
         return scaleHandled || gestureHandled || super.onTouchEvent(event);
     }
 

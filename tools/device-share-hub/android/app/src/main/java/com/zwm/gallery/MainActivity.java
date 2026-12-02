@@ -5547,12 +5547,15 @@ public final class MainActivity extends Activity {
         bottomParams.setMargins(0, dp(4), 0, dp(2));
         Button copyPath = copyPathButton(work.path, "电脑在线作品");
         styleAlbumAction(copyPath, "复制路径", false);
-        for (int bIdx = 0; bIdx < 3; bIdx++) {
-            Button target = bIdx == 0 ? reset : (bIdx == 1 ? copyPath : delete);
-            LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
-            btnParams.setMargins(bIdx == 0 ? 0 : dp(4), 0, bIdx == 2 ? 0 : dp(4), 0);
-            bottomActionRow.addView(target, btnParams);
-        }
+        LinearLayout.LayoutParams resetParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        resetParams.setMargins(0, 0, dp(4), 0);
+        LinearLayout.LayoutParams copyPathParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        copyPathParams.setMargins(dp(4), 0, dp(4), 0);
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        deleteParams.setMargins(dp(4), 0, 0, 0);
+        bottomActionRow.addView(reset, resetParams);
+        bottomActionRow.addView(copyPath, copyPathParams);
+        bottomActionRow.addView(delete, deleteParams);
 
         LinearLayout.LayoutParams platformRowParams = new LinearLayout.LayoutParams(-1, -2);
         platformRowParams.setMargins(0, dp(8), 0, dp(2));
@@ -5697,8 +5700,15 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onError(Exception error) {
-                // 手机端回收站照常生效；明确告知电脑端没有确认归档
-                toast("手机回收站已完成；电脑端未确认归档，请从回收站恢复后重试");
+                // 手机端回收站照常生效；明确告知电脑端没有确认归档及原因
+                String errDetail = (error != null && error.getMessage() != null && !error.getMessage().trim().isEmpty())
+                        ? error.getMessage().trim()
+                        : "";
+                if (errDetail.contains("只读") || errDetail.contains("批准") || errDetail.contains("禁止") || errDetail.contains("已获电脑")) {
+                    toast("手机回收站已完成；电脑端未归档：" + errDetail + "，请从回收站恢复");
+                } else {
+                    toast("手机回收站已完成；电脑端未确认归档，请从回收站恢复后重试");
+                }
             }
         });
 
@@ -6650,20 +6660,9 @@ public final class MainActivity extends Activity {
             }
         });
 
-        // 手势检测：左右滑动整张对比图切换页码
-        final android.view.GestureDetector gestureDetector = new android.view.GestureDetector(this,
+        // 手势检测：左右滑动整张对比图切换页码；点击素材区进原素材整套大图，点击成品区进成品整套大图
+        final android.view.GestureDetector.SimpleOnGestureListener swipeFlingBase =
                 new android.view.GestureDetector.SimpleOnGestureListener() {
-                    @Override
-                    public boolean onSingleTapUp(android.view.MotionEvent e) {
-                        // 2026-10-22 对齐 iOS：对比视图点击图区进入全屏大图模式，
-                        // 大图 Dialog 盖在对比 Dialog 之上，关闭后自然回到对比模式。
-                        if (!dialog.isShowing()) return false;
-                        android.graphics.drawable.Drawable d = rightImage.getDrawable();
-                        Bitmap currentBm = (d instanceof android.graphics.drawable.BitmapDrawable)
-                                ? ((android.graphics.drawable.BitmapDrawable) d).getBitmap() : null;
-                        showOnlineImageDialog(work.id, work.title, work.images, currentIndex[0], currentBm);
-                        return true;
-                    }
                     @Override
                     public boolean onFling(android.view.MotionEvent e1, android.view.MotionEvent e2, float velocityX, float velocityY) {
                         if (e1 == null || e2 == null) return false;
@@ -6682,15 +6681,68 @@ public final class MainActivity extends Activity {
                         }
                         return false;
                     }
+                };
+
+        final android.view.GestureDetector leftGestureDetector = new android.view.GestureDetector(this,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override
+                    public boolean onSingleTapUp(android.view.MotionEvent e) {
+                        if (!dialog.isShowing()) return false;
+                        List<String> validSources = new ArrayList<>();
+                        int mappedIndex = 0;
+                        if (work.sourceImages != null) {
+                            for (int i = 0; i < work.sourceImages.size(); i++) {
+                                String sImg = work.sourceImages.get(i);
+                                if (sImg == null || sImg.trim().isEmpty()) continue;
+                                if (i == currentIndex[0]) {
+                                    mappedIndex = validSources.size();
+                                }
+                                validSources.add(sImg);
+                            }
+                        }
+                        if (validSources.isEmpty()) {
+                            toast("该作品暂无可放大浏览的原素材");
+                            return true;
+                        }
+                        android.graphics.drawable.Drawable d = leftImage.getDrawable();
+                        Bitmap currentBm = (d instanceof android.graphics.drawable.BitmapDrawable)
+                                ? ((android.graphics.drawable.BitmapDrawable) d).getBitmap() : null;
+                        showOnlineImageDialog(work.id, work.title, validSources, mappedIndex, currentBm, true);
+                        return true;
+                    }
+                    @Override
+                    public boolean onFling(android.view.MotionEvent e1, android.view.MotionEvent e2, float velocityX, float velocityY) {
+                        return swipeFlingBase.onFling(e1, e2, velocityX, velocityY);
+                    }
                 });
 
-        View.OnTouchListener touchListener = (v, event) -> {
-            gestureDetector.onTouchEvent(event);
+        final android.view.GestureDetector rightGestureDetector = new android.view.GestureDetector(this,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override
+                    public boolean onSingleTapUp(android.view.MotionEvent e) {
+                        if (!dialog.isShowing()) return false;
+                        android.graphics.drawable.Drawable d = rightImage.getDrawable();
+                        Bitmap currentBm = (d instanceof android.graphics.drawable.BitmapDrawable)
+                                ? ((android.graphics.drawable.BitmapDrawable) d).getBitmap() : null;
+                        showOnlineImageDialog(work.id, work.title, work.images, currentIndex[0], currentBm, false);
+                        return true;
+                    }
+                    @Override
+                    public boolean onFling(android.view.MotionEvent e1, android.view.MotionEvent e2, float velocityX, float velocityY) {
+                        return swipeFlingBase.onFling(e1, e2, velocityX, velocityY);
+                    }
+                });
+
+        leftFrame.setOnTouchListener((v, event) -> {
+            leftGestureDetector.onTouchEvent(event);
+            return true;
+        });
+        View.OnTouchListener rightTouchListener = (v, event) -> {
+            rightGestureDetector.onTouchEvent(event);
             return true;
         };
-        leftFrame.setOnTouchListener(touchListener);
-        rightFrame.setOnTouchListener(touchListener);
-        compareContainer.setOnTouchListener(touchListener);
+        rightFrame.setOnTouchListener(rightTouchListener);
+        compareContainer.setOnTouchListener(rightTouchListener);
 
         updateLayoutStructure.run();
         dialog.show();
@@ -6853,12 +6905,16 @@ public final class MainActivity extends Activity {
     }
 
     private void showOnlineImageDialog(String workId, String workTitle, List<String> images, int imageIndex) {
-        showOnlineImageDialog(workId, workTitle, images, imageIndex, null);
+        showOnlineImageDialog(workId, workTitle, images, imageIndex, null, false);
     }
 
     private void showOnlineImageDialog(String workId, String workTitle, List<String> images, int imageIndex, Bitmap initialBitmap) {
-        if (imageIndex <= 0 && openOnlineVideoIfPresent(workId)) return;
-        if (images.isEmpty() || imageIndex < 0 || imageIndex >= images.size()) return;
+        showOnlineImageDialog(workId, workTitle, images, imageIndex, initialBitmap, false);
+    }
+
+    private void showOnlineImageDialog(String workId, String workTitle, List<String> images, int imageIndex, Bitmap initialBitmap, boolean isSourceMode) {
+        if (!isSourceMode && imageIndex <= 0 && openOnlineVideoIfPresent(workId)) return;
+        if (images == null || images.isEmpty() || imageIndex < 0 || imageIndex >= images.size()) return;
 
         final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         final List<String> mutableImages = new ArrayList<>(images);
@@ -6927,6 +6983,9 @@ public final class MainActivity extends Activity {
         trashBtn.setBackground(round(Color.argb(140, 25, 25, 25), 18));
         LinearLayout.LayoutParams trashParams = new LinearLayout.LayoutParams(dp(36), dp(36));
         trashParams.setMargins(0, 0, dp(10), 0);
+        if (isSourceMode) {
+            trashBtn.setVisibility(View.GONE);
+        }
         topBar.addView(trashBtn, trashParams);
 
         // 圆形关闭按钮 (closeBtn: ✕)
@@ -6948,8 +7007,9 @@ public final class MainActivity extends Activity {
         counterLabel.setBackground(round(Color.argb(140, 25, 25, 25), 14));
         counterLabel.setPadding(dp(14), dp(4), dp(14), dp(4));
         FrameLayout.LayoutParams counterParams = new FrameLayout.LayoutParams(
-                dp(96), dp(28), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(28), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         counterParams.setMargins(0, 0, 0, safeBottomPadding);
+        counterLabel.setMinWidth(dp(96));
         root.addView(counterLabel, counterParams);
 
         // 4. 两侧悬浮微切图胶囊按钮 (‹ 与 ›)
@@ -7085,7 +7145,7 @@ public final class MainActivity extends Activity {
 
         renderHolder[0] = () -> {
             String imageName = mutableImages.get(currentIndex[0]);
-            counterLabel.setText("P " + (currentIndex[0] + 1) + " / " + mutableImages.size());
+            counterLabel.setText((isSourceMode ? "素材 P " : "P ") + (currentIndex[0] + 1) + " / " + mutableImages.size());
 
             sidePrevBtn.setEnabled(currentIndex[0] > 0);
             sidePrevBtn.setAlpha(currentIndex[0] > 0 ? 1f : 0.25f);

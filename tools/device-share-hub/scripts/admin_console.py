@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import gallery_settings
 
 
-PERMISSION_VALUES = ("unconfirmed", "rw", "ro", "banned")
+PERMISSION_VALUES = ("banned", "rw", "ro")
 LOG_CATEGORIES = ("all", "device", "transfer", "change", "runtime")
 
 _SECRET_PATTERN = re.compile(
@@ -52,27 +52,28 @@ def short_device_id(device_id: str) -> str:
 
 
 def normalize_permission(item: Optional[Dict[str, Any]]) -> str:
-    """Resolve effective permission from stored device entry (backward-compatible).
+    """Resolve effective permission from stored device entry.
 
-    历史上本机把「已自动放行」的设备写为 allowed_at（没有 permission/approved_at）。
-    这类设备是用户日常在用的本机设备，不能因为升级版本就退回「待确认」重新授权，
-    因此 allowed_at 与 approved_at 一样按可读可写处理。
+    新发现/未配置权限的设备一律默认为「禁止」(banned)，仅显式设为 rw/ro 或持有
+    历史合法放行记录 (approved_at/allowed_at 且未封禁/未置为 unconfirmed) 的设备才放行。
     """
     if not isinstance(item, dict):
-        return "unconfirmed"
+        return "banned"
     perm = str(item.get("permission") or "").strip().lower()
     if perm in PERMISSION_VALUES:
         return perm
+    if perm == "unconfirmed":
+        return "banned"
     if item.get("banned_at"):
         return "banned"
     if item.get("approved_at") or item.get("allowed_at"):
         return "rw"
-    return "unconfirmed"
+    return "banned"
 
 
 def _startup_link_path() -> Path:
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "DSH-OnlineGallery-AutoStart.lnk"
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "OnlineGallery-Supervisor.vbs"
 
 
 def query_autostart_enabled(startup_link: Optional[Path] = None) -> bool:
@@ -81,8 +82,14 @@ def query_autostart_enabled(startup_link: Optional[Path] = None) -> bool:
 
 
 def set_autostart_enabled(enabled: bool, startup_link: Optional[Path] = None) -> Tuple[bool, str]:
-    """Register or remove real Windows Startup shortcut for OnlineGallery."""
+    """Register or remove single unified Windows Startup supervisor launcher for OnlineGallery."""
     link = startup_link or _startup_link_path()
+    legacy_lnk = link.parent / "DSH-OnlineGallery-AutoStart.lnk"
+    try:
+        if legacy_lnk.exists():
+            legacy_lnk.unlink()
+    except OSError:
+        pass
     if not enabled:
         try:
             if link.exists():
@@ -92,38 +99,28 @@ def set_autostart_enabled(enabled: bool, startup_link: Optional[Path] = None) ->
             return query_autostart_enabled(link), f"取消开机自启失败：{exc}"
 
     script_dir = Path(__file__).resolve().parent
-    restart_ps1 = script_dir / "restart_online_gallery.ps1"
+    supervisor_py = script_dir / "online_gallery_supervisor.py"
     if os.name != "nt":
         return False, "仅 Windows 支持注册开机自启"
-    if not restart_ps1.is_file():
-        return False, f"缺少启动脚本：{restart_ps1}"
+    if not supervisor_py.is_file():
+        return False, f"缺少守护脚本：{supervisor_py}"
+    py_exe = Path(sys.executable)
+    pyw = py_exe.with_name("pythonw.exe")
+    runner = str(pyw if pyw.is_file() else py_exe)
     try:
         link.parent.mkdir(parents=True, exist_ok=True)
-        ps_cmd = (
-            "$ws = New-Object -ComObject WScript.Shell; "
-            f"$sc = $ws.CreateShortcut('{str(link).replace(chr(39), chr(39)*2)}'); "
-            "$sc.TargetPath = (Get-Command powershell.exe).Source; "
-            f"$sc.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{str(restart_ps1)}\"'; "
-            f"$sc.WorkingDirectory = '{str(script_dir)}'; "
-            "$sc.WindowStyle = 7; "
-            "$sc.Description = '工作相册开机自启'; "
-            "$sc.Save()"
+        vbs_content = (
+            'Set WshShell = CreateObject("WScript.Shell")\r\n'
+            f'WshShell.Run """{runner}"" ""{supervisor_py}""", 0, False\r\n'
         )
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        link.write_text(vbs_content, encoding="utf-8")
         return query_autostart_enabled(link), ""
     except Exception as exc:
         return query_autostart_enabled(link), f"注册开机自启失败：{exc}"
 
 
 def _default_pause_flag() -> Path:
-    return Path(r"D:\AICode\运行数据\应用状态\后台服务控制\online-gallery.paused")
+    return gallery_settings.APP_DIR / "online-gallery.paused"
 
 
 def set_keep_alive_state(enabled: bool, pause_flag: Optional[Path] = None) -> Tuple[bool, str]:

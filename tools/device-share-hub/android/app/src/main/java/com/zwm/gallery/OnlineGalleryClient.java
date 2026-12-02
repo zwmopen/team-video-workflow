@@ -361,19 +361,34 @@ public final class OnlineGalleryClient {
     private void ensureDeviceRegistered(String baseUrl) {
         executor.execute(() -> {
             try {
-                String deviceId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (deviceId == null || deviceId.isEmpty()) {
-                    deviceId = "android-" + UUID.randomUUID().toString();
+                SharedPreferences sharePrefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+                String shareDevId = sharePrefs.getString("deviceId", "").trim();
+                String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+                if (shareDevId.isEmpty()) {
+                    shareDevId = "android-" + (androidId == null || androidId.isEmpty() ? UUID.randomUUID().toString() : androidId);
                 }
                 String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.isEmpty()
                         ? android.os.Build.MODEL : "Android 设备";
+                // 1) 向 managed 服务同步公钥指纹（不传 requestId，不增加待审批计数），确保已批准 rw 设备可直接签名写操作
+                try {
+                    RemoteIdentity identity = RemoteIdentity.loadOrCreate(context);
+                    JSONObject enroll = new JSONObject();
+                    enroll.put("deviceId", shareDevId);
+                    enroll.put("deviceName", deviceName);
+                    enroll.put("signingPublicKey", identity.signingPublicJwk);
+                    enroll.put("agreementPublicKey", identity.signingPublicJwk);
+                    rawHttpPost(new URL(baseUrl + "/api/online/remote-enroll"), enroll.toString());
+                } catch (Exception ignored) {
+                }
+                // 2) 兼容旧版 /api/online/device-register
+                String legacyId = (androidId != null && !androidId.isEmpty()) ? androidId : shareDevId;
                 JSONObject body = new JSONObject();
-                body.put("device_id", deviceId);
+                body.put("device_id", legacyId);
                 body.put("device_name", deviceName);
                 URL url = new URL(baseUrl + "/api/online/device-register");
                 rawHttpPost(url, body.toString());
             } catch (Exception ignored) {
-                // 注册失败不影响主流程：白名单是辅助能力，断网/PС未启动时跳过即可。
+                // 注册失败不影响主流程：白名单是辅助能力，断网/PC未启动时跳过即可。
             }
         });
     }
@@ -1628,7 +1643,10 @@ public final class OnlineGalleryClient {
                 );
                 mainHandler.post(() -> callback.onSuccess(res));
             } catch (Exception e) {
-                if (RemoteRelayProfile.isEnrolled(context)) {
+                boolean isPermissionDenied = (e instanceof RemoteRelayClient.HttpStatusException
+                        && ((RemoteRelayClient.HttpStatusException) e).statusCode == 403)
+                        || (e.getMessage() != null && (e.getMessage().contains("只读权限") || e.getMessage().contains("请在电脑相册批准") || e.getMessage().contains("已获电脑相册授权")));
+                if (!isPermissionDenied && RemoteRelayProfile.isEnrolled(context)) {
                     try {
                         RemoteRelayClient.Session session = RemoteRelayClient.ensureSession(context);
                         RemoteRelayClient.recordCatalogWorkUsed(session, workId);
@@ -1874,11 +1892,13 @@ public final class OnlineGalleryClient {
                 }
                 String resp = httpPost(url, body.toString());
                 JSONObject json = new JSONObject(resp);
+                String msg = json.optString("message", "");
+                if (msg.isEmpty()) msg = json.optString("error", "");
                 DeleteResult res = new DeleteResult(
                         json.optBoolean("ok", false),
                         json.optString("workId", workId),
                         json.optString("action", ""),
-                        json.optString("message", ""),
+                        msg,
                         json.optString("targetPath", ""),
                         json.optInt("remainingWorks", -1)
                 );
@@ -2493,11 +2513,26 @@ public final class OnlineGalleryClient {
         }
     }
 
+    private static boolean shouldSignOnlinePost(String path) {
+        if (path == null) return false;
+        return "/api/online/reset-work".equals(path)
+                || "/api/online/transfer-stats/report".equals(path)
+                || "/api/online/use-work".equals(path)
+                || "/api/online/delete-work".equals(path)
+                || "/api/online/delete".equals(path)
+                || "/api/online/delete-image".equals(path)
+                || "/api/online/delete-single-image".equals(path)
+                || "/api/online/restore".equals(path)
+                || "/api/online/remark-garbage".equals(path)
+                || "/api/online/update-copy".equals(path);
+    }
+
     private String rawHttpPost(URL url, String jsonBody) throws Exception {
         byte[] data = jsonBody.getBytes(StandardCharsets.UTF_8);
-        boolean reset = "/api/online/reset-work".equals(url.getPath());
-        boolean statsReport = "/api/online/transfer-stats/report".equals(url.getPath());
-        HttpURLConnection conn = reset || statsReport
+        String reqPath = url.getPath();
+        boolean reset = "/api/online/reset-work".equals(reqPath);
+        boolean signed = shouldSignOnlinePost(reqPath);
+        HttpURLConnection conn = signed
                 ? openGalleryRequest(url, "POST", data)
                 : (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
@@ -2514,11 +2549,40 @@ public final class OnlineGalleryClient {
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
             String responseMessage = conn.getResponseMessage();
-            if (statsReport || reset) conn.disconnect();
-            if (reset && code == 403) {
-                throw new java.io.IOException("请确认这台手机已获电脑相册授权，并连接电脑所在的 Wi-Fi");
+            String errBody = "";
+            try {
+                InputStream errIn = conn.getErrorStream();
+                if (errIn != null) {
+                    ByteArrayOutputStream errOut = new ByteArrayOutputStream();
+                    byte[] ebuf = new byte[4096];
+                    int elen;
+                    while ((elen = errIn.read(ebuf)) != -1) {
+                        errOut.write(ebuf, 0, elen);
+                    }
+                    errIn.close();
+                    errBody = errOut.toString(StandardCharsets.UTF_8.name());
+                }
+            } catch (Exception ignored) {}
+            conn.disconnect();
+            String parsedMsg = "";
+            String parsedCode = "";
+            if (!errBody.isEmpty()) {
+                try {
+                    JSONObject errJson = new JSONObject(errBody);
+                    parsedMsg = errJson.optString("message", errJson.optString("error", ""));
+                    parsedCode = errJson.optString("code", "");
+                } catch (Exception ignored) {}
             }
-            throw new Exception("HTTP " + code + " " + responseMessage);
+            if (code == 403) {
+                String friendly = !parsedMsg.isEmpty()
+                        ? parsedMsg
+                        : "请确认这台手机已获电脑相册「可读可写」授权，并连接电脑所在的 Wi-Fi";
+                throw new RemoteRelayClient.HttpStatusException(code, parsedCode, friendly);
+            }
+            throw new RemoteRelayClient.HttpStatusException(
+                    code,
+                    parsedCode,
+                    !parsedMsg.isEmpty() ? parsedMsg : ("HTTP " + code + " " + responseMessage));
         }
         InputStream in = new BufferedInputStream(conn.getInputStream());
         ByteArrayOutputStream respOut = new ByteArrayOutputStream();

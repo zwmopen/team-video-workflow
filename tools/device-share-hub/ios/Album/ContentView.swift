@@ -2573,20 +2573,30 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     private func performDeleteOnline(_ entry: OnlineWorkEntry, remark: String?) {
-        // 1. 异步通知电脑端归档
-        OnlineGalleryClient.shared.deleteWork(workId: entry.id, remark: remark) { ok, msg in
+        // 1. 手机端移入本地回收站记录（可恢复）
+        OnlineWorkLifecycle.moveToTrash(work: entry)
+        renderOnlineUI()
+
+        let startMsg = (remark ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "🗑️ 已移到手机回收站（可恢复）；电脑端归档同步中"
+            : "🗑️ 已备注并移到手机回收站（可恢复）；电脑端归档同步中"
+        showToast(startMsg)
+
+        // 2. 异步通知电脑端按「用过 / 没用过」规则归档；如实回报结果
+        OnlineGalleryClient.shared.deleteWork(workId: entry.id, remark: remark) { [weak self] ok, msg in
             DispatchQueue.main.async {
+                guard let self = self else { return }
                 if ok {
-                    let desc = msg.isEmpty ? "已按「用过/没用过」完成归档" : msg
+                    let desc = msg.isEmpty ? "已按「用过/没用过」完成物理归档" : msg
                     self.showToast("✔ 电脑端：" + desc)
+                } else if msg.contains("只读") || msg.contains("批准") || msg.contains("禁止") || msg.contains("授权") {
+                    self.showToast("手机回收站已完成；电脑端未归档：" + msg + "，请从回收站恢复")
                 } else {
-                    self.showToast("手机已删除；电脑端未同步：" + (msg.isEmpty ? "请求失败" : msg))
+                    let detail = msg.isEmpty ? "未确认归档，请从回收站恢复后重试" : msg
+                    self.showToast("手机回收站已完成；电脑端" + detail)
                 }
             }
         }
-        // 2. 手机端移入本地回收站记录
-        OnlineWorkLifecycle.moveToTrash(work: entry)
-        renderOnlineUI()
     }
 
     private func shareProcessedOnlineImages(_ images: [URL], options: ImageProcessing.Settings, source: UIView?) {
@@ -4083,6 +4093,9 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
 
         // Source and production date are shown from the explicit label projection only.
         var onlineDetail = entry.imageCountText
+        if usedCount > 0 {
+            onlineDetail += " · 已使用 \(usedCount) 次"
+        }
 
         if viewMode == .compare {
             if entry.maxSimilarity > 0 {
@@ -4479,13 +4492,20 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     @objc private func copyPathTapped() { onCopyPath?() }
 }
 
-final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate {
+final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     private var entry: OnlineWorkEntry
+    private let customImages: [String]?
+    private let isSourceMode: Bool
+    private var activeImages: [String] { customImages ?? entry.images }
     private var currentIndex: Int
     private var initialImage: UIImage?
     private let scrollView = UIScrollView()
     private let counterLabel = UILabel()
     private let imageView = UIImageView()
+    private let sidePrevBtn = UIButton(type: .system)
+    private let sideNextBtn = UIButton(type: .system)
+    private var swipeLeftRecognizer: UISwipeGestureRecognizer?
+    private var swipeRightRecognizer: UISwipeGestureRecognizer?
 
     /// DSH-141: 删除单图后的外部联动回调 (workId, remainingImages)
     var onImageDeleted: ((String, [String]) -> Void)?
@@ -4510,9 +4530,13 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     // 静默预加载防乱序与生命周期标识
     private var adjacentThumbnailRequests: [ImageLoadRequest] = []
 
-    init(entry: OnlineWorkEntry, initialIndex: Int, initialImage: UIImage? = nil) {
+    init(entry: OnlineWorkEntry, initialIndex: Int, initialImage: UIImage? = nil,
+         customImages: [String]? = nil, isSourceMode: Bool = false) {
         self.entry = entry
-        self.currentIndex = initialIndex
+        self.customImages = customImages
+        self.isSourceMode = isSourceMode
+        let listCount = (customImages ?? entry.images).count
+        self.currentIndex = max(0, min(initialIndex, max(0, listCount - 1)))
         self.initialImage = initialImage
         super.init(nibName: nil, bundle: nil)
     }
@@ -4582,7 +4606,29 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         trashBtn.translatesAutoresizingMaskIntoConstraints = false
         trashBtn.addTarget(self, action: #selector(trashBtnTapped), for: .touchUpInside)
         trashBtn.accessibilityLabel = "删除当前图片"
+        trashBtn.isHidden = isSourceMode
         view.addSubview(trashBtn)
+
+        // 两侧悬浮切换胶囊按钮（‹ 与 ›，对齐 Android）
+        sidePrevBtn.setTitle("‹", for: .normal)
+        sidePrevBtn.setTitleColor(.white, for: .normal)
+        sidePrevBtn.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
+        sidePrevBtn.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        sidePrevBtn.layer.cornerRadius = 18
+        sidePrevBtn.clipsToBounds = true
+        sidePrevBtn.translatesAutoresizingMaskIntoConstraints = false
+        sidePrevBtn.addTarget(self, action: #selector(prevImage), for: .touchUpInside)
+        view.addSubview(sidePrevBtn)
+
+        sideNextBtn.setTitle("›", for: .normal)
+        sideNextBtn.setTitleColor(.white, for: .normal)
+        sideNextBtn.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
+        sideNextBtn.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        sideNextBtn.layer.cornerRadius = 18
+        sideNextBtn.clipsToBounds = true
+        sideNextBtn.translatesAutoresizingMaskIntoConstraints = false
+        sideNextBtn.addTarget(self, action: #selector(nextImage), for: .touchUpInside)
+        view.addSubview(sideNextBtn)
 
         // 右上角原画加载状态药丸（对齐 Android）
         statusBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
@@ -4630,24 +4676,50 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
 
             counterLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             counterLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            counterLabel.widthAnchor.constraint(equalToConstant: 90),
-            counterLabel.heightAnchor.constraint(equalToConstant: 28)
+            counterLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            counterLabel.heightAnchor.constraint(equalToConstant: 28),
+
+            sidePrevBtn.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            sidePrevBtn.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            sidePrevBtn.widthAnchor.constraint(equalToConstant: 36),
+            sidePrevBtn.heightAnchor.constraint(equalToConstant: 36),
+
+            sideNextBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            sideNextBtn.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            sideNextBtn.widthAnchor.constraint(equalToConstant: 36),
+            sideNextBtn.heightAnchor.constraint(equalToConstant: 36)
         ])
     }
 
     private func setupGestures() {
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(nextImage))
         swipeLeft.direction = .left
+        swipeLeft.delegate = self
         view.addGestureRecognizer(swipeLeft)
+        self.swipeLeftRecognizer = swipeLeft
 
         let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(prevImage))
         swipeRight.direction = .right
+        swipeRight.delegate = self
         view.addGestureRecognizer(swipeRight)
+        self.swipeRightRecognizer = swipeRight
+
+        // 1.0x 未放大状态下让 scrollView.panGestureRecognizer 等待左右切换手势失败再接管，
+        // 避免对比视图点进单套大图时 UIScrollView 吞掉左右翻页滑动手势 (T14)。
+        scrollView.panGestureRecognizer.require(toFail: swipeLeft)
+        scrollView.panGestureRecognizer.require(toFail: swipeRight)
 
         // 双击放大/还原
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         view.addGestureRecognizer(doubleTap)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
+            return scrollView.zoomScale <= 1.05
+        }
+        return true
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -4684,7 +4756,7 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     @objc private func nextImage() {
-        if currentIndex < entry.images.count - 1 {
+        if currentIndex < activeImages.count - 1 {
             currentIndex += 1
             loadCurrent()
         }
@@ -4703,6 +4775,7 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
 
     // MARK: - DSH-141: 删除单张图片
     @objc private func trashBtnTapped() {
+        if isSourceMode { return }
         if entry.images.count <= 1 {
             let alert = UIAlertController(
                 title: "无法删除单张",
@@ -4854,11 +4927,18 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     private func loadCurrent(forceReloadOriginal: Bool = false, isInitial: Bool = false) {
-        guard currentIndex >= 0, currentIndex < entry.images.count else { return }
+        let imagesList = activeImages
+        guard currentIndex >= 0, currentIndex < imagesList.count else { return }
         scrollView.setZoomScale(1.0, animated: false)
-        counterLabel.text = "\(currentIndex + 1) / \(entry.images.count)"
+        counterLabel.text = isSourceMode
+            ? "  素材 P \(currentIndex + 1) / \(imagesList.count)  "
+            : "  P \(currentIndex + 1) / \(imagesList.count)  "
+        sidePrevBtn.isEnabled = currentIndex > 0
+        sidePrevBtn.alpha = currentIndex > 0 ? 1.0 : 0.25
+        sideNextBtn.isEnabled = currentIndex < imagesList.count - 1
+        sideNextBtn.alpha = currentIndex < imagesList.count - 1 ? 1.0 : 0.25
 
-        let path = entry.images[currentIndex]
+        let path = imagesList[currentIndex]
         let requestId = UUID().uuidString
         self.currentRequestId = requestId
 
@@ -4909,8 +4989,8 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
 
         adjacentThumbnailRequests.forEach { $0.cancel() }
         adjacentThumbnailRequests.removeAll()
-        for index in [currentIndex + 1, currentIndex - 1] where entry.images.indices.contains(index) {
-            let request = OnlineGalleryClient.shared.loadImage(path: entry.images[index], workId: entry.id, isThumbnail: true) { _ in }
+        for index in [currentIndex + 1, currentIndex - 1] where imagesList.indices.contains(index) {
+            let request = OnlineGalleryClient.shared.loadImage(path: imagesList[index], workId: entry.id, isThumbnail: true) { _ in }
             adjacentThumbnailRequests.append(request)
         }
     }
@@ -5564,15 +5644,46 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         swipeRight.direction = .right
         view.addGestureRecognizer(swipeRight)
 
-        // 2026-10-22 对比视图点图进大图模式：大图模态盖在对比视图之上，关闭后回到对比模式
-        let tapLeft = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode))
+        // 2026-10-22 / T14 对比视图点图进各自对应整套大图模式：
+        // 点左/上素材进原素材整套大图，点右/下成品进成品整套大图；关闭后回到当前对比页与排布状态
+        let tapLeft = UITapGestureRecognizer(target: self, action: #selector(openSourceBigImageMode))
         leftContainer.addGestureRecognizer(tapLeft)
-        let tapRight = UITapGestureRecognizer(target: self, action: #selector(openBigImageMode))
+        let tapRight = UITapGestureRecognizer(target: self, action: #selector(openOutputBigImageMode))
         rightContainer.addGestureRecognizer(tapRight)
     }
 
-    /// 在当前页打开全屏大图（成品序列），右图当前画面做 0ms 占位；关闭大图即回到对比模式
-    @objc private func openBigImageMode() {
+    /// 打开原素材整套全屏大图（只读浏览，从当前页对应素材开始左右滑动）；无素材则提示
+    @objc private func openSourceBigImageMode() {
+        var validSources: [String] = []
+        var mappedIndex = 0
+        for (idx, src) in entry.sourceImages.enumerated() {
+            let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if idx == currentIndex {
+                mappedIndex = validSources.count
+            }
+            validSources.append(trimmed)
+        }
+        guard !validSources.isEmpty else {
+            let alert = UIAlertController(title: "暂无原素材", message: "该作品暂无可放大浏览的原素材", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "知道了", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        let vc = OnlineImagePreviewController(
+            entry: entry,
+            initialIndex: mappedIndex,
+            initialImage: leftImageView.image,
+            customImages: validSources,
+            isSourceMode: true
+        )
+        vc.modalPresentationStyle = .fullScreen
+        vc.modalTransitionStyle = .crossDissolve
+        present(vc, animated: true)
+    }
+
+    /// 在当前页打开成品整套全屏大图，右图当前画面做 0ms 占位；关闭大图即回到对比模式
+    @objc private func openOutputBigImageMode() {
         let vc = OnlineImagePreviewController(entry: entry, initialIndex: currentIndex, initialImage: rightImageView.image)
         vc.modalPresentationStyle = .fullScreen
         vc.modalTransitionStyle = .crossDissolve
