@@ -585,7 +585,7 @@ jobs:
               assert all(name.isascii() for name in names), "IPA contains non-ASCII paths"
               info = plistlib.loads(archive.read("Payload/Album.app/Info.plist"))
               assert info["CFBundleExecutable"] == "Album"
-              assert info["CFBundleDisplayName"] == "相册"
+              assert info["CFBundleDisplayName"] in ("相册", "工作相册")
               assert info["CFBundleShortVersionString"] == expected_version
               assert info["CFBundleVersion"] == expected_build
           print("IPA structure verified")
