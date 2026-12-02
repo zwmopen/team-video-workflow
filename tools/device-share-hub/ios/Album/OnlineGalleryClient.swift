@@ -706,6 +706,27 @@ public final class OnlineGalleryClient {
     public func ensureDeviceRegistered(baseUrl: String) {
         let deviceId = DeviceIdentity.id
         let deviceName = DeviceIdentity.name
+        // 1) 向 managed 服务静默注册公钥（不带 requestId，不触发弹窗或计数）
+        if let enrollUrl = URL(string: "\(baseUrl)/api/online/remote-enroll"),
+           let keys = try? RemoteIdentity.publicKeys(),
+           let signingKey = keys["signingPublicKey"],
+           let agreementKey = keys["agreementPublicKey"] {
+            var enrollReq = URLRequest(url: enrollUrl)
+            enrollReq.httpMethod = "POST"
+            enrollReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            enrollReq.timeoutInterval = 5
+            let enrollBody: [String: Any] = [
+                "deviceId": deviceId,
+                "deviceName": deviceName,
+                "signingPublicKey": signingKey,
+                "agreementPublicKey": agreementKey
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: enrollBody) {
+                enrollReq.httpBody = data
+                URLSession.shared.dataTask(with: galleryTimedRequest(enrollReq)) { _, _, _ in }.resumeGalleryDirect()
+            }
+        }
+        // 2) 兼容旧版白名单登记
         guard let url = URL(string: "\(baseUrl)/api/online/device-register") else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -1902,19 +1923,20 @@ public final class OnlineGalleryClient {
             completion?(OnlineUseResult(ok: false, workId: workId, useCount: 0, remainingUses: 0, moved: false, message: "URL 错误"))
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var payload: [String: Any] = [
             "workId": workId,
-            "device": UIDevice.current.name,
+            "device": DeviceIdentity.name,
             "retentionDurationMs": retentionDurationMs
         ]
         if let p = platform { payload["platform"] = p }
         if let vt = versionTag, !vt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["versionTag"] = vt.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(OnlineUseResult(ok: false, workId: workId, useCount: 0, remainingUses: 0, moved: false, message: "请求构造失败"))
+            return
+        }
+        let request = galleryRead(url, body: bodyData)
 
         if shouldTryRemoteFirst() {
             DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1961,18 +1983,19 @@ public final class OnlineGalleryClient {
                 }
                 return
             }
-            guard let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            guard let json = json else {
+                let httpErr = statusCode.map { "HTTP \($0)" } ?? "请求失败"
                 DispatchQueue.main.async {
-                    completion?(OnlineUseResult(ok: false, workId: workId, useCount: 0, remainingUses: 0, moved: false, message: "请求失败"))
+                    completion?(OnlineUseResult(ok: false, workId: workId, useCount: 0, remainingUses: 0, moved: false, message: httpErr))
                 }
                 return
             }
-            let ok = (json["ok"] as? Bool) ?? false
-            let useCount = (json["useCount"] as? Int) ?? 1
+            let ok = ((json["ok"] as? Bool) ?? false) && (statusCode.map { (200...299).contains($0) } ?? true)
+            let useCount = (json["useCount"] as? Int) ?? (ok ? 1 : 0)
             let remaining = (json["remainingUses"] as? Int) ?? 0
             let moved = (json["moved"] as? Bool) ?? false
-            let msg = (json["message"] as? String) ?? ""
+            let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? (ok ? "" : "电脑拒绝记录使用")
             let firstShared = (json["firstSharedAtMs"] as? Double) ?? 0
             let expire = (json["expireAtMs"] as? Double) ?? 0
             let dev = (json["originDevice"] as? String) ?? ""
@@ -2018,27 +2041,30 @@ public final class OnlineGalleryClient {
             completion?(false, "URL 无效")
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var payload: [String: Any] = [
             "workId": workId,
             "updatedCopy": updatedCopy,
-            "device": device ?? UIDevice.current.name
+            "device": device ?? DeviceIdentity.name
         ]
         if let vt = versionTag, !vt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["versionTag"] = vt.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(false, "请求构造失败")
+            return
+        }
+        let request = galleryRead(url, body: bodyData)
 
-        session.dataTask(with: galleryTimedRequest(request)) { data, _, err in
+        session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DispatchQueue.main.async { completion?(false, err?.localizedDescription ?? "网络请求失败") }
+                let errMsg = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "网络请求失败")
+                DispatchQueue.main.async { completion?(false, errMsg) }
                 return
             }
-            let ok = (json["ok"] as? Bool) ?? false
-            let msg = (json["message"] as? String) ?? (ok ? "文案已成功同步至电脑" : "保存失败")
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? (ok ? "文案已成功同步至电脑" : "保存失败")
             DispatchQueue.main.async { completion?(ok, msg) }
         }.resumeGalleryDirect()
     }
@@ -2049,23 +2075,26 @@ public final class OnlineGalleryClient {
             completion?(false, "URL 错误")
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var payload: [String: Any] = ["workId": workId, "deviceName": UIDevice.current.model]
+        var payload: [String: Any] = ["workId": workId, "deviceName": DeviceIdentity.name]
         if let remark = remark, !remark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["remark"] = remark.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(false, "删除请求格式无效")
+            return
+        }
+        let request = galleryRead(url, body: bodyData)
 
-        session.dataTask(with: galleryTimedRequest(request)) { data, _, _ in
+        session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DispatchQueue.main.async { completion?(false, "请求失败") }
+                let fallback = code.map { $0 == 403 ? "请确认这台手机已获电脑相册「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                DispatchQueue.main.async { completion?(false, fallback) }
                 return
             }
-            let ok = (json["ok"] as? Bool) ?? false
-            let msg = (json["message"] as? String) ?? ""
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? (ok ? "已归档" : "电脑端拒绝归档")
             DispatchQueue.main.async { completion?(ok, msg) }
         }.resumeGalleryDirect()
     }
@@ -2077,23 +2106,26 @@ public final class OnlineGalleryClient {
             completion?(false, "URL 错误", [])
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let payload: [String: Any] = [
             "workId": workId,
             "image": image,
-            "deviceName": UIDevice.current.name.isEmpty ? UIDevice.current.model : UIDevice.current.name
+            "deviceName": DeviceIdentity.name
         ]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(false, "请求构造失败", [])
+            return
+        }
+        let request = galleryRead(url, body: bodyData)
 
-        session.dataTask(with: galleryTimedRequest(request)) { data, _, _ in
+        session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DispatchQueue.main.async { completion?(false, "请求失败", []) }
+                let fallback = code.map { $0 == 403 ? "请确认这台手机已获电脑相册「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                DispatchQueue.main.async { completion?(false, fallback, []) }
                 return
             }
-            let ok = (json["ok"] as? Bool) ?? false
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
             let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? ""
             let remaining = (json["remainingImages"] as? [String]) ?? []
             DispatchQueue.main.async { completion?(ok, msg, remaining) }
@@ -2214,19 +2246,22 @@ public final class OnlineGalleryClient {
             completion?(false, "URL 错误")
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(false, "请求格式无效")
+            return
+        }
+        let request = galleryRead(url, body: bodyData)
 
-        session.dataTask(with: galleryTimedRequest(request)) { data, _, _ in
+        session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DispatchQueue.main.async { completion?(false, "请求失败") }
+                let fallback = code.map { $0 == 403 ? "请确认这台手机已获电脑相册「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                DispatchQueue.main.async { completion?(false, fallback) }
                 return
             }
-            let ok = (json["ok"] as? Bool) ?? false
-            let msg = (json["message"] as? String) ?? ""
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? ""
             DispatchQueue.main.async { completion?(ok, msg) }
         }.resumeGalleryDirect()
     }

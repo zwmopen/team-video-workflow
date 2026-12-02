@@ -416,12 +416,89 @@ AUTHORIZED_DEVICES_FILE = os.environ.get("DSH_GALLERY_AUTH_FILE") or os.path.joi
 AUTHORIZED_DEVICES_LOCK = threading.Lock()
 
 
+_DEVICE_MODEL_ALIASES = {
+    "24129PN74C": "小米 15 (24129PN74C)",
+    "23013RK75C": "Redmi K60 (23013RK75C)",
+    "23124RN87C": "Redmi 13C (23124RN87C)",
+    "ELE-AL00": "华为 P30 (ELE-AL00)",
+    "M2006C3LC": "Redmi 9A (M2006C3LC)",
+    "V2327A": "vivo 手机 (V2327A)",
+}
+_UA_ANDROID_MODEL_RE = re.compile(r"Android\s+[^;)]+;\s*([^;)]+?)\s*(?:Build/|[;)])", re.IGNORECASE)
+_MOJIBAKE_PUA_RE = re.compile(r"[\ue000-\uf8ff]")
+
+
+def repair_mojibake_text(value: Any) -> str:
+    """Safely recover UTF-8 text misdecoded as GBK/GB18030 without corrupting valid Chinese."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if _MOJIBAKE_PUA_RE.search(text):
+        try:
+            raw_bytes = text.encode("gb18030", errors="ignore")
+            recovered = raw_bytes.decode("utf-8", errors="ignore").strip()
+            if recovered and len(recovered) >= 2:
+                text = recovered
+        except Exception:
+            pass
+    else:
+        try:
+            recovered = text.encode("gbk").decode("utf-8").strip()
+            if recovered and len([c for c in recovered if ord(c) > 127]) < len([c for c in text if ord(c) > 127]):
+                text = recovered
+        except Exception:
+            pass
+    text = "".join(ch for ch in text if not ("\ue000" <= ch <= "\uf8ff"))
+    return " ".join(text.split())
+
+
+def resolve_friendly_device_name(raw_name: Any, user_agent: Any = "", ip: Any = "") -> str:
+    """Clean mojibake and replace generic Android placeholders with real phone model names."""
+    name = repair_mojibake_text(raw_name)
+    ua = str(user_agent or "").strip()
+    ip_str = str(ip or "").strip()
+
+    is_generic = (
+        not name
+        or name.lower().startswith("android (")
+        or name.lower() == "android"
+        or name.startswith("手机设备")
+        or name in ("手机相册", "未命名设备")
+    )
+    if is_generic and ua:
+        m = _UA_ANDROID_MODEL_RE.search(ua)
+        if m:
+            model = m.group(1).strip()
+            if model:
+                name = model
+        elif "Darwin" in ua or "CFNetwork" in ua:
+            if not name or name in ("手机相册", "未命名设备"):
+                name = f"iPhone 设备 ({ip_str})" if ip_str else "iPhone 设备"
+
+    if not name:
+        return f"手机设备 ({ip_str})" if ip_str else "未命名设备"
+
+    for code, friendly in _DEVICE_MODEL_ALIASES.items():
+        if name.upper() == code.upper() or name.upper() in (f"XIAOMI {code}", f"HUAWEI {code}", f"VIVO {code}"):
+            return friendly
+    return name
+
+
 def load_authorized_devices() -> Dict[str, Dict[str, Any]]:
-    """从磁盘读取已授权设备列表。文件不存在或损坏返回空 dict，不抛。"""
+    """从磁盘读取已授权设备列表并自动修复历史名称乱码/通用安卓占位名。"""
     try:
         with open(AUTHORIZED_DEVICES_FILE, "r", encoding="utf-8-sig") as fp:
             data = json.load(fp)
         if isinstance(data, dict):
+            for entry in data.values():
+                if isinstance(entry, dict) and entry.get("device_name"):
+                    entry["device_name"] = resolve_friendly_device_name(
+                        entry.get("device_name"),
+                        entry.get("user_agent", ""),
+                        entry.get("last_seen_ip", ""),
+                    )
+                if isinstance(entry, dict) and entry.get("alias"):
+                    entry["alias"] = repair_mojibake_text(entry.get("alias"))
             return data
     except FileNotFoundError:
         return {}
@@ -2542,10 +2619,17 @@ class WorkScanner:
     # 需要下钻一层的中间目录前缀（作品集/游戏类会在阶段库里再套一层）
     NESTED_PREFIXES = ("作品集", "团建游戏", "游戏", "游戏类")
 
-    def __init__(self, root: str, *, library_profile: str = "legacy"):
+    def __init__(self, root: str, *, library_profile: str = "legacy",
+                 enable_legacy_writes: bool = False,
+                 enable_source_compare: Optional[bool] = None):
         if library_profile not in ("legacy", "generic"):
             raise ValueError("Unsupported library profile")
         self.library_profile = library_profile
+        self.enable_legacy_writes = bool(enable_legacy_writes) or (library_profile == "legacy")
+        if enable_source_compare is None:
+            self.enable_source_compare = (library_profile == "legacy")
+        else:
+            self.enable_source_compare = bool(enable_source_compare)
         self.root = os.path.realpath(root) if library_profile == "generic" else os.path.abspath(root)
         self._generic_categories: Tuple[str, ...] = ()
         self.catalog_epoch = secrets.token_hex(8)
@@ -2650,7 +2734,7 @@ class WorkScanner:
         与 scan() 中「已发送0次」的层级规则保持一致：遇到作品集/游戏类目录再下钻一层。
         不做下钻的话，_已发送1次 里嵌套的作品会既列不出来、也拉不到缩略图。
         """
-        if self.library_profile == "generic":
+        if self.library_profile == "generic" and not self.enable_legacy_writes:
             return
         try:
             entries = os.listdir(base)
@@ -2696,9 +2780,18 @@ class WorkScanner:
             if not w:
                 continue
             w["folder"] = folder_name
-            w["garbage"] = read_garbage_meta(full)
-            # 登记到 _moved_works，保证 /api/online/image 能按 id 找回嵌套作品的原图
+            gmeta = read_garbage_meta(full)
+            w["garbage"] = gmeta
+            orig_id = str(gmeta.get("original_work_id") or "").strip()
+            if orig_id:
+                w["originalWorkId"] = orig_id
+                if self.library_profile == "generic":
+                    w["id"] = orig_id
+            # 登记到 _moved_works，保证 /api/online/image / restore / 幂等 delete 能按 id 或原 id 找回
             self._moved_works[w["id"]] = w
+            if orig_id:
+                self._moved_works[orig_id] = w
+            self._moved_works[name] = w
             out.append(w)
         out.sort(key=lambda w: w.get("updatedAt", 0), reverse=True)
 
@@ -2735,6 +2828,10 @@ class WorkScanner:
         if not candidates:
             return None
         candidate_set = set(candidates)
+        for c in candidates:
+            mw = self._moved_works.get(c)
+            if mw and os.path.isdir(mw.get("path", "")):
+                return mw
         for folder, stage, base_count in (
             (self.STAGE1_FOLDER, "已发送1次", 1),
             (self.GARBAGE_FOLDER, "已废弃-垃圾", 0),
@@ -2746,13 +2843,32 @@ class WorkScanner:
             if not os.path.isdir(base):
                 continue
             for name, full in self._iter_work_dirs(base):
-                if name not in candidate_set:
+                matched = name in candidate_set
+                gmeta = read_garbage_meta(full) if not matched else {}
+                orig_id = str(gmeta.get("original_work_id") or "").strip()
+                if not matched and orig_id and orig_id in candidate_set:
+                    matched = True
+                if not matched and self.library_profile == "generic":
+                    rel_stage = os.path.relpath(full, self.root).replace(os.sep, "/")
+                    stage_wid = "w_" + hashlib.sha256(rel_stage.encode("utf-8")).hexdigest()[:32]
+                    if stage_wid in candidate_set:
+                        matched = True
+                if not matched:
                     continue
                 w = self._inspect_work_dir(full, name, stage, base_count)
                 if w:
                     w["folder"] = folder
+                    if not gmeta:
+                        gmeta = read_garbage_meta(full)
+                    w["garbage"] = gmeta
+                    if gmeta.get("original_work_id"):
+                        orig = str(gmeta["original_work_id"]).strip()
+                        w["originalWorkId"] = orig
+                        if self.library_profile == "generic":
+                            w["id"] = orig
                     with self._lock:
                         self._moved_works[w["id"]] = w
+                        self._moved_works[name] = w
                     return w
         return None
 
@@ -2918,10 +3034,43 @@ class WorkScanner:
         if not work:
             return None
         if self.library_profile == "generic":
+            raw_f = (file_name or "").strip()
+            if raw_f.startswith("__src__:") and self.enable_source_compare:
+                target_out = raw_f[len("__src__:"):].strip().replace("\\", "/").rsplit("/", 1)[-1]
+                lookup = work.get("_sourceLookup") or {}
+                hit = lookup.get(raw_f) or lookup.get(target_out)
+                if hit and os.path.isfile(hit):
+                    return os.path.realpath(hit)
+                wp = work.get("path") or ""
+                for mf_name in ("manifest.json", "source-provenance.json", "metadata.json"):
+                    mf = os.path.join(wp, mf_name)
+                    if not os.path.isfile(mf):
+                        continue
+                    try:
+                        with open(mf, "r", encoding="utf-8-sig", errors="ignore") as fp:
+                            mdata = json.load(fp)
+                        _, _, dyn_lookup, _, _ = self._resolve_source_compare_info(
+                            wp, work.get("images") or [], mdata
+                        )
+                        hit = dyn_lookup.get(raw_f) or dyn_lookup.get(target_out)
+                        if hit and os.path.isfile(hit):
+                            return os.path.realpath(hit)
+                    except Exception:
+                        continue
+                return None
             requested = (file_name or "").replace("\\", "/")
             for image in work.get("images", []):
                 if requested in (image, image.rsplit("/", 1)[-1]):
-                    return self._generic_image_path(image)
+                    hit = self._generic_image_path(image)
+                    if hit:
+                        return hit
+                    if self.enable_legacy_writes:
+                        wp = work.get("path") or ""
+                        bn = image.rsplit("/", 1)[-1]
+                        if wp and bn:
+                            cand = os.path.join(wp, bn)
+                            if os.path.isfile(cand) and not is_junction_or_symlink(cand):
+                                return os.path.realpath(cand)
             return None
         work_path = work.get("path") or ""
         if not work_path or not os.path.exists(work_path):
@@ -4012,6 +4161,7 @@ class WorkScanner:
 
         target_work["path"] = target_dest
         self._moved_works[work_id] = target_work
+        self.invalidate_stage_cache()
 
         log_portfolio_move(root_dir, device_name, work_id, src_path, target_dest, use_count, action_type)
 
@@ -4216,6 +4366,7 @@ class WorkScanner:
             return None
 
         generic = self.library_profile == "generic"
+        allow_compare = (not generic) or self.enable_source_compare
         if generic:
             files = [name for name in files if os.path.isfile(os.path.join(dir_path, name))
                      and not is_junction_or_symlink(os.path.join(dir_path, name))]
@@ -4258,7 +4409,7 @@ class WorkScanner:
                 if aux_name == "metadata.json" and aux.get("metadataContract", {}).get("name") == "jianghu-finished-product":
                     canonical = aux.get("canonical", {})
                     finished_package_work_id = str(canonical.get("identity", {}).get("workId") or "")
-                    source_refs = [] if generic else canonical.get("source", {}).get("refs", [])
+                    source_refs = canonical.get("source", {}).get("refs", []) if allow_compare else []
                     material_root = Path(self.root).resolve().parent / "01-原料库"
                     if isinstance(source_refs, list) and not manifest_data.get("sourceMaterialPath"):
                         for ref in source_refs:
@@ -4268,7 +4419,7 @@ class WorkScanner:
                             if candidate.is_relative_to(material_root.resolve()) and candidate.is_dir():
                                 manifest_data["sourceMaterialPath"] = str(candidate)
                                 break
-                    if (not generic and re.fullmatch(r"[A-Za-z0-9_-]+", finished_package_work_id)
+                    if (allow_compare and re.fullmatch(r"[A-Za-z0-9_-]+", finished_package_work_id)
                             and not manifest_data.get("pageMap")):
                         canonical_evidence = Path(self.root).resolve().parent / "04-在制品/生产证据/Codex-API"
                         evidence_file = (canonical_evidence / finished_package_work_id / "manifest.json").resolve()
@@ -4359,7 +4510,7 @@ class WorkScanner:
                             _slot_guard_stat("slotsDropped", cached_slot_diag["droppedCount"])
                         return dict(cached_work)
 
-        if generic:
+        if not allow_compare:
             for key in ("sourcePath", "sourceMaterialPath", "sourceMaterialPaths", "rawMaterialPath",
                         "sourceCurrentPath", "sourceOriginalPath", "sourceImage", "sourceImages", "sourcePageMap"):
                 manifest_data.pop(key, None)
@@ -4372,7 +4523,7 @@ class WorkScanner:
             or manifest_data.get("rawMaterialPath")
             or ""
         ).strip()
-        page_map = [] if generic else manifest_data.get("pageMap")
+        page_map = manifest_data.get("pageMap") if allow_compare else []
         source_paths = set()
         if source_root:
             # 目录本身的时间戳能发现素材文件新增/移除。
@@ -4621,11 +4772,12 @@ class WorkScanner:
         if generic:
             relative = os.path.relpath(dir_path, self.root).replace(os.sep, "/")
             work_id = "w_" + hashlib.sha256(relative.encode("utf-8")).hexdigest()[:32]
-            src_imgs, src_names, src_lookup, max_sim, sim_tag = [], [], {}, 0.0, ""
-        else:
+        if allow_compare:
             src_imgs, src_names, src_lookup, max_sim, sim_tag = self._resolve_source_compare_info(
                 dir_path, images, manifest_data
             )
+        else:
+            src_imgs, src_names, src_lookup, max_sim, sim_tag = [], [], {}, 0.0, ""
 
         created_at_ms = int(round(_extract_work_timestamp(folder_name, dir_path, manifest_data)))
 
@@ -5237,6 +5389,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     managed_write_routes = frozenset({
         "/api/online/use-work", "/api/online/reset-work", "/api/online/restore",
         "/api/online/remark-garbage", "/api/online/update-copy",
+        "/api/online/delete-work", "/api/online/delete",
+        "/api/online/delete-image", "/api/online/delete-single-image",
     })
 
     def _allow_managed_request(self, path, method):
@@ -5253,7 +5407,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if self._is_managed_lan_client():
             if method == "GET" and path in ("/", "/api/online/status"):
                 features = ["livePhoto", "remoteEnroll"]
-                if cfg["profile"] == "legacy":
+                if cfg["profile"] == "legacy" or cfg.get("legacy_writes"):
                     features.extend(("sourceCompare", "onlineRecycle", "lanUpdateRelay"))
                 if cfg["processing"] and cfg["auto_live"]:
                     features.append("autoLiveOnShare")
@@ -5337,7 +5491,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 and self._approved_lan_request("GET")):
             return True
         # These handlers verify the signed request body before mutating state.
-        if (method == "POST" and path in {"/api/online/reset-work", "/api/online/transfer-stats/report"}
+        if (method == "POST" and path in (
+                {"/api/online/reset-work", "/api/online/transfer-stats/report"} | self.managed_write_routes)
                 and self._is_trusted_lan_client()):
             return True
         if method == "GET" and path in ("/", "/api/online/status"):
@@ -6594,6 +6749,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             img_path = ""
             if self.scanner.library_profile == "generic" and (work_id and file_name):
                 target_work = self.scanner.get_work(work_id)
+                if not target_work and self.scanner.enable_legacy_writes:
+                    target_work = self.scanner.resolve_stage_work(work_id)
                 img_path = self.scanner.resolve_image_for_work(target_work, file_name) or ""
             elif work_id and file_name:
                 # 严格物理隔离：有 work_id 时，必须且只能在目标作品范围内解析
@@ -6978,6 +7135,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return False, "", f"物理移动失败: {str(move_err)}"
 
         is_hr = is_hr_work(target_work)
+        orig_dest = str(target_work.get("destination") or "")
         # 1) quality_tag.json：全渠道硬拦截标记
         try:
             quality = {
@@ -6989,6 +7147,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 "marked_at": ts,
                 "source_stage": f"{target_work.get('stage', '未发送')}（手机端在线相册人工判定删除）",
                 "is_hr": is_hr,
+                "original_path": src_path,
+                "original_work_id": work_id,
+                "original_destination": orig_dest,
             }
             quality_file = os.path.join(target_dest, "quality_tag.json")
             atomic_write_json(quality_file, quality, ensure_ascii=False, indent=2)
@@ -7007,13 +7168,20 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "markedBy": device_name,
                     "markedAt": ts,
                     "isHr": is_hr,
+                    "originalPath": src_path,
+                    "originalWorkId": work_id,
+                    "originalDestination": orig_dest,
                 }
                 atomic_write_json(manifest_file, manifest, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
         target_work["path"] = target_dest
+        target_work["folder"] = dest_folder
+        target_work["originalWorkId"] = work_id
         self.scanner._moved_works[work_id] = target_work
+        self.scanner._moved_works[folder_name] = target_work
+        self.scanner.invalidate_stage_cache()
 
         log_portfolio_move(root_dir, device_name, work_id, src_path, target_dest, 0, "garbage_delete", remark)
 
@@ -7153,7 +7321,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         return root_dir
 
-    def _original_parent_dir(self, work_id: str) -> Optional[str]:
+    def _original_parent_dir(self, work_id: str, extra_ids: Tuple[str, ...] = ()) -> Optional[str]:
         """从移动日志里反查作品搬家前的父目录（供「恢复」放回原位）。
 
         _已发送1次 里的作品可能原本住在「已发送0次/作品集_xxx」这类合集子目录里；
@@ -7161,8 +7329,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         _move_work_to_stage1() 会把原路径写进 _portfolio_move_logs/delete_move_log_*.csv，
         这里反查最近一次「移出发布池」记录的原路径，取它的父目录。
         """
-        clean_work_id = (work_id or "").strip()
-        if not clean_work_id:
+        match_ids = {cid.strip() for cid in (work_id, *extra_ids) if cid and cid.strip()}
+        if not match_ids:
             return None
         candidate_dirs = []
         p_dir = _get_portfolio_move_logs_dir(self.scanner.root)
@@ -7193,7 +7361,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             except Exception:
                 continue
             for row in reversed(rows):
-                if (row.get("作品ID") or "").strip() != clean_work_id:
+                if (row.get("作品ID") or "").strip() not in match_ids:
                     continue
                 action = (row.get("动作类型") or "").strip()
                 if action not in ("use_auto_dispatched", "dispatched", "garbage_delete"):
@@ -7301,16 +7469,27 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         src_path = target_work["path"]
         folder_name = os.path.basename(src_path)
         work_id = target_work.get("id", "")
-        was_garbage = target_work.get("folder") == self.scanner.GARBAGE_FOLDER
+        was_garbage = target_work.get("folder") in (self.scanner.GARBAGE_FOLDER, HR_GARBAGE_FOLDER)
         root_dir = self.scanner.root
 
         # 优先反查作品搬家前的父目录，放回原归属目录（安吉成品、莫干山成品、合集等）
         dest_base = None
         restored_to_album = False
-        home = self._original_parent_dir(work_id)
-        if home and os.path.isdir(home) and self._is_valid_restore_parent(home):
-            dest_base = home
-            restored_to_album = True
+        gmeta = read_garbage_meta(src_path)
+        orig_p = str(gmeta.get("original_path") or "").strip()
+        if orig_p:
+            orig_parent = os.path.dirname(orig_p)
+            if orig_parent and os.path.isdir(orig_parent) and self._is_valid_restore_parent(orig_parent):
+                dest_base = orig_parent
+                restored_to_album = True
+        if not dest_base:
+            home = self._original_parent_dir(
+                work_id,
+                (folder_name, str(target_work.get("rawTitle") or ""), str(target_work.get("originalWorkId") or "")),
+            )
+            if home and os.path.isdir(home) and self._is_valid_restore_parent(home):
+                dest_base = home
+                restored_to_album = True
         if not dest_base:
             if is_hr_work(target_work):
                 for hr_c in ("行政HR成品", "HR资料成品"):
@@ -7364,6 +7543,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     dist["dispatchedTo"] = []
                     dist["dispatchedVersions"] = []
                     dist["firstSharedAtMs"] = 0
+                    dist["lastUsedAtMs"] = 0
                     dist["expireAtMs"] = 0
                     dist["originDevice"] = ""
                     dist["status"] = "待发手机"
@@ -7399,6 +7579,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         manifest["distribution"]["dispatchedTo"] = []
                         manifest["distribution"]["dispatchedVersions"] = []
                         manifest["distribution"]["firstSharedAtMs"] = 0
+                        manifest["distribution"]["lastUsedAtMs"] = 0
                         manifest["distribution"]["expireAtMs"] = 0
                         manifest["distribution"]["originDevice"] = ""
                         manifest["distribution"]["status"] = "待发手机"
@@ -7508,7 +7689,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return self._handle_admin_post(path)
 
         if (self.managed is not None and not self._local_admin_request()
-                and path in ("/api/online/use-work", "/api/online/restore", "/api/online/remark-garbage", "/api/online/update-copy")):
+                and path in (
+                    "/api/online/use-work", "/api/online/restore",
+                    "/api/online/remark-garbage", "/api/online/update-copy",
+                    "/api/online/delete-work", "/api/online/delete",
+                    "/api/online/delete-image", "/api/online/delete-single-image",
+                )):
             content_length = int(self.headers.get("Content-Length", "0") or 0)
             if not 0 < content_length <= 2 * 1024 * 1024:
                 return self.send_json(400, {"ok": False, "message": "请求格式无效"})
@@ -7522,6 +7708,22 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             # Put body back on rfile so downstream handlers read seamlessly
             self.rfile = BytesIO(body_bytes)
 
+        elif (self.managed is None and not self._local_admin_request()
+              and path in (
+                  "/api/online/use-work", "/api/online/restore",
+                  "/api/online/remark-garbage", "/api/online/update-copy",
+                  "/api/online/delete-work", "/api/online/delete",
+                  "/api/online/delete-image", "/api/online/delete-single-image",
+              )):
+            content_length = int(self.headers.get("Content-Length", "0") or 0)
+            if not 0 < content_length <= 2 * 1024 * 1024:
+                return self.send_json(400, {"ok": False, "message": "请求格式无效"})
+            body_bytes = self.rfile.read(content_length)
+            if not self._approved_lan_request("POST", body_bytes):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑相册批准这台手机"})
+            self.rfile = BytesIO(body_bytes)
+
         if path in ("/api/online/remote-enroll", "/api/online/request-access"):
             is_access_req = (path == "/api/online/request-access")
             if not is_access_req and self.bridge is None and self.managed is None:
@@ -7532,6 +7734,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "申请格式无效"})
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
+                client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
                 device_id = str(req.get("deviceId") or "").strip()
                 device_name = str(req.get("deviceName") or "手机相册").strip()[:48]
@@ -7550,7 +7753,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     if item.get("approval_key") and item["approval_key"] != key:
                         return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
                     perm = admin_console.normalize_permission(item)
-                    if perm == "banned":
+                    if item.get("approval_key") and perm == "banned" and (item.get("banned_at") or not request_id):
                         return self.send_json(403, {"ok": False, "code": "device_banned",
                                                     "message": "该设备已被禁止访问电脑成品库"})
                     if not item.get("approval_key"):
@@ -7562,34 +7765,38 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
                         pending_init = 1 if (request_id or is_access_req) else 0
                         req_ids = [request_id] if request_id else []
+                        clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
                         devices[device_id] = {
-                            "device_name": device_name,
+                            "device_name": clean_name,
                             "approval_key": key,
                             "approved_at": 0,
-                            "permission": "unconfirmed",
+                            "permission": "banned",
                             "pending_count": pending_init,
                             "request_ids": req_ids,
                             "signing_public_key": signing_key,
                             "requested_at": int(time.time()),
+                            "last_seen_ip": client_ip,
+                            "user_agent": str(self.headers.get("User-Agent") or ""),
                             "host_id": gallery_settings.get_host_id(),
                         }
                         item = devices[device_id]
                         save_authorized_devices(devices)
                         self._admin_event_log().record(
                             "device",
-                            f"{device_name} 申请访问权限",
-                            status="待处理",
+                            f"{clean_name} 申请访问权限（默认禁止）",
+                            status="已拦截",
                             device_id=device_id,
                         )
                     else:
                         changed = False
+                        clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
                         if self.managed is not None and not item.get("signing_public_key"):
                             item["signing_public_key"] = signing_key
                             changed = True
-                        if device_name and item.get("device_name") != device_name:
-                            item["device_name"] = device_name
+                        if clean_name and item.get("device_name") != clean_name:
+                            item["device_name"] = clean_name
                             changed = True
-                        if perm == "unconfirmed" and request_id:
+                        if perm == "banned" and request_id:
                             req_ids = list(item.get("request_ids") or [])
                             if request_id not in req_ids:
                                 req_ids.append(request_id)
@@ -7598,7 +7805,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                 changed = True
                                 self._admin_event_log().record(
                                     "device",
-                                    f"{device_name} 申请访问权限（第 {item['pending_count']} 次）",
+                                    f"{clean_name} 申请访问权限（第 {item['pending_count']} 次）",
                                     status="待处理",
                                     device_id=device_id,
                                 )
@@ -7685,6 +7892,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
+                client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
             except Exception:
                 self.send_error(400, "Invalid JSON body")
@@ -7721,6 +7929,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
+                client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
             except Exception:
                 self.send_error(400, "Invalid JSON body")
@@ -7788,6 +7997,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
+                client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
             except Exception:
                 self.send_error(400, "Invalid JSON body")
@@ -8061,6 +8271,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
             msg = f"已记录第 {new_count} 次使用" + ("，已移入「_已发送」" if moved else "，作品保留在货架（手机端发送不归档）")
 
+            self.scanner.invalidate_stage_cache()
             self.scanner.scan(force=True)
 
             max_u = int(target_work.get("maxUses") or 10)
@@ -8138,6 +8349,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         tag_data["distribution"]["dispatchedTo"] = []
                         tag_data["distribution"]["dispatchedVersions"] = []
                         tag_data["distribution"]["firstSharedAtMs"] = 0
+                        tag_data["distribution"]["lastUsedAtMs"] = 0
                         tag_data["distribution"]["expireAtMs"] = 0
                         tag_data["distribution"]["originDevice"] = ""
                         tag_data["distribution"]["status"] = "待发手机"
@@ -8158,6 +8370,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             manifest["distribution"]["dispatchedTo"] = []
                             manifest["distribution"]["dispatchedVersions"] = []
                             manifest["distribution"]["firstSharedAtMs"] = 0
+                            manifest["distribution"]["lastUsedAtMs"] = 0
                             manifest["distribution"]["expireAtMs"] = 0
                             manifest["distribution"]["originDevice"] = ""
                             manifest["distribution"]["status"] = "待发手机"
@@ -8189,6 +8402,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             target_work["dispatchedTo"] = []
             target_work["dispatchedVersions"] = []
             target_work["firstSharedAtMs"] = 0
+            target_work["lastUsedAtMs"] = 0
             target_work["expireAtMs"] = 0
             target_work["originDevice"] = ""
             target_work["stage"] = "已发送0次"
@@ -8204,8 +8418,17 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.scanner._works_by_id[work_id] = target_work
                 if "__link_" in work_id:
                     self.scanner._works_by_id[work_id.split("__link_")[0]] = target_work
+                for idx, cw in enumerate(self.scanner._cached_works):
+                    if cw.get("id") == work_id:
+                        self.scanner._cached_works[idx] = target_work
+                        break
                 self.scanner._moved_works.pop(work_id, None)
                 self.scanner._stage_cache.clear()
+                self.scanner._scan_revision += 1
+                self.scanner._cached_scan_revision = self.scanner._scan_revision
+                rev_now = self.scanner._cached_scan_revision
+                works_now = list(self.scanner._cached_works)
+            self.scanner.update_wire_cache(works_now, rev_now)
 
             # 将耗时的全盘深度重新扫描放入后台守护线程异步执行（彻底消除超时与死锁）
             threading.Thread(
@@ -8245,8 +8468,28 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return
 
             target_work = self.scanner.get_work(work_id)
+            if not target_work and "__link_" in work_id:
+                target_work = self.scanner.get_work(work_id.split("__link_")[0])
             if not target_work:
-                self.send_error(404, "Work not found")
+                stage_hit = self.scanner.resolve_stage_work(work_id)
+                if stage_hit and stage_hit.get("folder") in (
+                    self.scanner.GARBAGE_FOLDER, HR_GARBAGE_FOLDER,
+                    self.scanner.STAGE1_FOLDER, HR_SENT_FOLDER,
+                ):
+                    self.send_json(200, {
+                        "ok": True,
+                        "alreadyArchived": True,
+                        "workId": work_id,
+                        "action": "already_archived",
+                        "message": f"作品已在电脑端「{stage_hit.get('folder')}」归档",
+                        "targetPath": stage_hit.get("path", ""),
+                        "remainingWorks": len(self.scanner.scan()),
+                    })
+                    return
+                if stage_hit:
+                    target_work = stage_hit
+            if not target_work:
+                self.send_json(404, {"ok": False, "code": "work_not_found", "error": "作品不存在或已被移除", "message": "作品不存在或已被移除"})
                 return
 
             dir_path = target_work["path"]
@@ -8401,32 +8644,35 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return
 
             ok, target_dest, msg = self._restore_work_to_stage0(target_work, device_name)
-            
+            if not ok:
+                return self.send_json(500, {
+                    "ok": False,
+                    "workId": work_id,
+                    "action": "restore",
+                    "message": msg or "恢复失败",
+                })
+
             # 局部内存更新 + 作废回收站缓存
             with self.scanner._lock:
                 target_work["useCount"] = 0
                 target_work["used"] = False
-                target_work["remainingUses"] = 2
+                target_work["remainingUses"] = int(target_work.get("maxUses") or 10)
                 target_work["statusLabel"] = ""
+                target_work["dispatchedTo"] = []
+                target_work["dispatchedVersions"] = []
                 target_work["path"] = target_dest
                 target_work["stage"] = "已发送0次"
                 shelf_cand = os.path.basename(os.path.dirname(target_dest))
                 target_work["shelf"] = shelf_cand
+                target_work["destination"] = shelf_cand
                 target_work["folder"] = shelf_cand
                 self.scanner._works_by_id[work_id] = target_work
                 self.scanner._moved_works.pop(work_id, None)
                 self.scanner._stage_cache.clear()
+            self.scanner.scan(force=True)
 
-            # 将耗时全盘扫描丢入后台守护线程异步刷新
-            threading.Thread(
-                target=self.scanner.scan,
-                kwargs={"force": True},
-                name="bg-scan-after-restore",
-                daemon=True
-            ).start()
-
-            self.send_json(200 if ok else 500, {
-                "ok": ok,
+            self.send_json(200, {
+                "ok": True,
                 "workId": work_id,
                 "action": "restore",
                 "message": msg,
@@ -8575,6 +8821,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
+                client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
             except Exception:
                 self.send_error(400, "Invalid JSON body")
@@ -8586,6 +8833,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
             try:
+                client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
             except Exception:
                 self.send_error(400, "Invalid JSON")
@@ -8617,43 +8865,51 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return
 
         client_ip = self.client_address[0] if self.client_address else ""
+        user_agent = str(self.headers.get("User-Agent") or "")
+        device_name = resolve_friendly_device_name(device_name, user_agent, client_ip)
         now = int(time.time())
 
         with AUTHORIZED_DEVICES_LOCK:
             devices = load_authorized_devices()
             existing = devices.get(device_id)
             if existing:
-                # 已知设备 → 更新 last_seen + ip
                 existing["last_seen_at"] = now
                 existing["last_seen_ip"] = client_ip
-                # 如果 device_name 变了（用户改了手机名）也更新一下
+                if user_agent and not existing.get("user_agent"):
+                    existing["user_agent"] = user_agent
                 if existing.get("device_name") != device_name and device_name:
                     existing["device_name"] = device_name
+                perm = admin_console.normalize_permission(existing)
                 devices[device_id] = existing
                 is_new = False
             else:
-                # 新设备 → 直接写入白名单（无需用户操作）
+                # 新发现设备默认设为禁止，需管理员在工作相册权限页改为「可读可写」或「只读」
                 devices[device_id] = {
                     "device_name": device_name,
-                    "allowed_at": now,
+                    "permission": "banned",
+                    "approved_at": 0,
                     "last_seen_at": now,
                     "last_seen_ip": client_ip,
+                    "user_agent": user_agent,
                 }
+                perm = "banned"
                 is_new = True
             save_authorized_devices(devices)
 
+        allowed = perm in ("rw", "ro")
         if is_new:
-            print(f"✅ [whitelist] 新设备已自动放行：{device_name} ({device_id[:8]}…) 来自 {client_ip}")
+            print(f"🔒 [whitelist] 新设备已登记（默认禁止）：{device_name} ({device_id[:8]}…) 来自 {client_ip}")
         else:
-            print(f"🔄 [whitelist] 已知设备续期：{device_name} ({device_id[:8]}…) 来自 {client_ip}")
+            print(f"🔄 [whitelist] 已知设备续期：{device_name} ({device_id[:8]}…, perm={perm}) 来自 {client_ip}")
 
         self.send_json(200, {
             "ok": True,
             "device_id": device_id,
             "device_name": device_name,
-            "authorized": True,
+            "permission": perm,
+            "authorized": allowed,
             "is_new": is_new,
-            "message": "已自动加入授权名单" if is_new else "欢迎回来，已在名单中",
+            "message": "新设备默认禁止，请在电脑端开启可读可写或只读" if not allowed else "欢迎回来，已在名单中",
         })
 
     def _handle_authorized_devices_get(self, query: Dict[str, List[str]]) -> None:
@@ -8822,16 +9078,18 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             auth_item = auth_map.get(did, {})
             lan_item = lan_by_id.get(did)
             cloud_item = cloud_by_id.get(did)
-            original_name = str(
+            original_name = resolve_friendly_device_name(
                 (lan_item or {}).get("name")
                 or (cloud_item or {}).get("name")
                 or auth_item.get("device_name")
-                or "手机相册"
-            ).strip()
-            alias = str(auth_item.get("alias") or "").strip()
+                or "",
+                auth_item.get("user_agent", ""),
+                (lan_item or {}).get("ip") or auth_item.get("last_seen_ip") or "",
+            )
+            alias = repair_mojibake_text(auth_item.get("alias") or "")
             perm = admin_console.normalize_permission(auth_item)
-            if cloud_item is not None and "remoteAllowed" in cloud_item and perm == "unconfirmed":
-                perm = "rw" if cloud_item.get("remoteAllowed") else "unconfirmed"
+            if cloud_item is not None and "remoteAllowed" in cloud_item and perm == "banned" and cloud_item.get("remoteAllowed") and not auth_item.get("banned_at") and str(auth_item.get("permission") or "").lower() != "banned":
+                perm = "rw"
             online = bool((lan_item and lan_item.get("online", True)) or (cloud_item and cloud_item.get("online")))
             result.append({
                 "deviceId": did,
@@ -9067,6 +9325,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.scanner.scan(force=True)
             if "profile" in req and self.scanner is not None:
                 target_prof = "generic" if candidate["profile"] == "folders" else "legacy"
+                legacy_w = (target_prof == "legacy") or bool(candidate.get("legacy_writes"))
+                self.scanner.enable_legacy_writes = legacy_w
+                self.scanner.enable_source_compare = legacy_w
                 if self.scanner.library_profile != target_prof:
                     self.scanner.library_profile = target_prof
                     self.scanner.scan(force=True)
@@ -9879,7 +10140,13 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     if not local_preview:
         _acquire_service_instance_mutex()
 
-    scanner = WorkScanner(library_root, library_profile=library_profile)
+    legacy_writes_enabled = (library_profile == "legacy") or bool(managed and managed.get("legacy_writes"))
+    scanner = WorkScanner(
+        library_root,
+        library_profile=library_profile,
+        enable_legacy_writes=legacy_writes_enabled,
+        enable_source_compare=legacy_writes_enabled,
+    )
     OnlineGalleryHandler.scanner = scanner
     OnlineGalleryHandler.bridge = None
     OnlineGalleryHandler.managed = managed

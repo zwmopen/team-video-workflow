@@ -3868,3 +3868,19 @@ totalWorks = 472
 - Android 0.8.144 候选将远程 HTTPS 请求收敛到同一个域名解析路径。安卓当前接收循环支持远程心跳与 R2 收件箱，iOS 已实现 WebRTC 接收。两端异网设备实际直传仍独立验收。
 
 - 真机回归：Windows 保持 Wi-Fi，小米关闭 Wi-Fi 并临时启用蜂窝，USB 转发关闭。通过手机已有代理后，远程目录 369 套正常；817 字节合成 ZIP 由电脑上传 R2，手机 SHA-256 校验、导入、ACK 后云端对象删除。测试后恢复 Wi-Fi 和蜂窝数据原状态。
+
+
+# DSH-204：T11 删除归档、T12 已使用同步、T13 双端对齐与 T14 对比全屏左右滑（2026-12-02）
+
+- **现象**：
+  1. T11：Android/iOS 在连接电脑端 `45835` 删除在线作品时被拒或未物理归档到 `_垃圾作品样本` / `_已发送`，且 `folders` 模式下 `w_<sha>` ID 与 `_垃圾作品样本` 原始路径还原断链、`restore` 后仍被 `lastUsedAtMs` 误判为已使用。
+  2. T12：Android/iOS 调用 `use-work` 缺少局域网 ES256 签名且预授权设备缺少自动公钥注册，导致本地乐观计数而电脑端未落盘，跨端不同步。
+  3. T13/T14：双端按钮结构、使用次数徽标不一致；对比视图点击「素材/成品」均跳进成品列表，缺少只读原素材全屏左右滑与低倍缩放下的水平滑页防抢占处理。
+- **修复**：
+  - 服务端（`online_gallery_service.py`）：`WorkScanner` 增加 `enable_legacy_writes` / `enable_source_compare`（默认保持 `generic` 安全只读，`45835` 开启 `legacy_writes` 时同步启用阶段目录扫描与 `hasSourceCompare`）；`managed_write_routes` / `do_POST` 纳管全部删除路由；修复 `request-access`/`remote-enroll` 边界与 `reset-work`/`restore` 缓存失效和 `lastUsedAtMs=0`；`_move_work_to_garbage` 写全 `original_path`/`original_work_id`/`original_destination`。
+  - Android（`OnlineGalleryClient.java` / `MainActivity.java` / `ZoomableImageView.java`）：统一局域网写入 ES256 签名与 HTTP 真实错误透传；`ensureDeviceRegistered` 自动补登公钥；拆分对比图点击入全屏素材（只读、隐藏垃圾桶）或全屏成品；`ZoomableImageView` 增加 `<=1.05x` 单指水平滑页兜底。
+  - iOS（`OnlineGalleryClient.swift` / `ContentView.swift`）：`recordUse`/`updateCopy`/`deleteWork`/`deleteOnlineImage`/`postWorkAction` 走 `galleryRead(url, body:)` 签名并补齐 `remote-enroll`；卡片新增 `已使用 N 次`；`OnlineImagePreviewController` 支持 `customImages`/`isSourceMode`、`scrollView.panGestureRecognizer.require(toFail: swipeLeft/Right)` 及侧边切换按钮。
+- **验证**：
+  - 本机测试：`parity_ios_android.py` 55/55、`check-cpp-test-assertions.py` 通过、`pytest`（`test_admin_console.py`、`test_dsh143_cross_device_sync.py`、`test_library_index_and_contract.py` 等）41 passed, 1 skipped、`test_online_recycle.py` 8/8 通过。
+  - 真机实测：小米 15（`24129PN74C`，Android `0.9.5 / 273` Debug APK）连线 PC `45835` 实测 T12（`ios` 写入 -> 小米显示 `已使用 1 次` -> 小米端发布递增 `2` -> `重置状态` 归零）、T14（对比视图点进「成品」与只读「素材」全屏左右滑并返回原对比页）、T11（小米删除 -> 移入 `_垃圾作品样本` 写齐追踪字段 -> `restore` 还原）。
+  - 待补：iPhone 物理真机当前未接驳本机，待 CI macOS 产包或连接真机后补充真机核验。

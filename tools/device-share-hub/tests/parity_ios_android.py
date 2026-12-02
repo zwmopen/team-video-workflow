@@ -1264,6 +1264,45 @@ def main():
         "andParser=%s andHook=%s iosParser=%s iosContent=%s"
         % (a26_and_parser, a26_and_hook, a26_ios_parser, a26_ios_content)))
 
+    # ── C28 T11：删除归档路由纳管 + 双端签名写入 + 服务端幂等归档 ──
+    svc_text = service_path.read_text(encoding="utf-8", errors="replace")
+    and_client_text = android_client_path.read_text(encoding="utf-8", errors="replace")
+    ios_client_text = "\n".join(t for p, t in IOS_SRC if p.name == "OnlineGalleryClient.swift")
+    zoom_text = "\n".join(t for p, t in AND_SRC if p.name == "ZoomableImageView.java")
+    c28_srv = '"/api/online/delete-work"' in svc_text and "alreadyArchived" in svc_text
+    c28_and = "shouldSignOnlinePost" in and_client_text and '"/api/online/delete-work"' in and_client_text
+    c28_ios = "galleryRead(url, body: bodyData)" in ios_client_text and "/api/online/delete-work" in ios_client_text
+    results.append(check(
+        "C28 T11 删除归档三端闭环（路由放行+双端签名+幂等归档）",
+        c28_srv and c28_and and c28_ios,
+        "srv=%s and=%s ios=%s" % (c28_srv, c28_and, c28_ios)))
+
+    # ── C29 T12：跨端已使用状态同步（签名 use-work + 卡片已使用次数显示） ──
+    c29_and = '"/api/online/use-work"' in and_client_text and "remote-enroll" in and_client_text
+    c29_ios = "/api/online/use-work" in ios_client_text and "已使用 \\(usedCount) 次" in cv
+    results.append(check(
+        "C29 T12 跨端已使用状态同步与双端卡面一致",
+        c29_and and c29_ios,
+        "and=%s ios=%s" % (c29_and, c29_ios)))
+
+    # ── C30 T14：对比视图点击分别进素材/成品整套大图 + 左右滑动手势不冲突 ──
+    c30_and = (
+        "leftGestureDetector" in and_main
+        and "rightGestureDetector" in and_main
+        and "showOnlineImageDialog(work.id, work.title, validSources" in and_main
+        and "swipeDispatched" in zoom_text
+    )
+    c30_ios = (
+        "openSourceBigImageMode" in cv
+        and "openOutputBigImageMode" in cv
+        and "scrollView.panGestureRecognizer.require(toFail: swipeLeft)" in cv
+        and "gestureRecognizerShouldBegin" in cv
+    )
+    results.append(check(
+        "C30 T14 对比视图进单套大图支持整套左右滑动（双端对等）",
+        c30_and and c30_ios,
+        "and=%s ios=%s" % (c30_and, c30_ios)))
+
     print()
     bad = results.count(False)
     if bad:

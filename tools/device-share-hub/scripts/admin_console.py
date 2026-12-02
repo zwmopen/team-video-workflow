@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import gallery_settings
 
 
-PERMISSION_VALUES = ("unconfirmed", "rw", "ro", "banned")
+PERMISSION_VALUES = ("banned", "rw", "ro")
 LOG_CATEGORIES = ("all", "device", "transfer", "change", "runtime")
 
 _SECRET_PATTERN = re.compile(
@@ -52,22 +52,23 @@ def short_device_id(device_id: str) -> str:
 
 
 def normalize_permission(item: Optional[Dict[str, Any]]) -> str:
-    """Resolve effective permission from stored device entry (backward-compatible).
+    """Resolve effective permission from stored device entry.
 
-    历史上本机把「已自动放行」的设备写为 allowed_at（没有 permission/approved_at）。
-    这类设备是用户日常在用的本机设备，不能因为升级版本就退回「待确认」重新授权，
-    因此 allowed_at 与 approved_at 一样按可读可写处理。
+    新发现/未配置权限的设备一律默认为「禁止」(banned)，仅显式设为 rw/ro 或持有
+    历史合法放行记录 (approved_at/allowed_at 且未封禁/未置为 unconfirmed) 的设备才放行。
     """
     if not isinstance(item, dict):
-        return "unconfirmed"
+        return "banned"
     perm = str(item.get("permission") or "").strip().lower()
     if perm in PERMISSION_VALUES:
         return perm
+    if perm == "unconfirmed":
+        return "banned"
     if item.get("banned_at"):
         return "banned"
     if item.get("approved_at") or item.get("allowed_at"):
         return "rw"
-    return "unconfirmed"
+    return "banned"
 
 
 def _startup_link_path() -> Path:

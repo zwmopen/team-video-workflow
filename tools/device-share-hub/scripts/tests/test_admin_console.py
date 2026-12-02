@@ -140,7 +140,12 @@ class TestAdminConsoleEndToEnd(unittest.TestCase):
                 def _is_managed_lan_client(self):
                     return self.headers.get("X-Sim-Lan") == "1"
 
-            TestHandler.scanner = svc.WorkScanner(str(lib_root), library_profile="generic")
+            TestHandler.scanner = svc.WorkScanner(
+                str(lib_root),
+                library_profile="generic",
+                enable_legacy_writes=True,
+                enable_source_compare=True,
+            )
             TestHandler.scanner.scan(force=True)
             work_id = TestHandler.scanner.scan()[0]["id"]
 
@@ -227,17 +232,17 @@ class TestAdminConsoleEndToEnd(unittest.TestCase):
                         self.assertEqual(st_d1, 200)
                         dev1 = json.loads(b_d1)["devices"][0]
                         self.assertEqual(dev1["pendingCount"], 1)
-                        self.assertEqual(dev1["permission"], "unconfirmed")
+                        self.assertEqual(dev1["permission"], "banned")
 
                         # Second distinct request increments to 2
                         http_call("/api/online/request-access", "POST", {**req_payload, "requestId": "req-2"}, {"Host": "lan-client", "X-Sim-Lan": "1"})
                         dev2 = json.loads(http_call("/api/admin/devices")[2])["devices"][0]
                         self.assertEqual(dev2["pendingCount"], 2)
 
-                        # Unconfirmed phone cannot read categories
+                        # Default-banned/unapproved phone cannot read categories
                         self.assertEqual(signed_lan("/api/online/categories")[0], 403)
 
-                        # 3. Set Read-Only ("ro"): clears pendingCount, allows GET, denies POST write
+                        # 3. Set Read-Only ("ro"): clears pendingCount, allows GET, denies POST write (reset & delete & use)
                         st_p, _, _ = http_call(f"/api/admin/devices/{device_id}/permission", "POST", {"permission": "ro"}, adm_hdr)
                         self.assertEqual(st_p, 200)
                         dev3 = json.loads(http_call("/api/admin/devices")[2])["devices"][0]
@@ -248,10 +253,56 @@ class TestAdminConsoleEndToEnd(unittest.TestCase):
                         st_ro_write, _, b_ro_write = signed_lan("/api/online/reset-work", "POST", {"workId": work_id})
                         self.assertEqual(st_ro_write, 403)
                         self.assertEqual(json.loads(b_ro_write)["code"], "device_readonly")
+                        st_ro_del, _, b_ro_del = signed_lan("/api/online/delete-work", "POST", {"workId": work_id})
+                        self.assertEqual(st_ro_del, 403)
+                        self.assertEqual(json.loads(b_ro_del)["code"], "device_readonly")
+                        st_ro_use, _, b_ro_use = signed_lan("/api/online/use-work", "POST", {"workId": work_id, "platform": "小红书"})
+                        self.assertEqual(st_ro_use, 403)
+                        self.assertEqual(json.loads(b_ro_use)["code"], "device_readonly")
 
-                        # 4. Set Read-Write ("rw"): allows reset-work
+                        # 4. Set Read-Write ("rw"): T12 cross-device use-work + reset-work + T11 delete-work & idempotency & restore
                         http_call(f"/api/admin/devices/{device_id}/permission", "POST", {"permission": "rw"}, adm_hdr)
+                        st_use, _, b_use = signed_lan("/api/online/use-work", "POST", {
+                            "workId": work_id, "device": "iPhone A", "platform": "小红书", "versionTag": "小红书1"
+                        })
+                        self.assertEqual(st_use, 200)
+                        self.assertTrue(json.loads(b_use)["ok"])
+                        self.assertEqual(json.loads(b_use)["useCount"], 1)
+                        works_after_use = json.loads(signed_lan("/api/online/works")[2])["works"]
+                        self.assertEqual(works_after_use[0]["useCount"], 1)
+                        self.assertIn("小红书1", works_after_use[0]["dispatchedVersions"])
                         self.assertEqual(signed_lan("/api/online/reset-work", "POST", {"workId": work_id})[0], 200)
+                        works_after_reset = json.loads(signed_lan("/api/online/works")[2])["works"]
+                        self.assertEqual(works_after_reset[0]["useCount"], 0)
+
+                        # T11: delete-work in folders+legacy_writes mode -> moves to _垃圾作品样本 + idempotent retry + recycle & restore
+                        st_del, _, b_del = signed_lan("/api/online/delete-work", "POST", {"workId": work_id, "remark": "t11-smoke"})
+                        self.assertEqual(st_del, 200)
+                        d_del = json.loads(b_del)
+                        self.assertTrue(d_del["ok"])
+                        self.assertEqual(d_del["action"], "garbage_deleted")
+                        self.assertFalse(cat_dir.exists())
+                        trash_dir = lib_root / "_垃圾作品样本" / "作品A"
+                        self.assertTrue(trash_dir.is_dir())
+                        qtag = json.loads((trash_dir / "quality_tag.json").read_text(encoding="utf-8"))
+                        self.assertEqual(qtag.get("original_work_id"), work_id)
+                        self.assertEqual(qtag.get("original_path"), str(cat_dir))
+
+                        # Idempotent second delete-work must return ok:True alreadyArchived:True
+                        st_del2, _, b_del2 = signed_lan("/api/online/delete-work", "POST", {"workId": work_id})
+                        self.assertEqual(st_del2, 200)
+                        self.assertTrue(json.loads(b_del2)["ok"])
+                        self.assertTrue(json.loads(b_del2).get("alreadyArchived"))
+
+                        # Recycle tab lists it & restore returns it to 旅行/作品A
+                        st_rec, _, b_rec = signed_lan("/api/online/recycle?tab=garbage&refresh=1")
+                        self.assertEqual(st_rec, 200)
+                        self.assertEqual(json.loads(b_rec)["total"], 1)
+                        st_res, _, b_res = signed_lan("/api/online/restore", "POST", {"workId": work_id})
+                        self.assertEqual(st_res, 200)
+                        self.assertTrue(json.loads(b_res)["ok"])
+                        self.assertTrue(cat_dir.is_dir())
+                        self.assertFalse(trash_dir.exists())
 
                         # 5. Set Banned ("banned"): rejects categories and enroll
                         http_call(f"/api/admin/devices/{device_id}/permission", "POST", {"permission": "banned"}, adm_hdr)
@@ -356,8 +407,8 @@ class TestAdminConsoleEndToEnd(unittest.TestCase):
         self.assertEqual(admin_console.normalize_permission({"permission": "banned"}), "banned")
         self.assertEqual(admin_console.normalize_permission({"banned_at": 1700000000}), "banned")
         self.assertEqual(admin_console.normalize_permission({"allowed_at": 1700000000, "banned_at": 1700000000}), "banned")
-        self.assertEqual(admin_console.normalize_permission({}), "unconfirmed")
-        self.assertEqual(admin_console.normalize_permission(None), "unconfirmed")
+        self.assertEqual(admin_console.normalize_permission({}), "banned")
+        self.assertEqual(admin_console.normalize_permission(None), "banned")
 
     def test_large_nested_folder_transfer_preserves_hierarchy_and_splits_batches(self):
         """大目录直传自动打包为多个不超过上限的 ZIP 批次，保留完整子目录结构且全部提交落盘。"""

@@ -170,7 +170,7 @@ class Api:
 
 def find_work(works, work_id):
     for work in works or []:
-        if work.get("id") == work_id:
+        if work.get("id") == work_id or work.get("rawTitle") == work_id or work.get("originalWorkId") == work_id:
             return work
     return None
 
