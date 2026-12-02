@@ -1,11 +1,11 @@
-# DSH-205：T15 离线原素材对比相似度参考与 T16 手机端三级 AI 对话改图（2026-12-02 · 0.9.6 / 274）
+# DSH-205：T15 离线原素材对比相似度参考与 T16 手机端三级 AI 对话改图（2026-12-02 · 0.9.6→0.9.7 / 275）
 
 - **背景与需求**：
   1. **T15**：团建对比视图需提供不依赖外网付费视觉 API 的离线原素材 vs 成品相似度参考角标，且严格只作提示，不阻塞看图、对比、改图或导出。
-  2. **T16**：手机端看成品大图时需要三级渐进式 AI 改图闭环（大图轻入口 -> 快捷预设面板 -> 按页隔离独立对话），直连本机免费 Magpie 图像网关，确认替换前不修改正式文件，确认后备份历史并按 `（修改版N）` 递增同步双端。
+  2. **T16（含 `0.9.7 / 275` 对比布局增强）**：手机端看成品大图时需要三级渐进式 AI 改图闭环（大图轻入口 -> 快捷预设面板 -> 按页隔离独立对话），直连本机免费 Magpie 图像网关，确认替换前不修改正式文件，确认后备份历史并按 `（修改版N）` 递增同步双端；三级对比弹窗（`对比` / `与正式版对比`）支持 `上下同框` ↔ `左右并排` 一键切换，并与 `OnlineCompare` 视觉规范对齐。
 - **实现方案**：
   - `tools/device-share-hub/scripts/ai_image_editor.py` & `online_gallery_service.py`：实现离线感知相似度缓存计算与 T16 预设、单页隔离会话、异步任务轮询、候选读取及原子确认替换逻辑；纳入 ES256 局域网写入签名与 `rw` 鉴权。
-  - Android（`MainActivity.java`、`OnlineGalleryClient.java`）与 iOS（`ContentView.swift`、`OnlineGalleryClient.swift`）同步升级至 `0.9.6 (274)`，通过 `parity_ios_android.py` 新增 `C31`/`C32` 门禁检查。
+  - Android（`MainActivity.java`、`OnlineGalleryClient.java`）与 iOS（`ContentView.swift`、`OnlineGalleryClient.swift`）同步升级至 `0.9.7 (275)`，通过 `parity_ios_android.py` `C31`/`C32` 门禁检查（`57/57`）。
 - **验证状态**：见 `tests/test_ai_image_editor.py`、`tests/parity_ios_android.py`（57/57）、本机 `45835` + `3425` 实测、Android `0.9.6 (274)` APK 小米 15 验证及 CI `ios-altstore-build` 构建核验。
 
 # 2026-11-28 · 同一作品远程显示无原图

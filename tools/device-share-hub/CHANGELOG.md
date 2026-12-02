@@ -1,3 +1,7 @@
+## 2026-12-02 · Android / iOS 0.9.7 (275) · AI 改图候选对比新增「上下同框 / 左右并排」切换
+
+- **AI 改图候选对比双向布局**：Android（`MainActivity.java` `showComparePair`）与 iOS（`ContentView.swift` `OnlineAiComparePairController`）的 `对比` / `与正式版对比` 视图对齐原生 `对比视图` 体验，顶部新增 `上下同框` ↔ `左右并排` 切换按钮、安全区适配与底部 `正式原图` / `候选图` 角标，`parity_ios_android.py` `C32` 同步加固双端对等门禁。
+
 ## 2026-12-02 · Android / iOS 0.9.6 (274) · T15 离线相似度参考与 T16 手机端三级 AI 对话改图
 
 - **T15 离线原素材与成品参考相似度提示**：新增 `ai_image_editor.compute_work_similarity`（dHash + 4x4 局部块感知相似度 + RGB 直方图分布）及只读接口 `GET /api/online/compare-similarity`（结果落盘缓存、不阻塞对比看图）；Android `showOnlineCompareDialog` 与 iOS `OnlineComparePreviewController` 异步展示页级 `参考 XX%` 非阻塞参考角标与说明弹窗。

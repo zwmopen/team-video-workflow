@@ -7010,6 +7010,10 @@ final class OnlineAiComparePairController: UIViewController {
     private let sessionId: String
     private let candidateId: String
 
+    private let pairStack = UIStackView()
+    private let layoutModeButton = UIButton(type: .system)
+    private var isHorizontalLayout = false
+
     init(workId: String, activeToken: String, sessionId: String, candidateId: String) {
         self.workId = workId
         self.activeToken = activeToken
@@ -7024,40 +7028,143 @@ final class OnlineAiComparePairController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let topBar = UIView()
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topBar)
 
-        let cap = UILabel()
-        cap.text = "正式原图（上） vs 候选图（下） · 点击任意区域关闭"
-        cap.font = .systemFont(ofSize: 12, weight: .bold)
-        cap.textColor = .white
-        cap.textAlignment = .center
-        stack.addArrangedSubview(cap)
+        let titlePill = UILabel()
+        titlePill.text = "正式 vs 候选"
+        titlePill.font = .systemFont(ofSize: 12, weight: .semibold)
+        titlePill.textColor = .white
+        titlePill.textAlignment = .center
+        titlePill.backgroundColor = UIColor(white: 0.22, alpha: 0.85)
+        titlePill.layer.cornerRadius = 8
+        titlePill.clipsToBounds = true
+        titlePill.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(titlePill)
 
+        layoutModeButton.setTitle("上下同框", for: .normal)
+        layoutModeButton.setTitleColor(.white, for: .normal)
+        layoutModeButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        layoutModeButton.backgroundColor = UIColor(white: 0.22, alpha: 0.85)
+        layoutModeButton.layer.cornerRadius = 8
+        layoutModeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        layoutModeButton.translatesAutoresizingMaskIntoConstraints = false
+        layoutModeButton.addTarget(self, action: #selector(toggleLayoutMode), for: .touchUpInside)
+        topBar.addSubview(layoutModeButton)
+
+        let closeBtn = UIButton(type: .system)
+        closeBtn.setTitle("×", for: .normal)
+        closeBtn.setTitleColor(.white, for: .normal)
+        closeBtn.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
+        closeBtn.backgroundColor = UIColor(white: 0.22, alpha: 0.85)
+        closeBtn.layer.cornerRadius = 16
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+        closeBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        topBar.addSubview(closeBtn)
+
+        pairStack.axis = .vertical
+        pairStack.spacing = 8
+        pairStack.distribution = .fillEqually
+        pairStack.alignment = .fill
+        pairStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pairStack)
+
+        let formalBox = UIView()
+        formalBox.backgroundColor = UIColor(white: 0.08, alpha: 1.0)
+        formalBox.layer.cornerRadius = 10
+        formalBox.clipsToBounds = true
         let topImg = UIImageView()
         topImg.contentMode = .scaleAspectFit
+        topImg.translatesAutoresizingMaskIntoConstraints = false
+        formalBox.addSubview(topImg)
+        let formalBadge = UILabel()
+        formalBadge.text = " 正式原图 "
+        formalBadge.font = .systemFont(ofSize: 11, weight: .bold)
+        formalBadge.textColor = .white
+        formalBadge.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        formalBadge.layer.cornerRadius = 6
+        formalBadge.clipsToBounds = true
+        formalBadge.translatesAutoresizingMaskIntoConstraints = false
+        formalBox.addSubview(formalBadge)
+
+        let candBox = UIView()
+        candBox.backgroundColor = UIColor(white: 0.08, alpha: 1.0)
+        candBox.layer.cornerRadius = 10
+        candBox.clipsToBounds = true
         let botImg = UIImageView()
         botImg.contentMode = .scaleAspectFit
-        stack.addArrangedSubview(topImg)
-        stack.addArrangedSubview(botImg)
-        topImg.heightAnchor.constraint(equalTo: botImg.heightAnchor).isActive = true
+        botImg.translatesAutoresizingMaskIntoConstraints = false
+        candBox.addSubview(botImg)
+        let candBadge = UILabel()
+        candBadge.text = " 候选图 "
+        candBadge.font = .systemFont(ofSize: 11, weight: .bold)
+        candBadge.textColor = .white
+        candBadge.backgroundColor = UIColor(red: 15/255, green: 133/255, blue: 87/255, alpha: 0.9)
+        candBadge.layer.cornerRadius = 6
+        candBadge.clipsToBounds = true
+        candBadge.translatesAutoresizingMaskIntoConstraints = false
+        candBox.addSubview(candBadge)
+
+        pairStack.addArrangedSubview(formalBox)
+        pairStack.addArrangedSubview(candBox)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            topBar.heightAnchor.constraint(equalToConstant: 40),
+
+            titlePill.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            titlePill.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            titlePill.widthAnchor.constraint(equalToConstant: 96),
+            titlePill.heightAnchor.constraint(equalToConstant: 32),
+
+            closeBtn.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            closeBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            closeBtn.widthAnchor.constraint(equalToConstant: 32),
+            closeBtn.heightAnchor.constraint(equalToConstant: 32),
+
+            layoutModeButton.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -8),
+            layoutModeButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            layoutModeButton.heightAnchor.constraint(equalToConstant: 32),
+
+            pairStack.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+            pairStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            pairStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            pairStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+
+            topImg.topAnchor.constraint(equalTo: formalBox.topAnchor),
+            topImg.leadingAnchor.constraint(equalTo: formalBox.leadingAnchor),
+            topImg.trailingAnchor.constraint(equalTo: formalBox.trailingAnchor),
+            topImg.bottomAnchor.constraint(equalTo: formalBox.bottomAnchor),
+            formalBadge.leadingAnchor.constraint(equalTo: formalBox.leadingAnchor, constant: 8),
+            formalBadge.bottomAnchor.constraint(equalTo: formalBox.bottomAnchor, constant: -8),
+            formalBadge.heightAnchor.constraint(equalToConstant: 22),
+
+            botImg.topAnchor.constraint(equalTo: candBox.topAnchor),
+            botImg.leadingAnchor.constraint(equalTo: candBox.leadingAnchor),
+            botImg.trailingAnchor.constraint(equalTo: candBox.trailingAnchor),
+            botImg.bottomAnchor.constraint(equalTo: candBox.bottomAnchor),
+            candBadge.leadingAnchor.constraint(equalTo: candBox.leadingAnchor, constant: 8),
+            candBadge.bottomAnchor.constraint(equalTo: candBox.bottomAnchor, constant: -8),
+            candBadge.heightAnchor.constraint(equalToConstant: 22)
         ])
 
-        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeTapped)))
         OnlineGalleryClient.shared.loadImage(path: activeToken, workId: workId, isThumbnail: false) { [weak topImg] img in
             if let img = img { topImg?.image = img }
         }
         OnlineGalleryClient.shared.loadAiEditCandidateImage(sessionId: sessionId, candidateId: candidateId) { [weak botImg] img in
             if let img = img { botImg?.image = img }
+        }
+    }
+
+    @objc private func toggleLayoutMode() {
+        isHorizontalLayout.toggle()
+        pairStack.axis = isHorizontalLayout ? .horizontal : .vertical
+        layoutModeButton.setTitle(isHorizontalLayout ? "左右并排" : "上下同框", for: .normal)
+        UIView.animate(withDuration: 0.2) { [weak self] in
+            self?.view.layoutIfNeeded()
         }
     }
 

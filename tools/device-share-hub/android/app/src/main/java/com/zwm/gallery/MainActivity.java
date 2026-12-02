@@ -7718,16 +7718,105 @@ public final class MainActivity extends Activity {
             LinearLayout cl = new LinearLayout(this);
             cl.setOrientation(LinearLayout.VERTICAL);
             cl.setBackgroundColor(Color.BLACK);
-            cl.setPadding(dp(12), dp(28), dp(12), dp(16));
-            TextView cap = text("正式原图（上） vs 候选图（下） · 点击任意图关闭", 12, true);
+            int cmpTopPad = Math.max(dp(12), ScreenInsets.getStatusBarHeight(this) + dp(8));
+            int cmpBotPad = Math.max(dp(14), ScreenInsets.getNavigationBarHeight(this) + dp(10));
+            cl.setPadding(dp(12), cmpTopPad, dp(12), cmpBotPad);
+
+            // Top bar: title | 上下同框/左右并排 toggle | × close (aligns with OnlineCompareDialog)
+            LinearLayout cmpTop = new LinearLayout(this);
+            cmpTop.setOrientation(LinearLayout.HORIZONTAL);
+            cmpTop.setGravity(Gravity.CENTER_VERTICAL);
+            TextView cap = text("正式 vs 候选", 12, true);
             cap.setTextColor(Color.WHITE);
-            cl.addView(cap);
+            cap.setGravity(Gravity.CENTER);
+            cap.setBackground(round(Color.rgb(48, 48, 54), 10));
+            cap.setPadding(dp(12), dp(6), dp(12), dp(6));
+            cmpTop.addView(cap, new LinearLayout.LayoutParams(-2, dp(34)));
+
+            View spacer = new View(this);
+            cmpTop.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+            final boolean[] isHorizontal = {false};
+            final Button layoutToggleBtn = new Button(this);
+            layoutToggleBtn.setText("上下同框");
+            layoutToggleBtn.setTextSize(12);
+            layoutToggleBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            layoutToggleBtn.setTextColor(Color.WHITE);
+            layoutToggleBtn.setAllCaps(false);
+            layoutToggleBtn.setBackground(round(Color.rgb(52, 56, 66), 10));
+            layoutToggleBtn.setPadding(dp(12), 0, dp(12), 0);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, dp(34));
+            tLp.rightMargin = dp(8);
+            cmpTop.addView(layoutToggleBtn, tLp);
+
+            Button cmpCloseBtn = new Button(this);
+            cmpCloseBtn.setText("×");
+            cmpCloseBtn.setTextSize(17);
+            cmpCloseBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            cmpCloseBtn.setTextColor(Color.WHITE);
+            cmpCloseBtn.setPadding(0, 0, 0, 0);
+            cmpCloseBtn.setIncludeFontPadding(false);
+            cmpCloseBtn.setBackground(round(Color.rgb(56, 56, 62), 17));
+            cmpTop.addView(cmpCloseBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+            LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(-1, -2);
+            ctLp.bottomMargin = dp(10);
+            cl.addView(cmpTop, ctLp);
+
+            final LinearLayout pairBox = new LinearLayout(this);
+            pairBox.setOrientation(LinearLayout.VERTICAL);
+
+            final FrameLayout formalPane = new FrameLayout(this);
+            formalPane.setBackground(round(Color.rgb(16, 16, 20), 10));
             ImageView topIm = new ImageView(this);
             topIm.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            formalPane.addView(topIm, new FrameLayout.LayoutParams(-1, -1));
+            TextView formalBadge = text("正式原图", 11, true);
+            formalBadge.setTextColor(Color.WHITE);
+            formalBadge.setBackground(round(Color.argb(185, 24, 24, 28), 6));
+            formalBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
+            FrameLayout.LayoutParams fbLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+            fbLp.setMargins(dp(8), dp(8), dp(8), dp(8));
+            formalPane.addView(formalBadge, fbLp);
+
+            final FrameLayout candPane = new FrameLayout(this);
+            candPane.setBackground(round(Color.rgb(16, 16, 20), 10));
             ImageView botIm = new ImageView(this);
             botIm.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            cl.addView(topIm, new LinearLayout.LayoutParams(-1, 0, 1f));
-            cl.addView(botIm, new LinearLayout.LayoutParams(-1, 0, 1f));
+            candPane.addView(botIm, new FrameLayout.LayoutParams(-1, -1));
+            TextView candBadge = text("候选图", 11, true);
+            candBadge.setTextColor(Color.WHITE);
+            candBadge.setBackground(round(Color.argb(220, 15, 133, 87), 6));
+            candBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
+            FrameLayout.LayoutParams cbLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+            cbLp.setMargins(dp(8), dp(8), dp(8), dp(8));
+            candPane.addView(candBadge, cbLp);
+
+            Runnable applyPairOrientation = () -> {
+                boolean h = isHorizontal[0];
+                pairBox.setOrientation(h ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+                layoutToggleBtn.setText(h ? "左右并排" : "上下同框");
+                LinearLayout.LayoutParams p1 = h
+                        ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                        : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+                if (h) p1.rightMargin = dp(8); else p1.bottomMargin = dp(8);
+                LinearLayout.LayoutParams p2 = h
+                        ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                        : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+                formalPane.setLayoutParams(p1);
+                candPane.setLayoutParams(p2);
+            };
+            pairBox.addView(formalPane);
+            pairBox.addView(candPane);
+            applyPairOrientation.run();
+            cl.addView(pairBox, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+            layoutToggleBtn.setOnClickListener(v -> {
+                isHorizontal[0] = !isHorizontal[0];
+                applyPairOrientation.run();
+            });
+            cmpCloseBtn.setOnClickListener(v -> cmpD.dismiss());
+
             onlineClient.loadFullImage(workId, currentActiveToken[0], new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                 @Override public void onProgress(int p) {}
                 @Override public void onSuccess(Bitmap b) { if (cmpD.isShowing() && b != null) topIm.setImageBitmap(b); }
@@ -7737,7 +7826,6 @@ public final class MainActivity extends Activity {
                 @Override public void onSuccess(Bitmap b) { if (cmpD.isShowing() && b != null) botIm.setImageBitmap(b); }
                 @Override public void onError(Exception e) {}
             });
-            cl.setOnClickListener(v -> cmpD.dismiss());
             cmpD.setContentView(cl);
             cmpD.show();
         };

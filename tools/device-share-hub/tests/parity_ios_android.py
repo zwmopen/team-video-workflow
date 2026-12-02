@@ -1324,6 +1324,8 @@ def main():
         and "confirmAiEditReplace" in and_client_text
         and "showOnlineAiEditSheet(" in and_main
         and "showOnlineAiEditChat(" in and_main
+        and "pairBox" in and_main
+        and "layoutToggleBtn" in and_main
     )
     c32_ios = (
         "fetchAiEditPresets" in ios_client_text
@@ -1331,6 +1333,8 @@ def main():
         and "confirmAiEditReplace" in ios_client_text
         and "OnlineAiEditSheetController" in cv
         and "OnlineAiEditChatController" in cv
+        and "OnlineAiComparePairController" in cv
+        and "pairStack" in cv
     )
     results.append(check(
         "C32 T16 三级移动端 AI 对话改图与确认替换（三端对等）",
