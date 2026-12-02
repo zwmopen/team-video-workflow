@@ -1977,7 +1977,8 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         }
         cell.onPreview = { [weak self] index in
             guard let self = self else { return }
-            let preview = ImagePreviewController(workName: work.name, urls: work.imageURLs, initialIndex: index) { [weak self] targetURL in
+            let preview = ImagePreviewController(workName: work.name, urls: work.imageURLs, initialIndex: index)
+            preview.onDelete = { [weak self] targetURL in
                 guard let self = self else { return "作品已关闭" }
                 do {
                     try FileManager.default.removeItem(at: targetURL)
@@ -1986,6 +1987,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 } catch {
                     return error.localizedDescription
                 }
+            }
+            preview.onImageUpdated = { [weak self] in
+                self?.render()
             }
             preview.modalPresentationStyle = .fullScreen
             preview.modalTransitionStyle = .crossDissolve
