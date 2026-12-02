@@ -5265,6 +5265,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         "/api/online/image", "/api/online/video", "/api/online/live-video",
         "/api/online/recycle", "/api/online/view-state", "/api/online/transfer-stats",
         "/api/online/changes", "/api/online/work-assets",
+        "/api/online/compare-similarity", "/api/online/ai-edit/presets",
+        "/api/online/ai-edit/session", "/api/online/ai-edit/task", "/api/online/ai-edit/candidate",
     })
     lan_permissions_lock = threading.Lock()
     lan_members_expires = 0
@@ -5379,18 +5381,40 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             cls._library_index_instance = db
         return db
 
+    @classmethod
+    def _ai_editor(cls):
+        mgr = getattr(cls, "_ai_editor_instance", None)
+        if mgr is None:
+            import ai_image_editor
+            state_dir = Path(os.environ.get("DSH_GALLERY_AI_EDIT_DIR") or gallery_settings.APP_DIR)
+            mgr = ai_image_editor.AiImageEditorManager(state_dir)
+            cls._ai_editor_instance = mgr
+        return mgr
+
+    def _resolve_online_work(self, work_id: str) -> Optional[Dict[str, Any]]:
+        w = self.scanner._find_work_in_memory(work_id)
+        if not w:
+            for item in self.scanner.scan(force=False):
+                if item.get("id") == work_id or item.get("rawTitle") == work_id or item.get("title") == work_id:
+                    w = item
+                    break
+        return w
+
     managed = None
     managed_read_routes = frozenset({
         "/api/online/categories", "/api/online/works", "/api/online/filter-options",
         "/api/online/image", "/api/online/video", "/api/online/live-video",
         "/api/online/recycle", "/api/online/live-config", "/api/online/live-engine-status",
         "/api/online/changes", "/api/online/work-assets",
+        "/api/online/compare-similarity", "/api/online/ai-edit/presets",
+        "/api/online/ai-edit/session", "/api/online/ai-edit/task", "/api/online/ai-edit/candidate",
     })
     managed_write_routes = frozenset({
         "/api/online/use-work", "/api/online/reset-work", "/api/online/restore",
         "/api/online/remark-garbage", "/api/online/update-copy",
         "/api/online/delete-work", "/api/online/delete",
         "/api/online/delete-image", "/api/online/delete-single-image",
+        "/api/online/ai-edit/presets", "/api/online/ai-edit/generate", "/api/online/ai-edit/confirm",
     })
 
     def _allow_managed_request(self, path, method):
@@ -6591,6 +6615,83 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     })
             return self.send_json(200, {"ok": True, **res})
 
+        if path == "/api/online/compare-similarity":
+            work_id = (query.get("id", [""])[0] or "").strip()
+            work = self._resolve_online_work(work_id) if work_id else None
+            if not work:
+                return self.send_json(404, {"ok": False, "error": "作品不存在"})
+            cache = getattr(type(self), "_t15_sim_cache", None)
+            if cache is None:
+                cache = {}
+                type(self)._t15_sim_cache = cache
+            ckey = (work.get("id"), work.get("contentVersion") or len(work.get("images") or []))
+            if ckey in cache:
+                return self.send_json(200, cache[ckey])
+            import ai_image_editor
+            imgs = list(work.get("images") or [])
+            srcs = list(work.get("sourceImages") or [])
+            pairs = []
+            for idx, out_tok in enumerate(imgs):
+                out_abs = self.scanner.resolve_image_for_work(work, out_tok)
+                src_tok = srcs[idx] if idx < len(srcs) else ""
+                src_abs = self.scanner.resolve_image_for_work(work, src_tok) if src_tok else None
+                pairs.append((idx + 1, Path(src_abs) if src_abs else None, Path(out_abs) if out_abs else None))
+            res = ai_image_editor.compute_work_similarity(pairs)
+            res["workId"] = work.get("id")
+            if len(cache) > 256:
+                cache.clear()
+            cache[ckey] = res
+            return self.send_json(200, res)
+
+        if path == "/api/online/ai-edit/presets":
+            return self.send_json(200, self._ai_editor().get_presets())
+
+        if path == "/api/online/ai-edit/session":
+            work_id = (query.get("workId", [""])[0] or query.get("id", [""])[0] or "").strip()
+            try:
+                page_idx = max(1, int(query.get("page", ["1"])[0] or "1"))
+            except ValueError:
+                page_idx = 1
+            work = self._resolve_online_work(work_id) if work_id else None
+            if not work:
+                return self.send_json(404, {"ok": False, "error": "作品不存在"})
+            imgs = list(work.get("images") or [])
+            if page_idx > len(imgs):
+                return self.send_json(400, {"ok": False, "error": f"页码超出范围 P{page_idx}/{len(imgs)}"})
+            out_abs = self.scanner.resolve_image_for_work(work, imgs[page_idx - 1])
+            active_name = os.path.basename(out_abs) if out_abs else os.path.basename(imgs[page_idx - 1])
+            sess = self._ai_editor().load_session(
+                work.get("id") or work_id,
+                page_idx,
+                work_title=str(work.get("title") or work_id),
+                active_file=active_name,
+            )
+            pub_cands = {k: {ck: cv for ck, cv in v.items() if ck != "stagingPath"} for k, v in (sess.get("candidates") or {}).items()}
+            safe_sess = {**sess, "candidates": pub_cands, "ok": True, "totalPages": len(imgs)}
+            return self.send_json(200, safe_sess)
+
+        if path == "/api/online/ai-edit/task":
+            task_id = (query.get("taskId", [""])[0] or "").strip()
+            task = self._ai_editor().get_task_status(task_id) if task_id else None
+            if not task:
+                return self.send_json(404, {"ok": False, "error": "任务不存在或已重启清理"})
+            return self.send_json(200, task)
+
+        if path == "/api/online/ai-edit/candidate":
+            sess_id = (query.get("sessionId", [""])[0] or "").strip()
+            cand_id = (query.get("candidateId", [""])[0] or "").strip()
+            cp = self._ai_editor().get_candidate_path(sess_id, cand_id)
+            if not cp or not cp.is_file():
+                return self.send_json(404, {"ok": False, "error": "候选图不存在"})
+            data = cp.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         if path == "/api/online/recycle":
             # 在线回收站：顶部两个 Tab —— 已使用（_已发送 / _HR已发送）/ 已标记垃圾（_垃圾作品样本 / _HR垃圾作品样本）
             tab_raw = (query.get("tab", ["sent"])[0] or "sent").strip().lower()
@@ -7694,6 +7795,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "/api/online/remark-garbage", "/api/online/update-copy",
                     "/api/online/delete-work", "/api/online/delete",
                     "/api/online/delete-image", "/api/online/delete-single-image",
+                    "/api/online/ai-edit/presets", "/api/online/ai-edit/generate", "/api/online/ai-edit/confirm",
                 )):
             content_length = int(self.headers.get("Content-Length", "0") or 0)
             if not 0 < content_length <= 2 * 1024 * 1024:
@@ -7714,6 +7816,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                   "/api/online/remark-garbage", "/api/online/update-copy",
                   "/api/online/delete-work", "/api/online/delete",
                   "/api/online/delete-image", "/api/online/delete-single-image",
+                  "/api/online/ai-edit/presets", "/api/online/ai-edit/generate", "/api/online/ai-edit/confirm",
               )):
             content_length = int(self.headers.get("Content-Length", "0") or 0)
             if not 0 < content_length <= 2 * 1024 * 1024:
@@ -8049,6 +8152,111 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             )
             self.send_json(200, report)
             return
+
+        if path == "/api/online/ai-edit/presets":
+            content_length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            try:
+                req = json.loads(raw_body) if raw_body.strip() else {}
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "JSON 无效"})
+            add_obj = {"id": req.get("id"), "label": req.get("label"), "prompt": req.get("prompt")} if req.get("label") and req.get("prompt") else None
+            res = self._ai_editor().update_presets(
+                add_preset=add_obj,
+                delete_id=req.get("deleteId"),
+                instant_send=req.get("instantSend"),
+            )
+            return self.send_json(200, res)
+
+        if path == "/api/online/ai-edit/generate":
+            content_length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            try:
+                req = json.loads(raw_body) if raw_body.strip() else {}
+                work_id = str(req.get("workId") or "").strip()
+                page_idx = max(1, int(req.get("page") or req.get("pageIndex") or 1))
+                prompt = str(req.get("prompt") or "").strip()
+                base_cand = str(req.get("baseCandidateId") or "").strip() or None
+                device_name = str(req.get("device") or req.get("deviceName") or "手机端").strip()
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "参数无效"})
+            work = self._resolve_online_work(work_id) if work_id else None
+            if not work:
+                return self.send_json(404, {"ok": False, "error": "作品不存在"})
+            imgs = list(work.get("images") or [])
+            if page_idx > len(imgs):
+                return self.send_json(400, {"ok": False, "error": "页码超出范围"})
+            out_abs = self.scanner.resolve_image_for_work(work, imgs[page_idx - 1])
+            if not out_abs or not os.path.isfile(out_abs):
+                return self.send_json(404, {"ok": False, "error": "当前页图片文件不存在"})
+            extra_refs = []
+            srcs = list(work.get("sourceImages") or [])
+            if page_idx - 1 < len(srcs) and srcs[page_idx - 1]:
+                s_abs = self.scanner.resolve_image_for_work(work, srcs[page_idx - 1])
+                if s_abs and os.path.isfile(s_abs):
+                    extra_refs.append(Path(s_abs))
+            try:
+                task = self._ai_editor().start_generate_task(
+                    work_id=work.get("id") or work_id,
+                    page_index=page_idx,
+                    work_title=str(work.get("title") or work_id),
+                    active_image_path=Path(out_abs),
+                    prompt=prompt,
+                    base_candidate_id=base_cand,
+                    extra_refs=extra_refs,
+                    device_name=device_name,
+                )
+                return self.send_json(200, task)
+            except Exception as exc:
+                return self.send_json(400, {"ok": False, "error": str(exc)})
+
+        if path == "/api/online/ai-edit/confirm":
+            content_length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            try:
+                req = json.loads(raw_body) if raw_body.strip() else {}
+                work_id = str(req.get("workId") or "").strip()
+                page_idx = max(1, int(req.get("page") or req.get("pageIndex") or 1))
+                cand_id = str(req.get("candidateId") or "").strip()
+                exp_base = str(req.get("expectedBaseFile") or "").strip()
+                device_name = str(req.get("device") or req.get("deviceName") or "手机端").strip()
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "参数无效"})
+            work = self._resolve_online_work(work_id) if work_id else None
+            if not work:
+                return self.send_json(404, {"ok": False, "error": "作品不存在"})
+            imgs = list(work.get("images") or [])
+            if page_idx > len(imgs):
+                return self.send_json(400, {"ok": False, "error": "页码超出范围"})
+            out_abs = self.scanner.resolve_image_for_work(work, imgs[page_idx - 1])
+            if not out_abs or not os.path.isfile(out_abs):
+                return self.send_json(404, {"ok": False, "error": "正式图片文件不存在"})
+            try:
+                res = self._ai_editor().confirm_candidate(
+                    work_id=work.get("id") or work_id,
+                    page_index=page_idx,
+                    candidate_id=cand_id,
+                    active_image_path=Path(out_abs),
+                    expected_base_file=exp_base,
+                    device_name=device_name,
+                )
+                old_rel = imgs[page_idx - 1]
+                new_rel = (old_rel.rsplit("/", 1)[0] + "/" + res["newFile"]) if "/" in old_rel else res["newFile"]
+                imgs[page_idx - 1] = new_rel
+                work["images"] = imgs
+                self.scanner.invalidate_stage_cache()
+                cache = getattr(type(self), "_t15_sim_cache", None)
+                if isinstance(cache, dict):
+                    cache.clear()
+                res["images"] = imgs
+                res["newImageToken"] = new_rel
+                return self.send_json(200, res)
+            except RuntimeError as conflict_exc:
+                msg = str(conflict_exc)
+                code = 409 if msg.startswith("conflict:") else 400
+                return self.send_json(code, {"ok": False, "code": "version_conflict" if code == 409 else "confirm_failed", "error": msg})
+            except Exception as exc:
+                return self.send_json(400, {"ok": False, "error": str(exc)})
 
         if path == "/api/online/star-work":
             content_length = int(self.headers.get("Content-Length", 0))

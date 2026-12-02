@@ -2436,6 +2436,224 @@ public final class OnlineGalleryClient {
             DispatchQueue.main.async { completion(obj) }
         }.resumeGalleryDirect()
     }
+
+    // MARK: - T15 对比参考相似度（只读提示）
+
+    public func fetchCompareSimilarity(workId: String, completion: @escaping ([String: Any]?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        var components = URLComponents(string: "\(baseUrl)/api/online/compare-similarity")
+        components?.queryItems = [URLQueryItem(name: "id", value: workId)]
+        guard let url = components?.url else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        var req = galleryRead(url)
+        req.timeoutInterval = 15
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, _ in
+            guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            DispatchQueue.main.async { completion(obj) }
+        }.resumeGalleryDirect()
+    }
+
+    // MARK: - T16 手机端 AI 对话改图与确认替换
+
+    public func fetchAiEditPresets(completion: @escaping ([String: Any]?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/presets") else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        var req = galleryRead(url)
+        req.timeoutInterval = 12
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, _ in
+            guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            DispatchQueue.main.async { completion(obj) }
+        }.resumeGalleryDirect()
+    }
+
+    public func saveAiEditPresets(payload: [String: Any], completion: @escaping ([String: Any]?, String?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/presets"),
+              let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            DispatchQueue.main.async { completion(nil, "预设请求格式无效") }
+            return
+        }
+        var req = galleryRead(url, body: bodyData)
+        req.timeoutInterval = 12
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                let fallback = code.map { $0 == 403 ? "请先在电脑相册授予「可读可写」权限" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                DispatchQueue.main.async { completion(nil, fallback) }
+                return
+            }
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "保存失败")
+            DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
+        }.resumeGalleryDirect()
+    }
+
+    public func fetchAiEditSession(workId: String, pageIndex: Int, completion: @escaping ([String: Any]?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        var components = URLComponents(string: "\(baseUrl)/api/online/ai-edit/session")
+        components?.queryItems = [
+            URLQueryItem(name: "workId", value: workId),
+            URLQueryItem(name: "page", value: String(pageIndex))
+        ]
+        guard let url = components?.url else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        var req = galleryRead(url)
+        req.timeoutInterval = 15
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, _ in
+            guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            DispatchQueue.main.async { completion(obj) }
+        }.resumeGalleryDirect()
+    }
+
+    public func startAiEditGenerate(
+        workId: String,
+        pageIndex: Int,
+        prompt: String,
+        baseCandidateId: String?,
+        deviceName: String,
+        completion: @escaping ([String: Any]?, String?) -> Void
+    ) {
+        let baseUrl = resolveBaseUrl()
+        var payload: [String: Any] = [
+            "workId": workId,
+            "page": pageIndex,
+            "prompt": prompt,
+            "device": deviceName
+        ]
+        if let baseId = baseCandidateId, !baseId.isEmpty {
+            payload["baseCandidateId"] = baseId
+        }
+        guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/generate"),
+              let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            DispatchQueue.main.async { completion(nil, "生成请求格式无效") }
+            return
+        }
+        var req = galleryRead(url, body: bodyData)
+        req.timeoutInterval = 20
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                let fallback = code.map { $0 == 403 ? "请确认手机已获「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                DispatchQueue.main.async { completion(nil, fallback) }
+                return
+            }
+            let ok = ((json["ok"] as? Bool) ?? true) && (code.map { (200...299).contains($0) } ?? true)
+            let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "提交失败")
+            DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
+        }.resumeGalleryDirect()
+    }
+
+    public func pollAiEditTask(taskId: String, completion: @escaping ([String: Any]?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        var components = URLComponents(string: "\(baseUrl)/api/online/ai-edit/task")
+        components?.queryItems = [URLQueryItem(name: "taskId", value: taskId)]
+        guard let url = components?.url else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        var req = galleryRead(url)
+        req.timeoutInterval = 10
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, _ in
+            guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            DispatchQueue.main.async { completion(obj) }
+        }.resumeGalleryDirect()
+    }
+
+    public func confirmAiEditReplace(
+        workId: String,
+        pageIndex: Int,
+        candidateId: String,
+        expectedBaseFile: String,
+        deviceName: String,
+        completion: @escaping ([String: Any]?, String?) -> Void
+    ) {
+        let baseUrl = resolveBaseUrl()
+        var payload: [String: Any] = [
+            "workId": workId,
+            "page": pageIndex,
+            "candidateId": candidateId,
+            "device": deviceName
+        ]
+        if !expectedBaseFile.isEmpty {
+            payload["expectedBaseFile"] = expectedBaseFile
+        }
+        guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/confirm"),
+              let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            DispatchQueue.main.async { completion(nil, "确认替换格式无效") }
+            return
+        }
+        var req = galleryRead(url, body: bodyData)
+        req.timeoutInterval = 20
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                let fallback = code.map { $0 == 403 ? "请确认手机已获「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                DispatchQueue.main.async { completion(nil, fallback) }
+                return
+            }
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "确认替换失败")
+            DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
+        }.resumeGalleryDirect()
+    }
+
+    public func loadAiEditCandidateImage(sessionId: String, candidateId: String, completion: @escaping (UIImage?) -> Void) {
+        let baseUrl = resolveBaseUrl()
+        var components = URLComponents(string: "\(baseUrl)/api/online/ai-edit/candidate")
+        components?.queryItems = [
+            URLQueryItem(name: "sessionId", value: sessionId),
+            URLQueryItem(name: "candidateId", value: candidateId)
+        ]
+        guard let url = components?.url else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        var req = galleryRead(url)
+        req.timeoutInterval = 20
+        session.dataTask(with: galleryTimedRequest(req)) { data, response, _ in
+            guard let data = data,
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let image = UIImage(data: data) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            DispatchQueue.main.async { completion(image) }
+        }.resumeGalleryDirect()
+    }
+
+    public func clearMemoryImageCache() {
+        imageCache.removeAllObjects()
+    }
 }
 
 private extension URLSessionTask {

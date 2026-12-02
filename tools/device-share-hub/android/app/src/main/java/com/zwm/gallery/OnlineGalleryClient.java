@@ -2524,7 +2524,10 @@ public final class OnlineGalleryClient {
                 || "/api/online/delete-single-image".equals(path)
                 || "/api/online/restore".equals(path)
                 || "/api/online/remark-garbage".equals(path)
-                || "/api/online/update-copy".equals(path);
+                || "/api/online/update-copy".equals(path)
+                || "/api/online/ai-edit/presets".equals(path)
+                || "/api/online/ai-edit/generate".equals(path)
+                || "/api/online/ai-edit/confirm".equals(path);
     }
 
     private String rawHttpPost(URL url, String jsonBody) throws Exception {
@@ -2873,6 +2876,130 @@ public final class OnlineGalleryClient {
             Log.w(TAG, "requestPcAiLiveConvertSync failed: " + e.getMessage());
             return null;
         }
+    }
+
+    public void fetchCompareSimilarity(String workId, Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                String path = "/api/online/compare-similarity?id=" + URLEncoder.encode(workId, "UTF-8");
+                String resp = rawHttpGet(new URL(resolveBaseUrl() + path), 6000, 15000);
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void fetchAiEditPresets(Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                String resp = rawHttpGet(new URL(resolveBaseUrl() + "/api/online/ai-edit/presets"), 6000, 12000);
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void saveAiEditPresets(JSONObject payload, Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/presets"), payload.toString());
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void fetchAiEditSession(String workId, int pageIndex, Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                String path = "/api/online/ai-edit/session?workId=" + URLEncoder.encode(workId, "UTF-8") + "&page=" + pageIndex;
+                String resp = rawHttpGet(new URL(resolveBaseUrl() + path), 6000, 12000);
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void startAiEditGenerate(String workId, int pageIndex, String prompt, String baseCandidateId, String deviceName, Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("workId", workId);
+                body.put("page", pageIndex);
+                body.put("prompt", prompt);
+                if (baseCandidateId != null && !baseCandidateId.isEmpty()) body.put("baseCandidateId", baseCandidateId);
+                body.put("device", deviceName != null ? deviceName : "Android");
+                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/generate"), body.toString());
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void pollAiEditTask(String taskId, Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                String path = "/api/online/ai-edit/task?taskId=" + URLEncoder.encode(taskId, "UTF-8");
+                String resp = rawHttpGet(new URL(resolveBaseUrl() + path), 6000, 10000);
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void confirmAiEditReplace(String workId, int pageIndex, String candidateId, String expectedBaseFile, String deviceName, Callback<JSONObject> callback) {
+        executor.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("workId", workId);
+                body.put("page", pageIndex);
+                body.put("candidateId", candidateId);
+                if (expectedBaseFile != null) body.put("expectedBaseFile", expectedBaseFile);
+                body.put("device", deviceName != null ? deviceName : "Android");
+                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/confirm"), body.toString());
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void loadAiEditCandidateBitmap(String sessionId, String candidateId, Callback<Bitmap> callback) {
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String path = "/api/online/ai-edit/candidate?sessionId=" + URLEncoder.encode(sessionId, "UTF-8")
+                        + "&candidateId=" + URLEncoder.encode(candidateId, "UTF-8");
+                URL url = new URL(resolveBaseUrl() + path);
+                conn = openGalleryRequest(url, "GET", null);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(20000);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
+                    Bitmap bmp = BitmapFactory.decodeStream(in);
+                    if (bmp == null) throw new Exception("图片解码失败");
+                    mainHandler.post(() -> callback.onSuccess(bmp));
+                }
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
     }
 
     private static String rawHttpPostWithTimeout(URL url, String jsonBody, int connectTimeoutMs, int readTimeoutMs) throws Exception {

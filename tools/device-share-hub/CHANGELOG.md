@@ -1,3 +1,10 @@
+## 2026-12-02 · Android / iOS 0.9.6 (274) · T15 离线相似度参考与 T16 手机端三级 AI 对话改图
+
+- **T15 离线原素材与成品参考相似度提示**：新增 `ai_image_editor.compute_work_similarity`（dHash + 4x4 局部块感知相似度 + RGB 直方图分布）及只读接口 `GET /api/online/compare-similarity`（结果落盘缓存、不阻塞对比看图）；Android `showOnlineCompareDialog` 与 iOS `OnlineComparePreviewController` 异步展示页级 `参考 XX%` 非阻塞参考角标与说明弹窗。
+- **T16 手机端三级 AI 对话改图与确认替换（不直接覆盖原图）**：
+  - 电脑端新增 `ai_image_editor.py` 与 `/api/online/ai-edit/{presets,session,generate,task,candidate,confirm}` 接口，复用本机免费 Magpie 图片引擎（`gptfree-pool/gpt-image-2.6`，`$0` 费用），按 `(workId, pageIndex)` 持久化独立单页会话与候选缓存，未点击 `确认替换` 前绝不改动正式文件；确认替换时执行图片完整性校验、期望基线冲突检查、`_ai_edit_history/` 历史备份及递增命名 `<baseStem>（修改版N）.<ext>` 并刷新索引与缓存。
+  - Android（`MainActivity.java` / `OnlineGalleryClient.java`）与 iOS（`ContentView.swift` / `OnlineGalleryClient.swift`）同步上线一级预览入口（右上角 `✦ AI` + 底部 `✦ 这张图哪里需要修改？`，只读原素材模式隐藏）、二级快捷输入与 7 项质检预设/+自定义/单键直发面板、三级单页独立对话/候选预览/正式对比/确认替换流程。
+
 ## 2026-12-02 · Android / iOS 0.9.5 (273) · 双端删除归档、已使用同步与对比全屏手势收尾
 
 - **V19 / T01 / T02 / T04 / T10 合流收尾**：同步版本至 `0.9.5 (273)`，保持签名密钥隔离、原图就绪退避与传输可靠性改进。

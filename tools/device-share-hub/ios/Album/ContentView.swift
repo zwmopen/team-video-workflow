@@ -2454,6 +2454,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             guard let self = self else { return }
             self.handleOnlineImageDeleted(workId: workId, remainingImages: remainingImages)
         }
+        vc.onImageReplaced = { [weak self] workId, updatedImages in
+            guard let self = self else { return }
+            self.handleOnlineImageReplaced(workId: workId, updatedImages: updatedImages)
+        }
         present(vc, animated: true)
     }
 
@@ -2467,6 +2471,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let vc = OnlineComparePreviewController(entry: entry, initialIndex: initialIndex)
         vc.modalPresentationStyle = .fullScreen
         vc.modalTransitionStyle = .crossDissolve
+        vc.onImageReplaced = { [weak self] workId, updatedImages in
+            self?.handleOnlineImageReplaced(workId: workId, updatedImages: updatedImages)
+        }
         present(vc, animated: true)
     }
 
@@ -2485,6 +2492,53 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                     statusLabel: w.statusLabel,
                     images: remainingImages,
                     imageCount: remainingImages.count,
+                    copyText: w.copyText,
+                    hasCopyText: w.hasCopyText,
+                    dispatchedTo: w.dispatchedTo,
+                    updatedAt: w.updatedAt,
+                    garbage: w.garbage,
+                    garbageRemark: w.garbageRemark,
+                    path: w.path,
+                    firstSharedAtMs: w.firstSharedAtMs,
+                    expireAtMs: w.expireAtMs,
+                    originDevice: w.originDevice,
+                    dispatchedVersions: w.dispatchedVersions,
+                    season: w.season,
+                    flowType: w.flowType,
+                    tags: w.tags, workLabels: w.workLabels,
+                    sourceImages: w.sourceImages,
+                    sourceNames: w.sourceNames,
+                    hasSourceCompare: w.hasSourceCompare,
+                    maxSimilarity: w.maxSimilarity,
+                    similarityTag: w.similarityTag,
+                    videoFilename: w.videoFilename,
+                    livePhotos: w.livePhotos
+                )
+                break
+            }
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.collectionView.reloadData()
+        }
+    }
+
+    /// T16: 确认替换单页成品图后立即同步主列表与缓存
+    private func handleOnlineImageReplaced(workId: String, updatedImages: [String]) {
+        OnlineGalleryClient.shared.clearMemoryImageCache()
+        for (i, w) in onlineWorks.enumerated() {
+            if w.id == workId {
+                onlineWorks[i] = OnlineWorkEntry(
+                    id: w.id,
+                    title: w.title,
+                    destination: w.destination,
+                    stage: w.stage,
+                    useCount: w.useCount,
+                    maxUses: w.maxUses,
+                    used: w.used,
+                    remainingUses: w.remainingUses,
+                    statusLabel: w.statusLabel,
+                    images: updatedImages,
+                    imageCount: updatedImages.count,
                     copyText: w.copyText,
                     hasCopyText: w.hasCopyText,
                     dispatchedTo: w.dispatchedTo,
@@ -4509,8 +4563,12 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
 
     /// DSH-141: 删除单图后的外部联动回调 (workId, remainingImages)
     var onImageDeleted: ((String, [String]) -> Void)?
+    /// T16: 确认替换单页图片后的外部联动回调 (workId, updatedImages)
+    var onImageReplaced: ((String, [String]) -> Void)?
 
-    // 右上角垃圾箱单图删除按钮（DSH-141）
+    // 右上角 AI 改图按钮（T16 Level-1）与垃圾箱单图删除按钮（DSH-141）
+    private let aiEditBtn = UIButton(type: .system)
+    private let quickAiBar = UIButton(type: .system)
     private let trashBtn = UIButton(type: .system)
 
     // 右上角原画加载状态药丸（对齐 Android）
@@ -4585,6 +4643,21 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         counterLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(counterLabel)
 
+        // T16 Level-1: 底部快捷改图入口（「✦ 这张图哪里需要修改？ ›」）
+        quickAiBar.setTitle("✦  这张图哪里需要修改？                ›", for: .normal)
+        quickAiBar.setTitleColor(UIColor(red: 235/255, green: 240/255, blue: 250/255, alpha: 1.0), for: .normal)
+        quickAiBar.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        quickAiBar.contentHorizontalAlignment = .center
+        quickAiBar.backgroundColor = UIColor(red: 25/255, green: 25/255, blue: 28/255, alpha: 0.92)
+        quickAiBar.layer.cornerRadius = 14
+        quickAiBar.layer.borderWidth = 1
+        quickAiBar.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
+        quickAiBar.clipsToBounds = true
+        quickAiBar.translatesAutoresizingMaskIntoConstraints = false
+        quickAiBar.addTarget(self, action: #selector(aiEditTapped), for: .touchUpInside)
+        quickAiBar.isHidden = isSourceMode
+        view.addSubview(quickAiBar)
+
         // 右上角关闭按钮
         let closeBtn = UIButton(type: .system)
         closeBtn.setTitle("✕", for: .normal)
@@ -4595,7 +4668,19 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         closeBtn.clipsToBounds = true
         closeBtn.translatesAutoresizingMaskIntoConstraints = false
         closeBtn.addTarget(self, action: #selector(close), for: .touchUpInside)
-        view.addSubview(closeBtn)
+
+        // T16 Level-1: 右上角 ✦ AI 改图按钮（仅成品模式显示）
+        aiEditBtn.setTitle("✦ AI", for: .normal)
+        aiEditBtn.setTitleColor(UIColor(red: 141/255, green: 186/255, blue: 255/255, alpha: 1.0), for: .normal)
+        aiEditBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        aiEditBtn.backgroundColor = UIColor(red: 25/255, green: 35/255, blue: 55/255, alpha: 0.78)
+        aiEditBtn.layer.cornerRadius = 16
+        aiEditBtn.clipsToBounds = true
+        aiEditBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        aiEditBtn.translatesAutoresizingMaskIntoConstraints = false
+        aiEditBtn.addTarget(self, action: #selector(aiEditTapped), for: .touchUpInside)
+        aiEditBtn.accessibilityLabel = "AI 改图"
+        aiEditBtn.isHidden = isSourceMode
 
         // DSH-141: 右上角垃圾箱单图删除按钮
         trashBtn.setTitle("🗑️", for: .normal)
@@ -4607,7 +4692,6 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         trashBtn.addTarget(self, action: #selector(trashBtnTapped), for: .touchUpInside)
         trashBtn.accessibilityLabel = "删除当前图片"
         trashBtn.isHidden = isSourceMode
-        view.addSubview(trashBtn)
 
         // 两侧悬浮切换胶囊按钮（‹ 与 ›，对齐 Android）
         sidePrevBtn.setTitle("‹", for: .normal)
@@ -4636,7 +4720,6 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         statusBadge.clipsToBounds = true
         statusBadge.translatesAutoresizingMaskIntoConstraints = false
         statusBadge.addTarget(self, action: #selector(retryLoadOriginal), for: .touchUpInside)
-        view.addSubview(statusBadge)
 
         badgeStack.axis = .horizontal
         badgeStack.alignment = .center
@@ -4655,19 +4738,25 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         badgeStack.addArrangedSubview(badgeSpinner)
         badgeStack.addArrangedSubview(badgeLabel)
 
+        let topRightStack = UIStackView(arrangedSubviews: [statusBadge, aiEditBtn, trashBtn, closeBtn])
+        topRightStack.axis = .horizontal
+        topRightStack.alignment = .center
+        topRightStack.spacing = 8
+        topRightStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topRightStack)
+
         NSLayoutConstraint.activate([
-            closeBtn.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            topRightStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            topRightStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
             closeBtn.widthAnchor.constraint(equalToConstant: 36),
             closeBtn.heightAnchor.constraint(equalToConstant: 36),
 
-            trashBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-            trashBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -10),
+            aiEditBtn.heightAnchor.constraint(equalToConstant: 32),
+
             trashBtn.widthAnchor.constraint(equalToConstant: 36),
             trashBtn.heightAnchor.constraint(equalToConstant: 36),
 
-            statusBadge.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-            statusBadge.trailingAnchor.constraint(equalTo: trashBtn.leadingAnchor, constant: -10),
             statusBadge.heightAnchor.constraint(equalToConstant: 32),
 
             badgeStack.leadingAnchor.constraint(equalTo: statusBadge.leadingAnchor, constant: 10),
@@ -4678,6 +4767,11 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
             counterLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             counterLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
             counterLabel.heightAnchor.constraint(equalToConstant: 28),
+
+            quickAiBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            quickAiBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            quickAiBar.bottomAnchor.constraint(equalTo: counterLabel.topAnchor, constant: -10),
+            quickAiBar.heightAnchor.constraint(equalToConstant: 42),
 
             sidePrevBtn.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             sidePrevBtn.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -4771,6 +4865,69 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
 
     @objc private func retryLoadOriginal() {
         loadCurrent(forceReloadOriginal: true)
+    }
+
+    // MARK: - T16 Level-1: 唤起二级 AI 改图底部面板
+    @objc private func aiEditTapped() {
+        guard !isSourceMode else { return }
+        let imagesList = activeImages
+        guard currentIndex >= 0, currentIndex < imagesList.count else { return }
+        let pageOneBased = currentIndex + 1
+        let activeToken = imagesList[currentIndex]
+        let sheet = OnlineAiEditSheetController(
+            workId: entry.id,
+            workTitle: entry.title,
+            pageIndex: pageOneBased,
+            activeImageToken: activeToken,
+            previewImage: imageView.image
+        )
+        sheet.modalPresentationStyle = .overFullScreen
+        sheet.modalTransitionStyle = .crossDissolve
+        sheet.onImageReplaced = { [weak self] newToken in
+            guard let self = self, !newToken.isEmpty else { return }
+            let idx = pageOneBased - 1
+            guard idx >= 0, idx < self.entry.images.count else { return }
+            var newImages = self.entry.images
+            newImages[idx] = newToken
+            self.entry = OnlineWorkEntry(
+                id: self.entry.id,
+                title: self.entry.title,
+                destination: self.entry.destination,
+                stage: self.entry.stage,
+                useCount: self.entry.useCount,
+                maxUses: self.entry.maxUses,
+                used: self.entry.used,
+                remainingUses: self.entry.remainingUses,
+                statusLabel: self.entry.statusLabel,
+                images: newImages,
+                imageCount: newImages.count,
+                copyText: self.entry.copyText,
+                hasCopyText: self.entry.hasCopyText,
+                dispatchedTo: self.entry.dispatchedTo,
+                updatedAt: self.entry.updatedAt,
+                garbage: self.entry.garbage,
+                garbageRemark: self.entry.garbageRemark,
+                path: self.entry.path,
+                firstSharedAtMs: self.entry.firstSharedAtMs,
+                expireAtMs: self.entry.expireAtMs,
+                originDevice: self.entry.originDevice,
+                dispatchedVersions: self.entry.dispatchedVersions,
+                season: self.entry.season,
+                flowType: self.entry.flowType,
+                tags: self.entry.tags, workLabels: self.entry.workLabels,
+                sourceImages: self.entry.sourceImages,
+                sourceNames: self.entry.sourceNames,
+                hasSourceCompare: self.entry.hasSourceCompare,
+                maxSimilarity: self.entry.maxSimilarity,
+                similarityTag: self.entry.similarityTag,
+                videoFilename: self.entry.videoFilename,
+                livePhotos: self.entry.livePhotos
+            )
+            self.imageView.image = nil
+            self.loadCurrent(forceReloadOriginal: true, isInitial: false)
+            self.onImageReplaced?(self.entry.id, newImages)
+        }
+        present(sheet, animated: true)
     }
 
     // MARK: - DSH-141: 删除单张图片
@@ -5277,14 +5434,18 @@ private extension UIColor {
 // MARK: - 全屏原素材 vs AI 成品同框对比预览控制器（支持左右/上下同框切换、逐页翻页）
 
 final class OnlineComparePreviewController: UIViewController, UIScrollViewDelegate {
-    private let entry: OnlineWorkEntry
+    private var entry: OnlineWorkEntry
     private var currentIndex: Int
+    var onImageReplaced: ((String, [String]) -> Void)?
 
     private let topBar = UIView()
     private let titleLabel = UILabel()
     private let pageLabel = UILabel()
     private let hintLabel = UILabel()
     private let similarityBadge = UILabel()
+    private var similarityWidthConstraint: NSLayoutConstraint?
+    private var compareSimPages: [Int: [String: Any]] = [:]
+    private var compareSimSummary: [String: Any]?
     private let layoutModeButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
 
@@ -5327,6 +5488,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         setupUI()
         setupGestures()
         loadPage(currentIndex)
+        fetchOfflineCompareSimilarity()
     }
 
     override func viewDidLayoutSubviews() {
@@ -5376,6 +5538,8 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         similarityBadge.textAlignment = .center
         similarityBadge.layer.cornerRadius = 8
         similarityBadge.clipsToBounds = true
+        similarityBadge.isUserInteractionEnabled = true
+        similarityBadge.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(similarityBadgeTapped)))
         topBar.addSubview(similarityBadge)
 
         layoutModeButton.translatesAutoresizingMaskIntoConstraints = false
@@ -5472,6 +5636,9 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
             rightContainer.heightAnchor.constraint(equalTo: rightContainer.widthAnchor, multiplier: 1.18)
         ]
 
+        let simWidthConstraint = similarityBadge.widthAnchor.constraint(equalToConstant: similarityWidth)
+        self.similarityWidthConstraint = simWidthConstraint
+
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -5490,7 +5657,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
 
             similarityBadge.trailingAnchor.constraint(equalTo: layoutModeButton.leadingAnchor, constant: -8),
             similarityBadge.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            similarityBadge.widthAnchor.constraint(equalToConstant: similarityWidth),
+            simWidthConstraint,
             similarityBadge.heightAnchor.constraint(equalToConstant: 32),
 
             titleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12),
@@ -5687,6 +5854,45 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
         let vc = OnlineImagePreviewController(entry: entry, initialIndex: currentIndex, initialImage: rightImageView.image)
         vc.modalPresentationStyle = .fullScreen
         vc.modalTransitionStyle = .crossDissolve
+        vc.onImageReplaced = { [weak self] wid, updatedImages in
+            guard let self = self else { return }
+            self.entry = OnlineWorkEntry(
+                id: self.entry.id,
+                title: self.entry.title,
+                destination: self.entry.destination,
+                stage: self.entry.stage,
+                useCount: self.entry.useCount,
+                maxUses: self.entry.maxUses,
+                used: self.entry.used,
+                remainingUses: self.entry.remainingUses,
+                statusLabel: self.entry.statusLabel,
+                images: updatedImages,
+                imageCount: updatedImages.count,
+                copyText: self.entry.copyText,
+                hasCopyText: self.entry.hasCopyText,
+                dispatchedTo: self.entry.dispatchedTo,
+                updatedAt: self.entry.updatedAt,
+                garbage: self.entry.garbage,
+                garbageRemark: self.entry.garbageRemark,
+                path: self.entry.path,
+                firstSharedAtMs: self.entry.firstSharedAtMs,
+                expireAtMs: self.entry.expireAtMs,
+                originDevice: self.entry.originDevice,
+                dispatchedVersions: self.entry.dispatchedVersions,
+                season: self.entry.season,
+                flowType: self.entry.flowType,
+                tags: self.entry.tags, workLabels: self.entry.workLabels,
+                sourceImages: self.entry.sourceImages,
+                sourceNames: self.entry.sourceNames,
+                hasSourceCompare: self.entry.hasSourceCompare,
+                maxSimilarity: self.entry.maxSimilarity,
+                similarityTag: self.entry.similarityTag,
+                videoFilename: self.entry.videoFilename,
+                livePhotos: self.entry.livePhotos
+            )
+            self.loadPage(self.currentIndex)
+            self.onImageReplaced?(wid, updatedImages)
+        }
         present(vc, animated: true)
     }
 
@@ -5706,6 +5912,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
 
         currentIndex = pageIndex
         pageLabel.text = "P\(pageIndex + 1) / \(entry.images.count)"
+        updateSimilarityBadgeForCurrentPage()
         prevButton.isEnabled = (currentIndex > 0)
         prevButton.alpha = (currentIndex > 0) ? 1.0 : 0.35
         nextButton.isEnabled = (currentIndex < entry.images.count - 1)
@@ -5855,6 +6062,1002 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
     @objc private func nextPage() {
         if currentIndex < entry.images.count - 1 {
             loadPage(currentIndex + 1)
+        }
+    }
+
+    private func fetchOfflineCompareSimilarity() {
+        OnlineGalleryClient.shared.fetchCompareSimilarity(workId: entry.id) { [weak self] json in
+            guard let self = self, let json = json else { return }
+            self.compareSimSummary = json
+            var mapped: [Int: [String: Any]] = [:]
+            if let pages = json["pages"] as? [[String: Any]] {
+                for item in pages {
+                    if let p = item["page"] as? Int {
+                        mapped[p] = item
+                    }
+                }
+            }
+            self.compareSimPages = mapped
+            self.updateSimilarityBadgeForCurrentPage()
+        }
+    }
+
+    private func updateSimilarityBadgeForCurrentPage() {
+        let pno = currentIndex + 1
+        if let pageInfo = compareSimPages[pno] {
+            let status = (pageInfo["status"] as? String) ?? ""
+            if status == "ok" {
+                let bm = (pageInfo["blockMaxSim"] as? Double) ?? 0
+                let dh = (pageInfo["dhashSim"] as? Double) ?? 0
+                let best = max(bm, dh)
+                let pct = Int(round(best * 100))
+                let isHigh = (dh >= 0.78 || bm >= 0.85)
+                similarityBadge.text = "参考 \(pct)%"
+                similarityBadge.textColor = isHigh
+                    ? UIColor(red: 1.0, green: 0.78, blue: 0.35, alpha: 1.0)
+                    : UIColor(red: 0.35, green: 0.95, blue: 0.55, alpha: 1.0)
+                similarityBadge.backgroundColor = isHigh
+                    ? UIColor(red: 0.36, green: 0.24, blue: 0.05, alpha: 0.85)
+                    : UIColor(red: 0.06, green: 0.35, blue: 0.18, alpha: 0.8)
+                similarityBadge.isHidden = false
+                similarityWidthConstraint?.constant = 78
+                return
+            } else if status == "no_source" {
+                similarityBadge.text = "无原图"
+                similarityBadge.textColor = UIColor(white: 0.8, alpha: 1.0)
+                similarityBadge.backgroundColor = UIColor(white: 0.22, alpha: 0.8)
+                similarityBadge.isHidden = false
+                similarityWidthConstraint?.constant = 64
+                return
+            }
+        }
+        if entry.maxSimilarity > 0 {
+            let pct = Int(round(entry.maxSimilarity * 100))
+            similarityBadge.text = "参考 \(pct)%"
+            similarityBadge.isHidden = false
+            similarityWidthConstraint?.constant = 78
+        }
+    }
+
+    @objc private func similarityBadgeTapped() {
+        let pno = currentIndex + 1
+        var msg = "仅作参考提示，不拦截对比查看、改图或导出。"
+        if let item = compareSimPages[pno], (item["status"] as? String) == "ok" {
+            let dh = Int(round(((item["dhashSim"] as? Double) ?? 0) * 100))
+            let bm = Int(round(((item["blockMaxSim"] as? Double) ?? 0) * 100))
+            let hs = Int(round(((item["histSim"] as? Double) ?? 0) * 100))
+            let lbl = (item["advisoryLabel"] as? String) ?? "仅作参考"
+            msg = "P\(pno) 离线感知参考：\(lbl)\n• 局部块最高相似度：\(bm)%\n• 整体结构相似度：\(dh)%\n• 色彩分布相似度：\(hs)%\n\n注：仅供审阅参考，不替代授权核验。"
+        } else if let note = compareSimSummary?["advisoryNote"] as? String, !note.isEmpty {
+            msg = note
+        }
+        let alert = UIAlertController(title: "素材与成品相似度参考", message: msg, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        present(alert, animated: true)
+    }
+
+    @objc private func closeTapped() {
+        dismiss(animated: true)
+    }
+}
+
+// MARK: - T16 Level-2: AI 修改图片快捷输入与预设面板
+
+final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
+    private let workId: String
+    private let workTitle: String
+    private let pageIndex: Int
+    private let activeImageToken: String
+    private let previewImage: UIImage?
+    var onImageReplaced: ((String) -> Void)?
+
+    private let dimArea = UIControl()
+    private let previewView = UIImageView()
+    private let sheetCard = UIView()
+    private let routeLabel = UILabel()
+    private let chipsStack = UIStackView()
+    private let promptTextView = UITextView()
+    private let placeholderLabel = UILabel()
+    private let instantButton = UIButton(type: .system)
+    private let sendButton = UIButton(type: .system)
+
+    private var presets: [[String: Any]] = []
+    private var selectedPrompts: [String] = []
+    private var instantSend: Bool = false
+
+    init(workId: String, workTitle: String, pageIndex: Int, activeImageToken: String, previewImage: UIImage?) {
+        self.workId = workId
+        self.workTitle = workTitle
+        self.pageIndex = pageIndex
+        self.activeImageToken = activeImageToken
+        self.previewImage = previewImage
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        setupLayout()
+        loadPresets()
+    }
+
+    private func setupLayout() {
+        dimArea.translatesAutoresizingMaskIntoConstraints = false
+        dimArea.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
+        view.addSubview(dimArea)
+
+        previewView.image = previewImage
+        previewView.contentMode = .scaleAspectFit
+        previewView.translatesAutoresizingMaskIntoConstraints = false
+        previewView.isUserInteractionEnabled = false
+        dimArea.addSubview(previewView)
+
+        sheetCard.backgroundColor = UIColor(red: 28/255, green: 28/255, blue: 30/255, alpha: 1.0)
+        sheetCard.layer.cornerRadius = 22
+        if #available(iOS 11.0, *) {
+            sheetCard.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        }
+        sheetCard.clipsToBounds = true
+        sheetCard.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(sheetCard)
+
+        let handle = UIView()
+        handle.backgroundColor = UIColor(white: 0.45, alpha: 1.0)
+        handle.layer.cornerRadius = 2
+        handle.translatesAutoresizingMaskIntoConstraints = false
+        sheetCard.addSubview(handle)
+
+        let titleLbl = UILabel()
+        titleLbl.text = "✦ AI 修改图片"
+        titleLbl.font = .systemFont(ofSize: 15, weight: .bold)
+        titleLbl.textColor = .white
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        sheetCard.addSubview(titleLbl)
+
+        let expandBtn = UIButton(type: .system)
+        expandBtn.setTitle("↗ 对话", for: .normal)
+        expandBtn.setTitleColor(UIColor(red: 141/255, green: 186/255, blue: 255/255, alpha: 1.0), for: .normal)
+        expandBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        expandBtn.backgroundColor = UIColor(red: 44/255, green: 44/255, blue: 48/255, alpha: 1.0)
+        expandBtn.layer.cornerRadius = 10
+        expandBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        expandBtn.translatesAutoresizingMaskIntoConstraints = false
+        expandBtn.addTarget(self, action: #selector(expandChatTapped), for: .touchUpInside)
+        sheetCard.addSubview(expandBtn)
+
+        routeLabel.text = "GPT Image · 探测本机路由中… · P\(pageIndex)"
+        routeLabel.font = .systemFont(ofSize: 11)
+        routeLabel.textColor = UIColor(white: 0.68, alpha: 1.0)
+        routeLabel.translatesAutoresizingMaskIntoConstraints = false
+        sheetCard.addSubview(routeLabel)
+
+        let chipScroll = UIScrollView()
+        chipScroll.showsHorizontalScrollIndicator = false
+        chipScroll.translatesAutoresizingMaskIntoConstraints = false
+        sheetCard.addSubview(chipScroll)
+
+        chipsStack.axis = .horizontal
+        chipsStack.spacing = 8
+        chipsStack.alignment = .center
+        chipsStack.translatesAutoresizingMaskIntoConstraints = false
+        chipScroll.addSubview(chipsStack)
+
+        promptTextView.backgroundColor = UIColor(red: 42/255, green: 42/255, blue: 46/255, alpha: 1.0)
+        promptTextView.textColor = .white
+        promptTextView.font = .systemFont(ofSize: 14)
+        promptTextView.layer.cornerRadius = 12
+        promptTextView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        promptTextView.delegate = self
+        promptTextView.translatesAutoresizingMaskIntoConstraints = false
+        sheetCard.addSubview(promptTextView)
+
+        placeholderLabel.text = "输入修改要求，或点选上方预设…"
+        placeholderLabel.font = .systemFont(ofSize: 14)
+        placeholderLabel.textColor = UIColor(white: 0.55, alpha: 1.0)
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        sheetCard.addSubview(placeholderLabel)
+
+        instantButton.setTitle("默认单张 · 点击填入", for: .normal)
+        instantButton.setTitleColor(UIColor(red: 227/255, green: 188/255, blue: 121/255, alpha: 1.0), for: .normal)
+        instantButton.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+        instantButton.backgroundColor = UIColor(red: 44/255, green: 44/255, blue: 48/255, alpha: 1.0)
+        instantButton.layer.cornerRadius = 10
+        instantButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        instantButton.translatesAutoresizingMaskIntoConstraints = false
+        instantButton.addTarget(self, action: #selector(toggleInstantTapped), for: .touchUpInside)
+        sheetCard.addSubview(instantButton)
+
+        sendButton.setTitle("发送 ↑", for: .normal)
+        sendButton.setTitleColor(.white, for: .normal)
+        sendButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        sendButton.backgroundColor = UIColor(red: 49/255, green: 123/255, blue: 229/255, alpha: 1.0)
+        sendButton.layer.cornerRadius = 12
+        sendButton.translatesAutoresizingMaskIntoConstraints = false
+        sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
+        sheetCard.addSubview(sendButton)
+
+        NSLayoutConstraint.activate([
+            dimArea.topAnchor.constraint(equalTo: view.topAnchor),
+            dimArea.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dimArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dimArea.bottomAnchor.constraint(equalTo: sheetCard.topAnchor),
+
+            previewView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            previewView.leadingAnchor.constraint(equalTo: dimArea.leadingAnchor, constant: 20),
+            previewView.trailingAnchor.constraint(equalTo: dimArea.trailingAnchor, constant: -20),
+            previewView.bottomAnchor.constraint(equalTo: dimArea.bottomAnchor, constant: -12),
+
+            sheetCard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            sheetCard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            sheetCard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            handle.topAnchor.constraint(equalTo: sheetCard.topAnchor, constant: 10),
+            handle.centerXAnchor.constraint(equalTo: sheetCard.centerXAnchor),
+            handle.widthAnchor.constraint(equalToConstant: 36),
+            handle.heightAnchor.constraint(equalToConstant: 4),
+
+            titleLbl.topAnchor.constraint(equalTo: handle.bottomAnchor, constant: 12),
+            titleLbl.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
+
+            expandBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            expandBtn.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+            expandBtn.heightAnchor.constraint(equalToConstant: 30),
+
+            routeLabel.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 6),
+            routeLabel.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
+            routeLabel.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+
+            chipScroll.topAnchor.constraint(equalTo: routeLabel.bottomAnchor, constant: 10),
+            chipScroll.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
+            chipScroll.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+            chipScroll.heightAnchor.constraint(equalToConstant: 36),
+
+            chipsStack.topAnchor.constraint(equalTo: chipScroll.topAnchor),
+            chipsStack.leadingAnchor.constraint(equalTo: chipScroll.leadingAnchor),
+            chipsStack.trailingAnchor.constraint(equalTo: chipScroll.trailingAnchor),
+            chipsStack.bottomAnchor.constraint(equalTo: chipScroll.bottomAnchor),
+            chipsStack.heightAnchor.constraint(equalTo: chipScroll.heightAnchor),
+
+            promptTextView.topAnchor.constraint(equalTo: chipScroll.bottomAnchor, constant: 10),
+            promptTextView.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
+            promptTextView.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+            promptTextView.heightAnchor.constraint(equalToConstant: 86),
+
+            placeholderLabel.topAnchor.constraint(equalTo: promptTextView.topAnchor, constant: 10),
+            placeholderLabel.leadingAnchor.constraint(equalTo: promptTextView.leadingAnchor, constant: 15),
+
+            instantButton.topAnchor.constraint(equalTo: promptTextView.bottomAnchor, constant: 10),
+            instantButton.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
+            instantButton.heightAnchor.constraint(equalToConstant: 34),
+            instantButton.bottomAnchor.constraint(equalTo: sheetCard.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+
+            sendButton.centerYAnchor.constraint(equalTo: instantButton.centerYAnchor),
+            sendButton.leadingAnchor.constraint(greaterThanOrEqualTo: instantButton.trailingAnchor, constant: 10),
+            sendButton.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+            sendButton.widthAnchor.constraint(equalToConstant: 92),
+            sendButton.heightAnchor.constraint(equalToConstant: 36)
+        ])
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        placeholderLabel.isHidden = !textView.text.isEmpty
+    }
+
+    private func loadPresets() {
+        OnlineGalleryClient.shared.fetchAiEditPresets { [weak self] json in
+            guard let self = self, let json = json else {
+                self?.routeLabel.text = "无法连接电脑改图服务 · P\(self?.pageIndex ?? 1)"
+                return
+            }
+            self.presets = (json["presets"] as? [[String: Any]]) ?? []
+            self.instantSend = (json["instantSend"] as? Bool) ?? false
+            self.instantButton.setTitle(self.instantSend ? "默认单张 · 单键直发 ✓" : "默认单张 · 点击填入", for: .normal)
+            if let gw = json["gateway"] as? [String: Any], (gw["online"] as? Bool) == true {
+                let route = (gw["route"] as? String) ?? "Magpie"
+                self.routeLabel.text = "GPT Image · \(route) · P\(self.pageIndex)"
+            } else {
+                self.routeLabel.text = "本机网关离线 · P\(self.pageIndex)"
+            }
+            self.rebuildChips()
+        }
+    }
+
+    private func rebuildChips() {
+        chipsStack.arrangedSubviews.forEach {
+            chipsStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        for (idx, item) in presets.enumerated() {
+            let label = (item["label"] as? String) ?? ""
+            let prompt = (item["prompt"] as? String) ?? ""
+            let isCustom = (item["custom"] as? Bool) ?? false
+            let active = selectedPrompts.contains(prompt)
+
+            let chip = UIButton(type: .system)
+            chip.tag = idx
+            chip.setTitle(label, for: .normal)
+            chip.setTitleColor(active ? UIColor(red: 184/255, green: 213/255, blue: 255/255, alpha: 1.0) : UIColor(white: 0.92, alpha: 1.0), for: .normal)
+            chip.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+            chip.backgroundColor = active ? UIColor(red: 37/255, green: 74/255, blue: 117/255, alpha: 1.0) : UIColor(red: 48/255, green: 48/255, blue: 52/255, alpha: 1.0)
+            chip.layer.cornerRadius = 10
+            chip.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+            chip.addTarget(self, action: #selector(presetChipTapped(_:)), for: .touchUpInside)
+            if isCustom {
+                let lp = UILongPressGestureRecognizer(target: self, action: #selector(presetChipLongPressed(_:)))
+                chip.addGestureRecognizer(lp)
+            }
+            chipsStack.addArrangedSubview(chip)
+        }
+        let addBtn = UIButton(type: .system)
+        addBtn.setTitle("+ 自定义", for: .normal)
+        addBtn.setTitleColor(UIColor(red: 141/255, green: 186/255, blue: 255/255, alpha: 1.0), for: .normal)
+        addBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        addBtn.backgroundColor = UIColor(red: 38/255, green: 42/255, blue: 52/255, alpha: 1.0)
+        addBtn.layer.cornerRadius = 10
+        addBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        addBtn.addTarget(self, action: #selector(addCustomPresetTapped), for: .touchUpInside)
+        chipsStack.addArrangedSubview(addBtn)
+    }
+
+    @objc private func presetChipTapped(_ sender: UIButton) {
+        let idx = sender.tag
+        guard idx >= 0, idx < presets.count else { return }
+        let pText = (presets[idx]["prompt"] as? String) ?? ""
+        if let existing = selectedPrompts.firstIndex(of: pText) {
+            selectedPrompts.remove(at: existing)
+        } else {
+            selectedPrompts.append(pText)
+        }
+        promptTextView.text = selectedPrompts.joined(separator: "\n")
+        placeholderLabel.isHidden = !promptTextView.text.isEmpty
+        rebuildChips()
+        if instantSend && !selectedPrompts.isEmpty {
+            openLevel3(initialPrompt: promptTextView.text)
+        }
+    }
+
+    @objc private func presetChipLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let btn = gesture.view as? UIButton else { return }
+        let idx = btn.tag
+        guard idx >= 0, idx < presets.count else { return }
+        let pid = (presets[idx]["id"] as? String) ?? ""
+        let label = (presets[idx]["label"] as? String) ?? ""
+        let alert = UIAlertController(title: "删除自定义预设「\(label)」？", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            OnlineGalleryClient.shared.saveAiEditPresets(payload: ["deleteId": pid]) { json, err in
+                guard let self = self else { return }
+                if let json = json {
+                    self.presets = (json["presets"] as? [[String: Any]]) ?? self.presets
+                    self.rebuildChips()
+                } else if let err = err {
+                    self.showAlert("删除失败", err)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func addCustomPresetTapped() {
+        let alert = UIAlertController(title: "新建自定义预设", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "预设名称（如：去路人）" }
+        alert.addTextField { $0.placeholder = "完整修改指令" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let label = (alert.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let prompt = (alert.textFields?.last?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !label.isEmpty, !prompt.isEmpty else { return }
+            OnlineGalleryClient.shared.saveAiEditPresets(payload: ["label": label, "prompt": prompt]) { json, err in
+                if let json = json {
+                    self.presets = (json["presets"] as? [[String: Any]]) ?? self.presets
+                    self.rebuildChips()
+                } else if let err = err {
+                    self.showAlert("保存失败", err)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func toggleInstantTapped() {
+        instantSend.toggle()
+        instantButton.setTitle(instantSend ? "默认单张 · 单键直发 ✓" : "默认单张 · 点击填入", for: .normal)
+        OnlineGalleryClient.shared.saveAiEditPresets(payload: ["instantSend": instantSend]) { _, _ in }
+    }
+
+    @objc private func sendTapped() {
+        let txt = promptTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !txt.isEmpty else {
+            showAlert("提示", "请先输入修改要求或点选上方预设")
+            return
+        }
+        openLevel3(initialPrompt: txt)
+    }
+
+    @objc private func expandChatTapped() {
+        let txt = promptTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        openLevel3(initialPrompt: txt.isEmpty ? nil : txt)
+    }
+
+    private func openLevel3(initialPrompt: String?) {
+        let presenter = presentingViewController
+        let chat = OnlineAiEditChatController(
+            workId: workId,
+            workTitle: workTitle,
+            pageIndex: pageIndex,
+            activeImageToken: activeImageToken,
+            initialPrompt: initialPrompt
+        )
+        chat.modalPresentationStyle = .fullScreen
+        chat.onImageReplaced = onImageReplaced
+        dismiss(animated: false) {
+            presenter?.present(chat, animated: true)
+        }
+    }
+
+    @objc private func dismissTapped() {
+        dismiss(animated: true)
+    }
+
+    private func showAlert(_ title: String, _ message: String) {
+        let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "知道了", style: .default))
+        present(a, animated: true)
+    }
+}
+
+// MARK: - T16 Level-3: 单页独立 AI 对话改图与确认替换工作台
+
+final class OnlineAiEditChatController: UIViewController {
+    private let workId: String
+    private let workTitle: String
+    private let pageIndex: Int
+    private var activeImageToken: String
+    private let initialPrompt: String?
+    var onImageReplaced: ((String) -> Void)?
+
+    private let subtitleLabel = UILabel()
+    private let scrollView = UIScrollView()
+    private let threadStack = UIStackView()
+    private let inputViewBox = UITextView()
+    private let taskStatusLabel = UILabel()
+    private let sendButton = UIButton(type: .system)
+    private let confirmButton = UIButton(type: .system)
+    private var footerBottomConstraint: NSLayoutConstraint?
+
+    private var sessionId: String = ""
+    private var activeFileName: String = ""
+    private var selectedCandidateId: String?
+    private var sessionData: [String: Any]?
+    private var activeTaskId: String = ""
+    private var isPolling: Bool = false
+    private var pollGeneration: Int = 0
+
+    init(workId: String, workTitle: String, pageIndex: Int, activeImageToken: String, initialPrompt: String?) {
+        self.workId = workId
+        self.workTitle = workTitle
+        self.pageIndex = pageIndex
+        self.activeImageToken = activeImageToken
+        self.initialPrompt = initialPrompt
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        pollGeneration += 1
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red: 12/255, green: 12/255, blue: 14/255, alpha: 1.0)
+        setupUI()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+        loadSession(runInitialPrompt: true)
+    }
+
+    private func setupUI() {
+        let topBar = UIView()
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topBar)
+
+        let backBtn = UIButton(type: .system)
+        backBtn.setTitle("‹", for: .normal)
+        backBtn.setTitleColor(.white, for: .normal)
+        backBtn.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
+        backBtn.backgroundColor = UIColor(red: 36/255, green: 36/255, blue: 40/255, alpha: 1.0)
+        backBtn.layer.cornerRadius = 10
+        backBtn.translatesAutoresizingMaskIntoConstraints = false
+        backBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        topBar.addSubview(backBtn)
+
+        let titleLbl = UILabel()
+        titleLbl.text = "AI 图片编辑"
+        titleLbl.font = .systemFont(ofSize: 15, weight: .bold)
+        titleLbl.textColor = .white
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(titleLbl)
+
+        subtitleLabel.text = "\(workTitle) · P\(pageIndex) · 加载会话中…"
+        subtitleLabel.font = .systemFont(ofSize: 11)
+        subtitleLabel.textColor = UIColor(white: 0.65, alpha: 1.0)
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(subtitleLabel)
+
+        let compareBtn = UIButton(type: .system)
+        compareBtn.setTitle("对比", for: .normal)
+        compareBtn.setTitleColor(.white, for: .normal)
+        compareBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        compareBtn.backgroundColor = UIColor(red: 38/255, green: 38/255, blue: 42/255, alpha: 1.0)
+        compareBtn.layer.cornerRadius = 10
+        compareBtn.translatesAutoresizingMaskIntoConstraints = false
+        compareBtn.addTarget(self, action: #selector(compareSelectedTapped), for: .touchUpInside)
+        topBar.addSubview(compareBtn)
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+
+        threadStack.axis = .vertical
+        threadStack.spacing = 10
+        threadStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(threadStack)
+
+        let footer = UIView()
+        footer.backgroundColor = UIColor(red: 22/255, green: 22/255, blue: 26/255, alpha: 1.0)
+        footer.layer.cornerRadius = 14
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(footer)
+
+        inputViewBox.backgroundColor = UIColor(red: 40/255, green: 40/255, blue: 44/255, alpha: 1.0)
+        inputViewBox.textColor = .white
+        inputViewBox.font = .systemFont(ofSize: 14)
+        inputViewBox.layer.cornerRadius = 10
+        inputViewBox.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        inputViewBox.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(inputViewBox)
+
+        taskStatusLabel.text = "单图 · 独立对话"
+        taskStatusLabel.font = .systemFont(ofSize: 11)
+        taskStatusLabel.textColor = UIColor(red: 227/255, green: 188/255, blue: 121/255, alpha: 1.0)
+        taskStatusLabel.numberOfLines = 2
+        taskStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(taskStatusLabel)
+
+        sendButton.setTitle("发送 ↑", for: .normal)
+        sendButton.setTitleColor(.white, for: .normal)
+        sendButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        sendButton.backgroundColor = UIColor(red: 49/255, green: 123/255, blue: 229/255, alpha: 1.0)
+        sendButton.layer.cornerRadius = 10
+        sendButton.translatesAutoresizingMaskIntoConstraints = false
+        sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
+        footer.addSubview(sendButton)
+
+        confirmButton.setTitle("确认替换 · 同步电脑与手机", for: .normal)
+        confirmButton.setTitleColor(.white, for: .normal)
+        confirmButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        confirmButton.backgroundColor = UIColor(red: 49/255, green: 123/255, blue: 229/255, alpha: 1.0)
+        confirmButton.layer.cornerRadius = 10
+        confirmButton.isEnabled = false
+        confirmButton.alpha = 0.45
+        confirmButton.translatesAutoresizingMaskIntoConstraints = false
+        confirmButton.addTarget(self, action: #selector(confirmReplaceTapped), for: .touchUpInside)
+        footer.addSubview(confirmButton)
+
+        let bottomConst = footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        self.footerBottomConstraint = bottomConst
+
+        NSLayoutConstraint.activate([
+            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            topBar.heightAnchor.constraint(equalToConstant: 44),
+
+            backBtn.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            backBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            backBtn.widthAnchor.constraint(equalToConstant: 40),
+            backBtn.heightAnchor.constraint(equalToConstant: 36),
+
+            compareBtn.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            compareBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            compareBtn.widthAnchor.constraint(equalToConstant: 58),
+            compareBtn.heightAnchor.constraint(equalToConstant: 34),
+
+            titleLbl.topAnchor.constraint(equalTo: topBar.topAnchor, constant: 2),
+            titleLbl.leadingAnchor.constraint(equalTo: backBtn.trailingAnchor, constant: 10),
+            titleLbl.trailingAnchor.constraint(equalTo: compareBtn.leadingAnchor, constant: -8),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 2),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLbl.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(equalTo: titleLbl.trailingAnchor),
+
+            scrollView.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
+
+            threadStack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 6),
+            threadStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            threadStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            threadStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -10),
+            threadStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            bottomConst,
+
+            inputViewBox.topAnchor.constraint(equalTo: footer.topAnchor, constant: 10),
+            inputViewBox.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 10),
+            inputViewBox.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -10),
+            inputViewBox.heightAnchor.constraint(equalToConstant: 56),
+
+            taskStatusLabel.topAnchor.constraint(equalTo: inputViewBox.bottomAnchor, constant: 8),
+            taskStatusLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 10),
+            taskStatusLabel.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -10),
+            taskStatusLabel.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
+
+            sendButton.topAnchor.constraint(equalTo: inputViewBox.bottomAnchor, constant: 8),
+            sendButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -10),
+            sendButton.widthAnchor.constraint(equalToConstant: 86),
+            sendButton.heightAnchor.constraint(equalToConstant: 36),
+
+            confirmButton.topAnchor.constraint(equalTo: sendButton.bottomAnchor, constant: 8),
+            confirmButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 10),
+            confirmButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -10),
+            confirmButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
+            confirmButton.heightAnchor.constraint(equalToConstant: 42)
+        ])
+    }
+
+    @objc private func handleKeyboardFrame(_ note: Notification) {
+        guard let info = note.userInfo,
+              let endFrame = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let overlap = max(0, view.bounds.maxY - view.safeAreaInsets.bottom - endFrame.origin.y)
+        footerBottomConstraint?.constant = -(overlap + 10)
+        UIView.animate(withDuration: 0.22) { [weak self] in
+            self?.view.layoutIfNeeded()
+        }
+    }
+
+    private func loadSession(runInitialPrompt: Bool) {
+        OnlineGalleryClient.shared.fetchAiEditSession(workId: workId, pageIndex: pageIndex) { [weak self] s in
+            guard let self = self else { return }
+            guard let s = s else {
+                self.subtitleLabel.text = "会话加载失败"
+                return
+            }
+            self.sessionData = s
+            self.sessionId = (s["sessionId"] as? String) ?? ""
+            self.activeFileName = (s["activeFile"] as? String) ?? ""
+            let revLbl = (s["revisionLabel"] as? String) ?? "正式原版"
+            self.subtitleLabel.text = "\(self.workTitle) · P\(self.pageIndex) · \(revLbl)"
+            if self.selectedCandidateId == nil, let sel = s["selectedCandidateId"] as? String, !sel.isEmpty {
+                self.selectedCandidateId = sel
+            }
+            let runningTask = (s["activeTaskId"] as? String) ?? ""
+            self.renderThread()
+            if !runningTask.isEmpty {
+                self.activeTaskId = runningTask
+                self.isPolling = true
+                self.sendButton.isEnabled = false
+                self.schedulePoll(delay: 0.6)
+            } else if runInitialPrompt, let p = self.initialPrompt, !p.isEmpty {
+                self.dispatchGenerate(prompt: p)
+            }
+        }
+    }
+
+    private func renderThread() {
+        threadStack.arrangedSubviews.forEach {
+            threadStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        let msgs = (sessionData?["messages"] as? [[String: Any]]) ?? []
+        if msgs.isEmpty {
+            let empty = UILabel()
+            empty.text = "当前图片 P\(pageIndex) 的独立会话。输入修改要求开始。"
+            empty.font = .systemFont(ofSize: 12)
+            empty.textColor = .lightGray
+            empty.numberOfLines = 0
+            threadStack.addArrangedSubview(empty)
+        } else {
+            for m in msgs {
+                let role = (m["role"] as? String) ?? ""
+                let text = (m["text"] as? String) ?? ""
+                if role == "user" {
+                    let row = UIView()
+                    let lbl = UILabel()
+                    lbl.text = text
+                    lbl.font = .systemFont(ofSize: 13)
+                    lbl.textColor = .white
+                    lbl.numberOfLines = 0
+                    lbl.translatesAutoresizingMaskIntoConstraints = false
+                    let pill = UIView()
+                    pill.backgroundColor = UIColor(red: 48/255, green: 48/255, blue: 52/255, alpha: 1.0)
+                    pill.layer.cornerRadius = 12
+                    pill.translatesAutoresizingMaskIntoConstraints = false
+                    pill.addSubview(lbl)
+                    row.addSubview(pill)
+                    NSLayoutConstraint.activate([
+                        lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
+                        lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
+                        lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -12),
+                        lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
+                        pill.topAnchor.constraint(equalTo: row.topAnchor),
+                        pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                        pill.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                        pill.leadingAnchor.constraint(greaterThanOrEqualTo: row.leadingAnchor, constant: 48)
+                    ])
+                    threadStack.addArrangedSubview(row)
+                } else if role == "assistant" {
+                    let cid = (m["candidateId"] as? String) ?? ""
+                    let isSel = (cid == selectedCandidateId)
+                    let card = UIStackView()
+                    card.axis = .vertical
+                    card.spacing = 8
+                    card.layoutMargins = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+                    card.isLayoutMarginsRelativeArrangement = true
+                    card.backgroundColor = isSel ? UIColor(red: 34/255, green: 52/255, blue: 78/255, alpha: 1.0) : UIColor(red: 32/255, green: 32/255, blue: 36/255, alpha: 1.0)
+                    card.layer.cornerRadius = 12
+
+                    let info = UILabel()
+                    info.text = text + (isSel ? "（已选中）" : "")
+                    info.font = .systemFont(ofSize: 12, weight: .bold)
+                    info.textColor = UIColor(red: 220/255, green: 230/255, blue: 245/255, alpha: 1.0)
+                    info.numberOfLines = 0
+                    card.addArrangedSubview(info)
+
+                    let thumb = UIImageView()
+                    thumb.contentMode = .scaleAspectFit
+                    thumb.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+                    thumb.layer.cornerRadius = 8
+                    thumb.clipsToBounds = true
+                    thumb.heightAnchor.constraint(equalToConstant: 210).isActive = true
+                    card.addArrangedSubview(thumb)
+                    OnlineGalleryClient.shared.loadAiEditCandidateImage(sessionId: sessionId, candidateId: cid) { [weak thumb] img in
+                        if let img = img { thumb?.image = img }
+                    }
+
+                    let actions = UIStackView()
+                    actions.axis = .horizontal
+                    actions.distribution = .fillEqually
+                    actions.spacing = 8
+
+                    let pickBtn = UIButton(type: .system)
+                    pickBtn.setTitle(isSel ? "✓ 已选继续改" : "选中继续改", for: .normal)
+                    pickBtn.setTitleColor(.white, for: .normal)
+                    pickBtn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+                    pickBtn.backgroundColor = UIColor(red: 55/255, green: 65/255, blue: 82/255, alpha: 1.0)
+                    pickBtn.layer.cornerRadius = 8
+                    pickBtn.accessibilityIdentifier = cid
+                    pickBtn.addTarget(self, action: #selector(pickCandidateTapped(_:)), for: .touchUpInside)
+
+                    let cmpBtn = UIButton(type: .system)
+                    cmpBtn.setTitle("与正式版对比", for: .normal)
+                    cmpBtn.setTitleColor(.white, for: .normal)
+                    cmpBtn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+                    cmpBtn.backgroundColor = UIColor(red: 52/255, green: 52/255, blue: 58/255, alpha: 1.0)
+                    cmpBtn.layer.cornerRadius = 8
+                    cmpBtn.accessibilityIdentifier = cid
+                    cmpBtn.addTarget(self, action: #selector(compareCandidateTapped(_:)), for: .touchUpInside)
+
+                    actions.addArrangedSubview(pickBtn)
+                    actions.addArrangedSubview(cmpBtn)
+                    actions.heightAnchor.constraint(equalToConstant: 32).isActive = true
+                    card.addArrangedSubview(actions)
+
+                    threadStack.addArrangedSubview(card)
+                } else {
+                    let sys = UILabel()
+                    sys.text = text
+                    sys.font = .systemFont(ofSize: 11)
+                    sys.textColor = UIColor(red: 175/255, green: 195/255, blue: 175/255, alpha: 1.0)
+                    sys.numberOfLines = 0
+                    threadStack.addArrangedSubview(sys)
+                }
+            }
+        }
+        let canConfirm = (selectedCandidateId != nil && !(selectedCandidateId ?? "").isEmpty && !isPolling)
+        confirmButton.isEnabled = canConfirm
+        confirmButton.alpha = canConfirm ? 1.0 : 0.45
+    }
+
+    @objc private func pickCandidateTapped(_ sender: UIButton) {
+        if let cid = sender.accessibilityIdentifier, !cid.isEmpty {
+            selectedCandidateId = cid
+            renderThread()
+            inputViewBox.becomeFirstResponder()
+        }
+    }
+
+    @objc private func compareCandidateTapped(_ sender: UIButton) {
+        if let cid = sender.accessibilityIdentifier, !cid.isEmpty {
+            selectedCandidateId = cid
+            compareSelectedTapped()
+        }
+    }
+
+    @objc private func compareSelectedTapped() {
+        guard let cid = selectedCandidateId, !cid.isEmpty, !sessionId.isEmpty else {
+            let a = UIAlertController(title: "提示", message: "请先生成或选中一张候选图", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "知道了", style: .default))
+            present(a, animated: true)
+            return
+        }
+        let cmp = OnlineAiComparePairController(
+            workId: workId,
+            activeToken: activeImageToken,
+            sessionId: sessionId,
+            candidateId: cid
+        )
+        cmp.modalPresentationStyle = .fullScreen
+        present(cmp, animated: true)
+    }
+
+    @objc private func sendTapped() {
+        let ptxt = inputViewBox.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ptxt.isEmpty else { return }
+        inputViewBox.text = ""
+        dispatchGenerate(prompt: ptxt)
+    }
+
+    private func dispatchGenerate(prompt: String) {
+        isPolling = true
+        sendButton.isEnabled = false
+        confirmButton.isEnabled = false
+        confirmButton.alpha = 0.45
+        taskStatusLabel.text = "正在提交修改任务…"
+        OnlineGalleryClient.shared.startAiEditGenerate(
+            workId: workId,
+            pageIndex: pageIndex,
+            prompt: prompt,
+            baseCandidateId: selectedCandidateId,
+            deviceName: DeviceIdentity.name
+        ) { [weak self] t, err in
+            guard let self = self else { return }
+            if let t = t, let tid = t["taskId"] as? String, !tid.isEmpty {
+                self.activeTaskId = tid
+                self.taskStatusLabel.text = "Magpie 免费生成中…"
+                self.schedulePoll(delay: 0.9)
+            } else {
+                self.isPolling = false
+                self.sendButton.isEnabled = true
+                self.taskStatusLabel.text = "提交失败：\(err ?? "未知错误")"
+            }
+        }
+    }
+
+    private func schedulePoll(delay: TimeInterval) {
+        pollGeneration += 1
+        let gen = pollGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, self.pollGeneration == gen, !self.activeTaskId.isEmpty else { return }
+            OnlineGalleryClient.shared.pollAiEditTask(taskId: self.activeTaskId) { [weak self] t in
+                guard let self = self, self.pollGeneration == gen, let t = t else { return }
+                let st = (t["status"] as? String) ?? ""
+                let sec = (t["elapsedSec"] as? Double) ?? 0.0
+                if st == "queued" || st == "running" {
+                    self.taskStatusLabel.text = String(format: "Magpie 免费生成中… 已用时 %.1fs", sec)
+                    self.schedulePoll(delay: 1.2)
+                } else {
+                    self.isPolling = false
+                    self.sendButton.isEnabled = true
+                    if st == "done" {
+                        if let cid = t["candidateId"] as? String, !cid.isEmpty {
+                            self.selectedCandidateId = cid
+                        }
+                        self.taskStatusLabel.text = String(format: "已生成候选图（%.1fs），未确认前正式图不变", sec)
+                    } else {
+                        self.taskStatusLabel.text = "生成失败：\((t["error"] as? String) ?? "未知错误")"
+                    }
+                    self.loadSession(runInitialPrompt: false)
+                }
+            }
+        }
+    }
+
+    @objc private func confirmReplaceTapped() {
+        guard let cid = selectedCandidateId, !cid.isEmpty else { return }
+        let alert = UIAlertController(
+            title: "确认替换正式图片",
+            message: "确认使用当前候选图替换第 \(pageIndex) 页吗？\n\n电脑端将保留历史备份并按「（修改版N）」递增命名，不改变其余页与文案。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "确认替换", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.confirmButton.isEnabled = false
+            self.taskStatusLabel.text = "正在同步替换电脑正式版…"
+            OnlineGalleryClient.shared.confirmAiEditReplace(
+                workId: self.workId,
+                pageIndex: self.pageIndex,
+                candidateId: cid,
+                expectedBaseFile: self.activeFileName,
+                deviceName: DeviceIdentity.name
+            ) { json, err in
+                if let json = json, (json["ok"] as? Bool) == true {
+                    let newToken = (json["newImageToken"] as? String) ?? ""
+                    self.activeImageToken = newToken
+                    OnlineGalleryClient.shared.clearMemoryImageCache()
+                    self.onImageReplaced?(newToken)
+                    self.dismiss(animated: true)
+                } else {
+                    self.confirmButton.isEnabled = true
+                    self.taskStatusLabel.text = "替换失败：\(err ?? "请刷新重试")"
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func closeTapped() {
+        pollGeneration += 1
+        dismiss(animated: true)
+    }
+}
+
+final class OnlineAiComparePairController: UIViewController {
+    private let workId: String
+    private let activeToken: String
+    private let sessionId: String
+    private let candidateId: String
+
+    init(workId: String, activeToken: String, sessionId: String, candidateId: String) {
+        self.workId = workId
+        self.activeToken = activeToken
+        self.sessionId = sessionId
+        self.candidateId = candidateId
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+
+        let cap = UILabel()
+        cap.text = "正式原图（上） vs 候选图（下） · 点击任意区域关闭"
+        cap.font = .systemFont(ofSize: 12, weight: .bold)
+        cap.textColor = .white
+        cap.textAlignment = .center
+        stack.addArrangedSubview(cap)
+
+        let topImg = UIImageView()
+        topImg.contentMode = .scaleAspectFit
+        let botImg = UIImageView()
+        botImg.contentMode = .scaleAspectFit
+        stack.addArrangedSubview(topImg)
+        stack.addArrangedSubview(botImg)
+        topImg.heightAnchor.constraint(equalTo: botImg.heightAnchor).isActive = true
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        ])
+
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeTapped)))
+        OnlineGalleryClient.shared.loadImage(path: activeToken, workId: workId, isThumbnail: false) { [weak topImg] img in
+            if let img = img { topImg?.image = img }
+        }
+        OnlineGalleryClient.shared.loadAiEditCandidateImage(sessionId: sessionId, candidateId: candidateId) { [weak botImg] img in
+            if let img = img { botImg?.image = img }
         }
     }
 

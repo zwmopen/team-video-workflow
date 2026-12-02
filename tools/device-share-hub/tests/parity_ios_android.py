@@ -1303,6 +1303,40 @@ def main():
         c30_and and c30_ios,
         "and=%s ios=%s" % (c30_and, c30_ios)))
 
+    # ── C31 T15：离线原素材与成品参考相似度提示（非阻塞且双端异步加载） ──
+    c31_srv = '"/api/online/compare-similarity"' in svc_text
+    c31_and = "fetchCompareSimilarity" in and_client_text and "fetchCompareSimilarity(" in and_main
+    c31_ios = "fetchCompareSimilarity" in ios_client_text and "fetchOfflineCompareSimilarity" in cv
+    results.append(check(
+        "C31 T15 对比视图参考相似度离线计算与双端非阻塞提示",
+        c31_srv and c31_and and c31_ios,
+        "srv=%s and=%s ios=%s" % (c31_srv, c31_and, c31_ios)))
+
+    # ── C32 T16：三级移动端 AI 对话改图 + 确认后原子递增命名替换 ──
+    c32_srv = (
+        '"/api/online/ai-edit/presets"' in svc_text
+        and '"/api/online/ai-edit/generate"' in svc_text
+        and '"/api/online/ai-edit/confirm"' in svc_text
+    )
+    c32_and = (
+        "fetchAiEditPresets" in and_client_text
+        and "startAiEditGenerate" in and_client_text
+        and "confirmAiEditReplace" in and_client_text
+        and "showOnlineAiEditSheet(" in and_main
+        and "showOnlineAiEditChat(" in and_main
+    )
+    c32_ios = (
+        "fetchAiEditPresets" in ios_client_text
+        and "startAiEditGenerate" in ios_client_text
+        and "confirmAiEditReplace" in ios_client_text
+        and "OnlineAiEditSheetController" in cv
+        and "OnlineAiEditChatController" in cv
+    )
+    results.append(check(
+        "C32 T16 三级移动端 AI 对话改图与确认替换（三端对等）",
+        c32_srv and c32_and and c32_ios,
+        "srv=%s and=%s ios=%s" % (c32_srv, c32_and, c32_ios)))
+
     print()
     bad = results.count(False)
     if bad:
