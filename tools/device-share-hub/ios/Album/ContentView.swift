@@ -387,9 +387,15 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         if activeSourceTab == .phoneGallery {
             phoneGalleryVC.onShown()
         } else if isOnlineMode {
-            LanDiscovery.shared.probeBeacon { _ in }
-            loadOnlineData(silent: true)
             startOnlineAutoRefresh()   // DSH-111：前台期间周期探测，有新作品自动出现
+            loadOnlineData(silent: true)
+            let beforeUrl = OnlineGalleryClient.shared.resolveBaseUrl()
+            LanDiscovery.shared.probeBeacon { [weak self] found in
+                guard let self = self, self.isOnlineMode else { return }
+                if let found = found, (found != beforeUrl || self.onlineStatusOverride == "○ 电脑离线") {
+                    self.loadOnlineData(silent: true)
+                }
+            }
         } else {
             render()
         }
@@ -411,12 +417,27 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         if activeSourceTab == .phoneGallery {
             phoneGalleryVC.onShown()
         } else if isOnlineMode {
+            let beforeUrl = OnlineGalleryClient.shared.resolveBaseUrl()
+            LanDiscovery.shared.probeBeacon { [weak self] found in
+                guard let self = self, self.isOnlineMode else { return }
+                if let found = found, (found != beforeUrl || self.onlineStatusOverride == "○ 电脑离线") {
+                    self.loadOnlineData(silent: true)
+                }
+            }
             loadOnlineData(silent: true)
         }
     }
 
     @objc private func handleGalleryRouteChange() {
         guard isOnlineMode, viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { return }
+        autoDiscoverRetryDelay = 15
+        let beforeUrl = OnlineGalleryClient.shared.resolveBaseUrl()
+        LanDiscovery.shared.probeBeacon { [weak self] found in
+            guard let self = self, self.isOnlineMode else { return }
+            if let found = found, (found != beforeUrl || self.onlineStatusOverride == "○ 电脑离线") {
+                self.loadOnlineData(silent: true)
+            }
+        }
         loadOnlineData(silent: true)
     }
 
@@ -1710,7 +1731,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             }
             return
         }
-        OnlineGalleryClient.shared.setCustomBaseUrl(url)
+        OnlineGalleryClient.shared.applyDiscoveredBaseUrl(url)
         loadOnlineData(silent: true)
     }
 
@@ -4554,34 +4575,17 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     private var currentIndex: Int
     private var initialImage: UIImage?
     private let scrollView = UIScrollView()
-    private let counterLabel = UILabel()
     private let imageView = UIImageView()
-    private let sidePrevBtn = UIButton(type: .system)
-    private let sideNextBtn = UIButton(type: .system)
+    private var chrome: UnifiedPreviewChrome!
+    private var userToggledLive = false
     private var swipeLeftRecognizer: UISwipeGestureRecognizer?
     private var swipeRightRecognizer: UISwipeGestureRecognizer?
+    private var dismissPanGesture: UIPanGestureRecognizer?
 
     /// DSH-141: 删除单图后的外部联动回调 (workId, remainingImages)
     var onImageDeleted: ((String, [String]) -> Void)?
     /// T16: 确认替换单页图片后的外部联动回调 (workId, updatedImages)
     var onImageReplaced: ((String, [String]) -> Void)?
-
-    // 右上角 AI 改图按钮（T16 Level-1）与垃圾箱单图删除按钮（DSH-141）
-    private let aiEditBtn = UIButton(type: .system)
-    private let quickAiBar = UIButton(type: .system)
-    private let trashBtn = UIButton(type: .system)
-
-    // 右上角原画加载状态药丸（对齐 Android）
-    private let statusBadge = UIControl()
-    private let badgeStack = UIStackView()
-    private let badgeSpinner: UIActivityIndicatorView = {
-        if #available(iOS 13.0, *) {
-            return UIActivityIndicatorView(style: .medium)
-        } else {
-            return UIActivityIndicatorView(style: .white)
-        }
-    }()
-    private let badgeLabel = UILabel()
 
     // 请求竞态防乱序标识
     private var currentRequestId = UUID().uuidString
@@ -4633,156 +4637,61 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     private func setupUI() {
-        // 底部张数计数
-        counterLabel.textAlignment = .center
-        counterLabel.textColor = .white
-        counterLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        counterLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        counterLabel.layer.cornerRadius = 14
-        counterLabel.clipsToBounds = true
-        counterLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(counterLabel)
-
-        // T16 Level-1: 底部快捷改图入口（「✦ 这张图哪里需要修改？ ›」）
-        quickAiBar.setTitle("✦  这张图哪里需要修改？                ›", for: .normal)
-        quickAiBar.setTitleColor(UIColor(red: 235/255, green: 240/255, blue: 250/255, alpha: 1.0), for: .normal)
-        quickAiBar.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        quickAiBar.contentHorizontalAlignment = .center
-        quickAiBar.backgroundColor = UIColor(red: 25/255, green: 25/255, blue: 28/255, alpha: 0.92)
-        quickAiBar.layer.cornerRadius = 14
-        quickAiBar.layer.borderWidth = 1
-        quickAiBar.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
-        quickAiBar.clipsToBounds = true
-        quickAiBar.translatesAutoresizingMaskIntoConstraints = false
-        quickAiBar.addTarget(self, action: #selector(aiEditTapped), for: .touchUpInside)
-        quickAiBar.isHidden = isSourceMode
-        view.addSubview(quickAiBar)
-
-        // 右上角关闭按钮
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setTitle("✕", for: .normal)
-        closeBtn.setTitleColor(.white, for: .normal)
-        closeBtn.titleLabel?.font = .systemFont(ofSize: 20, weight: .medium)
-        closeBtn.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        closeBtn.layer.cornerRadius = 18
-        closeBtn.clipsToBounds = true
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.addTarget(self, action: #selector(close), for: .touchUpInside)
-
-        // T16 Level-1: 右上角 ✦ AI 改图按钮（仅成品模式显示）
-        aiEditBtn.setTitle("✦ AI", for: .normal)
-        aiEditBtn.setTitleColor(UIColor(red: 141/255, green: 186/255, blue: 255/255, alpha: 1.0), for: .normal)
-        aiEditBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-        aiEditBtn.backgroundColor = UIColor(red: 25/255, green: 35/255, blue: 55/255, alpha: 0.78)
-        aiEditBtn.layer.cornerRadius = 16
-        aiEditBtn.clipsToBounds = true
-        aiEditBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        aiEditBtn.translatesAutoresizingMaskIntoConstraints = false
-        aiEditBtn.addTarget(self, action: #selector(aiEditTapped), for: .touchUpInside)
-        aiEditBtn.accessibilityLabel = "AI 改图"
-        aiEditBtn.isHidden = isSourceMode
-
-        // DSH-141: 右上角垃圾箱单图删除按钮
-        trashBtn.setTitle("🗑️", for: .normal)
-        trashBtn.titleLabel?.font = .systemFont(ofSize: 16)
-        trashBtn.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        trashBtn.layer.cornerRadius = 18
-        trashBtn.clipsToBounds = true
-        trashBtn.translatesAutoresizingMaskIntoConstraints = false
-        trashBtn.addTarget(self, action: #selector(trashBtnTapped), for: .touchUpInside)
-        trashBtn.accessibilityLabel = "删除当前图片"
-        trashBtn.isHidden = isSourceMode
-
-        // 两侧悬浮切换胶囊按钮（‹ 与 ›，对齐 Android）
-        sidePrevBtn.setTitle("‹", for: .normal)
-        sidePrevBtn.setTitleColor(.white, for: .normal)
-        sidePrevBtn.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
-        sidePrevBtn.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        sidePrevBtn.layer.cornerRadius = 18
-        sidePrevBtn.clipsToBounds = true
-        sidePrevBtn.translatesAutoresizingMaskIntoConstraints = false
-        sidePrevBtn.addTarget(self, action: #selector(prevImage), for: .touchUpInside)
-        view.addSubview(sidePrevBtn)
-
-        sideNextBtn.setTitle("›", for: .normal)
-        sideNextBtn.setTitleColor(.white, for: .normal)
-        sideNextBtn.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
-        sideNextBtn.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        sideNextBtn.layer.cornerRadius = 18
-        sideNextBtn.clipsToBounds = true
-        sideNextBtn.translatesAutoresizingMaskIntoConstraints = false
-        sideNextBtn.addTarget(self, action: #selector(nextImage), for: .touchUpInside)
-        view.addSubview(sideNextBtn)
-
-        // 右上角原画加载状态药丸（对齐 Android）
-        statusBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        statusBadge.layer.cornerRadius = 16
-        statusBadge.clipsToBounds = true
-        statusBadge.translatesAutoresizingMaskIntoConstraints = false
-        statusBadge.addTarget(self, action: #selector(retryLoadOriginal), for: .touchUpInside)
-
-        badgeStack.axis = .horizontal
-        badgeStack.alignment = .center
-        badgeStack.spacing = 6
-        badgeStack.isUserInteractionEnabled = false
-        badgeStack.translatesAutoresizingMaskIntoConstraints = false
-        statusBadge.addSubview(badgeStack)
-
-        badgeSpinner.color = .white
-        badgeSpinner.hidesWhenStopped = true
-        badgeSpinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
-
-        badgeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        badgeLabel.textColor = .white
-
-        badgeStack.addArrangedSubview(badgeSpinner)
-        badgeStack.addArrangedSubview(badgeLabel)
-
-        let topRightStack = UIStackView(arrangedSubviews: [statusBadge, aiEditBtn, trashBtn, closeBtn])
-        topRightStack.axis = .horizontal
-        topRightStack.alignment = .center
-        topRightStack.spacing = 8
-        topRightStack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(topRightStack)
-
-        NSLayoutConstraint.activate([
-            topRightStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            topRightStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-
-            closeBtn.widthAnchor.constraint(equalToConstant: 36),
-            closeBtn.heightAnchor.constraint(equalToConstant: 36),
-
-            aiEditBtn.heightAnchor.constraint(equalToConstant: 32),
-
-            trashBtn.widthAnchor.constraint(equalToConstant: 36),
-            trashBtn.heightAnchor.constraint(equalToConstant: 36),
-
-            statusBadge.heightAnchor.constraint(equalToConstant: 32),
-
-            badgeStack.leadingAnchor.constraint(equalTo: statusBadge.leadingAnchor, constant: 10),
-            badgeStack.trailingAnchor.constraint(equalTo: statusBadge.trailingAnchor, constant: -10),
-            badgeStack.centerYAnchor.constraint(equalTo: statusBadge.centerYAnchor),
-
-            counterLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            counterLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            counterLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
-            counterLabel.heightAnchor.constraint(equalToConstant: 28),
-
-            quickAiBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            quickAiBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            quickAiBar.bottomAnchor.constraint(equalTo: counterLabel.topAnchor, constant: -10),
-            quickAiBar.heightAnchor.constraint(equalToConstant: 42),
-
-            sidePrevBtn.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            sidePrevBtn.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            sidePrevBtn.widthAnchor.constraint(equalToConstant: 36),
-            sidePrevBtn.heightAnchor.constraint(equalToConstant: 36),
-
-            sideNextBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            sideNextBtn.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            sideNextBtn.widthAnchor.constraint(equalToConstant: 36),
-            sideNextBtn.heightAnchor.constraint(equalToConstant: 36)
-        ])
+        chrome = UnifiedPreviewChrome(hostView: view, isSourceMode: isSourceMode)
+        chrome.onPrev = { [weak self] in self?.prevImage() }
+        chrome.onNext = { [weak self] in self?.nextImage() }
+        chrome.onClose = { [weak self] in self?.close() }
+        chrome.onAiEdit = { [weak self] in self?.aiEditTapped() }
+        chrome.onDelete = { [weak self] in self?.trashBtnTapped() }
+        chrome.onRetryLoad = { [weak self] in self?.retryLoadOriginal() }
+        chrome.onLiveToggled = { [weak self] _ in self?.userToggledLive = true }
+        chrome.onLiveFrame = { [weak self] zoom, ox, oy in
+            guard let self = self, self.scrollView.zoomScale <= 1.03 else { return }
+            let tx = (0.5 - ox) * self.view.bounds.width * max(0, zoom - 1.0)
+            let ty = (0.5 - oy) * self.view.bounds.height * max(0, zoom - 1.0)
+            self.imageView.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: zoom, y: zoom)
+        }
+        chrome.onLiveStop = { [weak self] in
+            self?.imageView.transform = .identity
+        }
+        chrome.onSave = { [weak self] liveOn in
+            guard let self = self else { return }
+            let imagesList = self.activeImages
+            guard self.currentIndex >= 0, self.currentIndex < imagesList.count else { return }
+            let path = imagesList[self.currentIndex]
+            self.showToast(liveOn ? "正在准备原图并保存实况…" : "正在保存原图到相册…")
+            OnlineGalleryClient.shared.downloadSingleOriginalFile(workId: self.entry.id, imagePath: path) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success(let fileURL):
+                    UnifiedPreviewChrome.saveFileToSystemAlbum(fileURL: fileURL, asLive: liveOn) { ok, err in
+                        if ok {
+                            self.showToast(liveOn ? "✅ 已保存实况图到系统相册" : "✅ 已保存到系统相册")
+                        } else {
+                            self.showToast("存图失败：\(err ?? "请重试")")
+                        }
+                    }
+                case .failure(let err):
+                    self.showToast("原图下载失败：\(err.localizedDescription)")
+                }
+            }
+        }
+        chrome.onShare = { [weak self] liveOn in
+            guard let self = self else { return }
+            let imagesList = self.activeImages
+            guard self.currentIndex >= 0, self.currentIndex < imagesList.count else { return }
+            let path = imagesList[self.currentIndex]
+            self.showToast(liveOn ? "正在准备实况分享…" : "正在准备高清原图分享…")
+            OnlineGalleryClient.shared.downloadSingleOriginalFile(workId: self.entry.id, imagePath: path) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success(let fileURL):
+                    UnifiedPreviewChrome.shareFile(from: self, sourceView: self.chrome.shareBtn, fileURL: fileURL, asLive: liveOn)
+                case .failure(let err):
+                    self.showToast("原图下载失败：\(err.localizedDescription)")
+                }
+            }
+        }
     }
 
     private func setupGestures() {
@@ -4798,10 +4707,15 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         view.addGestureRecognizer(swipeRight)
         self.swipeRightRecognizer = swipeRight
 
-        // 1.0x 未放大状态下让 scrollView.panGestureRecognizer 等待左右切换手势失败再接管，
-        // 避免对比视图点进单套大图时 UIScrollView 吞掉左右翻页滑动手势 (T14)。
+        let dismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        dismissPan.delegate = self
+        view.addGestureRecognizer(dismissPan)
+        self.dismissPanGesture = dismissPan
+
+        // 1.0x 未放大状态下让 scrollView.panGestureRecognizer 等待左右切换/下滑关闭手势失败再接管 (T14)
         scrollView.panGestureRecognizer.require(toFail: swipeLeft)
         scrollView.panGestureRecognizer.require(toFail: swipeRight)
+        scrollView.panGestureRecognizer.require(toFail: dismissPan)
 
         // 双击放大/还原
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
@@ -4813,7 +4727,40 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
             return scrollView.zoomScale <= 1.05
         }
+        if gestureRecognizer === dismissPanGesture {
+            guard scrollView.zoomScale <= 1.05, let pan = dismissPanGesture else { return false }
+            let vel = pan.velocity(in: view)
+            return vel.y > abs(vel.x) * 1.25 && vel.y > 0
+        }
         return true
+    }
+
+    @objc private func handleDismissPan(_ gesture: UIPanGestureRecognizer) {
+        let trans = gesture.translation(in: view)
+        let vel = gesture.velocity(in: view)
+        switch gesture.state {
+        case .changed:
+            let dy = max(0, trans.y)
+            scrollView.transform = CGAffineTransform(translationX: 0, y: dy)
+            view.backgroundColor = UIColor.black.withAlphaComponent(max(0.25, 1.0 - dy / 340.0))
+        case .ended, .cancelled:
+            if trans.y > 100 || vel.y > 600 {
+                close()
+            } else {
+                UIView.animate(withDuration: 0.2) {
+                    self.scrollView.transform = .identity
+                    self.view.backgroundColor = .black
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if scrollView.zoomScale > 1.02 {
+            imageView.transform = .identity
+        }
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -4836,16 +4783,19 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     @objc private func close() {
+        chrome?.stopLive()
         adjacentThumbnailRequests.forEach { $0.cancel() }
         dismiss(animated: true)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        chrome?.stopLive()
         adjacentThumbnailRequests.forEach { $0.cancel() }
     }
 
     deinit {
+        chrome?.stopLive()
         adjacentThumbnailRequests.forEach { $0.cancel() }
     }
 
@@ -4959,8 +4909,8 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         alert.addAction(UIAlertAction(title: "取消", style: .cancel, handler: nil))
 
         if let popover = alert.popoverPresentationController {
-            popover.sourceView = trashBtn
-            popover.sourceRect = trashBtn.bounds
+            popover.sourceView = chrome.trashBtn
+            popover.sourceRect = chrome.trashBtn.bounds
             popover.permittedArrowDirections = [.up, .down]
         }
         present(alert, animated: true, completion: nil)
@@ -4968,9 +4918,10 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
 
     private func performDeleteCurrentImage(_ imageName: String) {
         let wid = entry.id
-        badgeLabel.text = "🗑️ 正在删除…"
+        chrome.setLoadingStatus(visible: true, spinning: true, text: "🗑️ 删除中…")
         OnlineGalleryClient.shared.deleteOnlineImage(workId: wid, image: imageName) { [weak self] ok, msg, remaining in
             guard let self = self else { return }
+            self.chrome.setLoadingStatus(visible: false, spinning: false, text: "")
             if ok {
                 self.showToast("已删除: \(imageName)")
                 var newImages = self.entry.images
@@ -5032,47 +4983,17 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     private func showToast(_ text: String) {
-        let toast = UILabel()
-        toast.text = text
-        toast.backgroundColor = UIColor(white: 0.1, alpha: 0.85)
-        toast.textColor = .white
-        toast.font = .systemFont(ofSize: 13, weight: .semibold)
-        toast.textAlignment = .center
-        toast.layer.cornerRadius = 14
-        toast.clipsToBounds = true
-        toast.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(toast)
-        NSLayoutConstraint.activate([
-            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -86),
-            toast.heightAnchor.constraint(equalToConstant: 32),
-            toast.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
-            toast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -36)
-        ])
-        UIView.animate(withDuration: 0.3, delay: 1.5, options: .curveEaseOut, animations: {
-            toast.alpha = 0
-        }, completion: { _ in
-            toast.removeFromSuperview()
-        })
+        UnifiedPreviewChrome.showToast(text, in: view)
     }
 
     private func updateBadge(status: ImageLoadStatus) {
         switch status {
         case .loading:
-            badgeSpinner.startAnimating()
-            badgeLabel.text = "⏳ 高清原图加载中..."
-            badgeLabel.textColor = UIColor(red: 1.0, green: 0.88, blue: 0.45, alpha: 1.0)
-            statusBadge.backgroundColor = UIColor(red: 0.28, green: 0.18, blue: 0.05, alpha: 0.75)
+            chrome.setLoadingStatus(visible: true, spinning: true, text: "原图…")
         case .cachedFull, .loadedFull:
-            badgeSpinner.stopAnimating()
-            badgeLabel.text = "✅ 100% 原图"
-            badgeLabel.textColor = UIColor(red: 0.35, green: 0.95, blue: 0.55, alpha: 1.0)
-            statusBadge.backgroundColor = UIColor(red: 0.06, green: 0.28, blue: 0.14, alpha: 0.75)
+            chrome.setLoadingStatus(visible: false, spinning: false, text: "")
         case .failed:
-            badgeSpinner.stopAnimating()
-            badgeLabel.text = "⚠️ 缩略图 (点此重试)"
-            badgeLabel.textColor = UIColor(white: 0.85, alpha: 1.0)
-            statusBadge.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            chrome.setLoadingStatus(visible: true, spinning: false, text: "⚠️ 重试")
         }
     }
 
@@ -5087,15 +5008,16 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         let imagesList = activeImages
         guard currentIndex >= 0, currentIndex < imagesList.count else { return }
         scrollView.setZoomScale(1.0, animated: false)
-        counterLabel.text = isSourceMode
-            ? "  素材 P \(currentIndex + 1) / \(imagesList.count)  "
-            : "  P \(currentIndex + 1) / \(imagesList.count)  "
-        sidePrevBtn.isEnabled = currentIndex > 0
-        sidePrevBtn.alpha = currentIndex > 0 ? 1.0 : 0.25
-        sideNextBtn.isEnabled = currentIndex < imagesList.count - 1
-        sideNextBtn.alpha = currentIndex < imagesList.count - 1 ? 1.0 : 0.25
+        let title = isSourceMode
+            ? "素材 P \(currentIndex + 1) / \(imagesList.count)"
+            : "P \(currentIndex + 1) / \(imagesList.count)"
+        chrome.updateCounter(title, hasPrev: currentIndex > 0, hasNext: currentIndex < imagesList.count - 1)
 
         let path = imagesList[currentIndex]
+        if !userToggledLive {
+            let hasLive = (entry.liveVideoFilename(for: path) != nil)
+            chrome.setLiveState(hasLive)
+        }
         let requestId = UUID().uuidString
         self.currentRequestId = requestId
 
@@ -6150,6 +6072,7 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
     private let activeImageToken: String
     private let previewImage: UIImage?
     var onImageReplaced: ((String) -> Void)?
+    var onConfirmedImage: ((UIImage) -> Void)?
 
     private let dimArea = UIControl()
     private let previewView = UIImageView()
@@ -6493,6 +6416,7 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         )
         chat.modalPresentationStyle = .fullScreen
         chat.onImageReplaced = onImageReplaced
+        chat.onConfirmedImage = onConfirmedImage
         dismiss(animated: false) {
             presenter?.present(chat, animated: true)
         }
@@ -6518,6 +6442,7 @@ final class OnlineAiEditChatController: UIViewController {
     private var activeImageToken: String
     private let initialPrompt: String?
     var onImageReplaced: ((String) -> Void)?
+    var onConfirmedImage: ((UIImage) -> Void)?
 
     private let subtitleLabel = UILabel()
     private let scrollView = UIScrollView()
@@ -6641,7 +6566,7 @@ final class OnlineAiEditChatController: UIViewController {
         sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
         footer.addSubview(sendButton)
 
-        confirmButton.setTitle("确认替换 · 同步电脑与手机", for: .normal)
+        confirmButton.setTitle(workId.hasPrefix("__local_ai__:") ? "确认替换 · 保存本地新版" : "确认替换 · 同步电脑与手机", for: .normal)
         confirmButton.setTitleColor(.white, for: .normal)
         confirmButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
         confirmButton.backgroundColor = UIColor(red: 49/255, green: 123/255, blue: 229/255, alpha: 1.0)
@@ -6966,16 +6891,19 @@ final class OnlineAiEditChatController: UIViewController {
 
     @objc private func confirmReplaceTapped() {
         guard let cid = selectedCandidateId, !cid.isEmpty else { return }
+        let isLocalStaging = workId.hasPrefix("__local_ai__:")
         let alert = UIAlertController(
-            title: "确认替换正式图片",
-            message: "确认使用当前候选图替换第 \(pageIndex) 页吗？\n\n电脑端将保留历史备份并按「（修改版N）」递增命名，不改变其余页与文案。",
+            title: isLocalStaging ? "确认保存 AI 改图" : "确认替换正式图片",
+            message: isLocalStaging
+                ? "确认使用当前候选图作为修改后的新版图片并保存回本地吗？"
+                : "确认使用当前候选图替换第 \(pageIndex) 页吗？\n\n电脑端将保留历史备份并按「（修改版N）」递增命名，不改变其余页与文案。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "确认替换", style: .default) { [weak self] _ in
             guard let self = self else { return }
             self.confirmButton.isEnabled = false
-            self.taskStatusLabel.text = "正在同步替换电脑正式版…"
+            self.taskStatusLabel.text = isLocalStaging ? "正在拉回高清成品…" : "正在同步替换电脑正式版…"
             OnlineGalleryClient.shared.confirmAiEditReplace(
                 workId: self.workId,
                 pageIndex: self.pageIndex,
@@ -6987,6 +6915,19 @@ final class OnlineAiEditChatController: UIViewController {
                     let newToken = (json["newImageToken"] as? String) ?? ""
                     self.activeImageToken = newToken
                     OnlineGalleryClient.shared.clearMemoryImageCache()
+                    if isLocalStaging, let onImg = self.onConfirmedImage {
+                        OnlineGalleryClient.shared.loadAiEditCandidateImage(sessionId: self.sessionId, candidateId: cid) { img in
+                            if let img = img {
+                                onImg(img)
+                                self.onImageReplaced?(newToken)
+                                self.dismiss(animated: true)
+                            } else {
+                                self.confirmButton.isEnabled = true
+                                self.taskStatusLabel.text = "拉回成品失败，请重试"
+                            }
+                        }
+                        return
+                    }
                     self.onImageReplaced?(newToken)
                     self.dismiss(animated: true)
                 } else {

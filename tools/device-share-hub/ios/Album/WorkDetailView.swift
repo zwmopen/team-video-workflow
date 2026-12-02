@@ -229,10 +229,12 @@ final class WorkDetailViewController: UIViewController, UICollectionViewDataSour
     }
 
     private func openPreview(initialIndex: Int) {
-        let preview = ImagePreviewController(workName: work.name, urls: work.imageURLs, initialIndex: initialIndex) { [weak self] targetURL in
+        let preview = ImagePreviewController(workName: work.name, urls: work.imageURLs, initialIndex: initialIndex, onDelete: { [weak self] targetURL in
             guard let self = self else { return "作品已关闭，无法删除图片。" }
             return self.deletePreviewImage(targetURL)
-        }
+        }, onImageUpdated: { [weak self] in
+            self?.render()
+        })
         preview.modalPresentationStyle = .fullScreen
         preview.modalTransitionStyle = .crossDissolve
         present(preview, animated: true)
@@ -617,25 +619,34 @@ private final class WorkTrashRestoreCell: UICollectionViewCell {
     }
 }
 
-final class ImagePreviewController: UIViewController, UIScrollViewDelegate {
+final class ImagePreviewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     private let workName: String
-    private let urls: [URL]
-    private let initialIndex: Int
+    private var urls: [URL]
+    private var currentIndex: Int
     private let onDelete: (URL) -> String?
-    private let scrollView = UIScrollView()
-    private let counter = UILabel()
-    private let previousButton = UIButton(type: .system)
-    private let nextButton = UIButton(type: .system)
-    private var didSetInitialOffset = false
+    private let onImageUpdated: (() -> Void)?
 
-    init(workName: String, urls: [URL], initialIndex: Int, onDelete: @escaping (URL) -> String?) {
+    private let scrollView = UIScrollView()
+    private let imageView = UIImageView()
+    private var chrome: UnifiedPreviewChrome!
+    private var userToggledLive = false
+    private var swipeLeftRecognizer: UISwipeGestureRecognizer?
+    private var swipeRightRecognizer: UISwipeGestureRecognizer?
+    private var dismissPanGesture: UIPanGestureRecognizer?
+
+    init(workName: String, urls: [URL], initialIndex: Int,
+         onDelete: @escaping (URL) -> String?,
+         onImageUpdated: (() -> Void)? = nil) {
         self.workName = workName
         self.urls = urls
-        self.initialIndex = max(0, min(initialIndex, max(0, urls.count - 1)))
+        self.currentIndex = max(0, min(initialIndex, max(0, urls.count - 1)))
         self.onDelete = onDelete
+        self.onImageUpdated = onImageUpdated
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { chrome?.stopLive() }
 
     override var prefersStatusBarHidden: Bool { false }
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -644,158 +655,239 @@ final class ImagePreviewController: UIViewController, UIScrollViewDelegate {
         super.viewDidLoad()
         view.backgroundColor = .black
 
+        scrollView.frame = view.bounds
+        scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         scrollView.backgroundColor = .black
-        scrollView.isPagingEnabled = true
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 3.5
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.delegate = self
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
 
+        imageView.frame = scrollView.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.contentMode = .scaleAspectFit
+        imageView.backgroundColor = .black
+        imageView.clipsToBounds = true
+        scrollView.addSubview(imageView)
+
+        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(nextTapped))
+        swipeLeft.direction = .left
+        swipeLeft.delegate = self
+        view.addGestureRecognizer(swipeLeft)
+        self.swipeLeftRecognizer = swipeLeft
+
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(previousTapped))
+        swipeRight.direction = .right
+        swipeRight.delegate = self
+        view.addGestureRecognizer(swipeRight)
+        self.swipeRightRecognizer = swipeRight
+
+        let dismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        dismissPan.delegate = self
+        view.addGestureRecognizer(dismissPan)
+        self.dismissPanGesture = dismissPan
+
+        scrollView.panGestureRecognizer.require(toFail: swipeLeft)
+        scrollView.panGestureRecognizer.require(toFail: swipeRight)
+        scrollView.panGestureRecognizer.require(toFail: dismissPan)
+
+        let dbl = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        dbl.numberOfTapsRequired = 2
+        view.addGestureRecognizer(dbl)
+
+        chrome = UnifiedPreviewChrome(hostView: view, isSourceMode: false)
+        chrome.onPrev = { [weak self] in self?.previousTapped() }
+        chrome.onNext = { [weak self] in self?.nextTapped() }
+        chrome.onClose = { [weak self] in self?.closeTapped() }
+        chrome.onLiveToggled = { [weak self] _ in self?.userToggledLive = true }
+        chrome.onLiveFrame = { [weak self] zoom, ox, oy in
+            guard let self = self, self.scrollView.zoomScale <= 1.03 else { return }
+            let tx = (0.5 - ox) * self.view.bounds.width * max(0, zoom - 1.0)
+            let ty = (0.5 - oy) * self.view.bounds.height * max(0, zoom - 1.0)
+            self.imageView.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: zoom, y: zoom)
+        }
+        chrome.onLiveStop = { [weak self] in
+            self?.imageView.transform = .identity
+        }
+        chrome.onDelete = { [weak self] in self?.confirmDeleteCurrent() }
+        chrome.onAiEdit = { [weak self] in self?.aiEditCurrent() }
+        chrome.onSave = { [weak self] liveOn in
+            guard let self = self, self.currentIndex >= 0, self.currentIndex < self.urls.count else { return }
+            let url = self.urls[self.currentIndex]
+            UnifiedPreviewChrome.showToast(liveOn ? "正在保存实况图到相册…" : "正在保存图片到相册…", in: self.view)
+            UnifiedPreviewChrome.saveFileToSystemAlbum(fileURL: url, asLive: liveOn) { ok, err in
+                if ok {
+                    UnifiedPreviewChrome.showToast(liveOn ? "✅ 已保存实况图到系统相册" : "✅ 已保存到系统相册", in: self.view)
+                } else {
+                    UnifiedPreviewChrome.showToast("存图失败：\(err ?? "请重试")", in: self.view)
+                }
+            }
+        }
+        chrome.onShare = { [weak self] liveOn in
+            guard let self = self, self.currentIndex >= 0, self.currentIndex < self.urls.count else { return }
+            UnifiedPreviewChrome.shareFile(from: self, sourceView: self.chrome.shareBtn, fileURL: self.urls[self.currentIndex], asLive: liveOn)
+        }
+
+        loadCurrentPage()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        chrome?.stopLive()
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if scrollView.zoomScale > 1.02 { imageView.transform = .identity }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
+            return scrollView.zoomScale <= 1.05
+        }
+        if gestureRecognizer === dismissPanGesture {
+            guard scrollView.zoomScale <= 1.05, let pan = dismissPanGesture else { return false }
+            let vel = pan.velocity(in: view)
+            return vel.y > abs(vel.x) * 1.25 && vel.y > 0
+        }
+        return true
+    }
+
+    @objc private func handleDismissPan(_ gesture: UIPanGestureRecognizer) {
+        let trans = gesture.translation(in: view)
+        let vel = gesture.velocity(in: view)
+        switch gesture.state {
+        case .changed:
+            let dy = max(0, trans.y)
+            scrollView.transform = CGAffineTransform(translationX: 0, y: dy)
+            view.backgroundColor = UIColor.black.withAlphaComponent(max(0.25, 1.0 - dy / 340.0))
+        case .ended, .cancelled:
+            if trans.y > 100 || vel.y > 600 {
+                closeTapped()
+            } else {
+                UIView.animate(withDuration: 0.2) {
+                    self.scrollView.transform = .identity
+                    self.view.backgroundColor = .black
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        if scrollView.zoomScale > 1.05 {
+            scrollView.setZoomScale(1.0, animated: true)
+        } else {
+            let pt = gesture.location(in: imageView)
+            let w = imageView.frame.size.width / 2.5
+            let h = imageView.frame.size.height / 2.5
+            scrollView.zoom(to: CGRect(x: pt.x - w * 0.5, y: pt.y - h * 0.5, width: w, height: h), animated: true)
+        }
+    }
+
+    private func loadCurrentPage() {
+        guard !urls.isEmpty else { closeTapped(); return }
+        currentIndex = max(0, min(currentIndex, urls.count - 1))
+        scrollView.setZoomScale(1.0, animated: false)
+        let url = urls[currentIndex]
         let longestSide = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale
-        for url in urls {
-            let image = UIImageView(image: downsampledImage(at: url, maxPixel: max(1200, longestSide)))
-            image.contentMode = .scaleAspectFit
-            image.backgroundColor = .black
-            image.isAccessibilityElement = true
-            image.accessibilityLabel = url.lastPathComponent
-            scrollView.addSubview(image)
-        }
-
-        // Top Navigation Header
-        let header = UIStackView()
-        header.axis = .horizontal
-        header.alignment = .center
-        header.spacing = 12
-        header.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(header)
-
-        let closeButton = UIButton(type: .system)
-        closeButton.setTitle("✕", for: .normal)
-        closeButton.setTitleColor(.white, for: .normal)
-        closeButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .bold)
-        closeButton.backgroundColor = UIColor(white: 0.15, alpha: 0.75)
-        closeButton.layer.cornerRadius = 21
-        closeButton.clipsToBounds = true
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        closeButton.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        header.addArrangedSubview(closeButton)
-
-        let titleLabel = UILabel()
-        titleLabel.text = workName
-        titleLabel.textColor = UIColor(white: 0.85, alpha: 1)
-        titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        header.addArrangedSubview(titleLabel)
-
-        // Bottom Controls with Index Counter Badge & Nav Buttons
-        let footer = UIStackView()
-        footer.axis = .horizontal
-        footer.alignment = .center
-        footer.distribution = .equalSpacing
-        footer.spacing = 12
-        footer.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(footer)
-
-        previousButton.setTitle("‹ 上一张", for: .normal)
-        previousButton.setTitleColor(.white, for: .normal)
-        previousButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        previousButton.backgroundColor = UIColor(white: 0.18, alpha: 0.8)
-        previousButton.layer.cornerRadius = 14
-        previousButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
-        previousButton.addTarget(self, action: #selector(previousTapped), for: .touchUpInside)
-        footer.addArrangedSubview(previousButton)
-
-        counter.font = .boldSystemFont(ofSize: 13.5)
-        counter.textColor = .white
-        counter.textAlignment = .center
-        counter.backgroundColor = UIColor(white: 0.12, alpha: 0.85)
-        counter.layer.cornerRadius = 16
-        counter.clipsToBounds = true
-        counter.translatesAutoresizingMaskIntoConstraints = false
-        counter.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
-        counter.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        footer.addArrangedSubview(counter)
-
-        nextButton.setTitle("下一张 ›", for: .normal)
-        nextButton.setTitleColor(.white, for: .normal)
-        nextButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        nextButton.backgroundColor = UIColor(red: 0.15, green: 0.57, blue: 0.37, alpha: 1)
-        nextButton.layer.cornerRadius = 14
-        nextButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
-        nextButton.addTarget(self, action: #selector(nextTapped), for: .touchUpInside)
-        footer.addArrangedSubview(nextButton)
-
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-
-            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            footer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
-        ])
-
-        updateCounter()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let pageWidth = scrollView.bounds.width
-        let pageHeight = scrollView.bounds.height
-        guard pageWidth > 0, pageHeight > 0 else { return }
-        for (index, subview) in scrollView.subviews.enumerated() {
-            subview.frame = CGRect(x: pageWidth * CGFloat(index), y: 0,
-                                   width: pageWidth, height: pageHeight)
-        }
-        scrollView.contentSize = CGSize(width: pageWidth * CGFloat(urls.count), height: pageHeight)
-        if !didSetInitialOffset {
-            didSetInitialOffset = true
-            scrollView.setContentOffset(CGPoint(x: pageWidth * CGFloat(initialIndex), y: 0), animated: false)
-            updateCounter()
+        imageView.image = downsampledImage(at: url, maxPixel: max(1200, longestSide))
+        imageView.accessibilityLabel = url.lastPathComponent
+        chrome.updateCounter("\(currentIndex + 1) / \(urls.count)", hasPrev: currentIndex > 0, hasNext: currentIndex < urls.count - 1)
+        if !userToggledLive {
+            chrome.setLiveState(AutoLivePreferences.isEnabled)
         }
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { updateCounter() }
-
-    private func updateCounter() {
-        guard !urls.isEmpty else { return }
-        let width = max(scrollView.bounds.width, 1)
-        let index = max(0, min(urls.count - 1, Int(round(scrollView.contentOffset.x / width))))
-        counter.text = "\(index + 1) / \(urls.count)"
-        previousButton.isEnabled = index > 0
-        nextButton.isEnabled = index < urls.count - 1
-        previousButton.alpha = previousButton.isEnabled ? 1.0 : 0.4
-        nextButton.alpha = nextButton.isEnabled ? 1.0 : 0.4
+    private func confirmDeleteCurrent() {
+        guard currentIndex >= 0, currentIndex < urls.count else { return }
+        let idx = currentIndex
+        let targetURL = urls[idx]
+        let alert = UIAlertController(
+            title: "移除第 \(idx + 1) 张图片？",
+            message: "图片会进入本作品的图片回收站，保留 7 天。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "移到回收站", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            if let err = self.onDelete(targetURL) {
+                UnifiedPreviewChrome.showToast("删除失败：\(err)", in: self.view)
+                return
+            }
+            UnifiedPreviewChrome.showToast("已移到回收站", in: self.view)
+            self.urls.remove(at: idx)
+            if self.urls.isEmpty {
+                self.closeTapped()
+            } else {
+                self.currentIndex = max(0, min(idx, self.urls.count - 1))
+                self.loadCurrentPage()
+            }
+        })
+        present(alert, animated: true)
     }
 
-    @objc private func closeTapped() {
-        dismiss(animated: true)
+    private func aiEditCurrent() {
+        guard currentIndex >= 0, currentIndex < urls.count else { return }
+        let targetURL = urls[currentIndex]
+        guard let img = imageView.image ?? UIImage(contentsOfFile: targetURL.path) else {
+            UnifiedPreviewChrome.showToast("无法读取图片", in: view)
+            return
+        }
+        chrome.setLoadingStatus(visible: true, spinning: true, text: "连接电脑 AI…")
+        OnlineGalleryClient.shared.importLocalAiEditImage(
+            image: img,
+            filename: targetURL.lastPathComponent,
+            title: workName,
+            deviceName: DeviceIdentity.name
+        ) { [weak self] json, err in
+            guard let self = self else { return }
+            self.chrome.setLoadingStatus(visible: false, spinning: false, text: "")
+            guard let json = json,
+                  let wid = json["workId"] as? String, !wid.isEmpty else {
+                UnifiedPreviewChrome.showToast(err ?? "请先连接电脑局域网以使用 AI 改图", in: self.view)
+                return
+            }
+            let activeToken = (json["activeFile"] as? String) ?? targetURL.lastPathComponent
+            let sheet = OnlineAiEditSheetController(
+                workId: wid,
+                workTitle: self.workName,
+                pageIndex: 1,
+                activeImageToken: activeToken,
+                previewImage: img
+            )
+            sheet.modalPresentationStyle = .overFullScreen
+            sheet.modalTransitionStyle = .crossDissolve
+            sheet.onConfirmedImage = { [weak self] newImg in
+                guard let self = self else { return }
+                let isPng = targetURL.pathExtension.lowercased() == "png"
+                let outData = isPng ? newImg.pngData() : newImg.jpegData(compressionQuality: 0.95)
+                guard let data = outData else { return }
+                do {
+                    try data.write(to: targetURL, options: .atomic)
+                    self.imageView.image = newImg
+                    self.onImageUpdated?()
+                    UnifiedPreviewChrome.showToast("✅ AI 改图已替换本地图片", in: self.view)
+                } catch {
+                    UnifiedPreviewChrome.showToast("写入失败：\(error.localizedDescription)", in: self.view)
+                }
+            }
+            self.present(sheet, animated: true)
+        }
     }
+
+    @objc private func closeTapped() { chrome?.stopLive(); dismiss(animated: true) }
 
     @objc private func previousTapped() {
-        let width = max(scrollView.bounds.width, 1)
-        let index = max(0, min(urls.count - 1, Int(round(scrollView.contentOffset.x / width))))
-        if index > 0 {
-            scrollView.setContentOffset(CGPoint(x: width * CGFloat(index - 1), y: 0), animated: true)
-        }
+        if currentIndex > 0 { currentIndex -= 1; loadCurrentPage() }
     }
 
     @objc private func nextTapped() {
-        let width = max(scrollView.bounds.width, 1)
-        let index = max(0, min(urls.count - 1, Int(round(scrollView.contentOffset.x / width))))
-        if index + 1 < urls.count {
-            scrollView.setContentOffset(CGPoint(x: width * CGFloat(index + 1), y: 0), animated: true)
-        }
+        if currentIndex + 1 < urls.count { currentIndex += 1; loadCurrentPage() }
     }
 }
 

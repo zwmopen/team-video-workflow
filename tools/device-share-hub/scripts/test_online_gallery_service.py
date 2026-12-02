@@ -2249,6 +2249,62 @@ class TestPlusIdAndIndexThrottle(unittest.TestCase):
         finally:
             shutil.rmtree(test_root, ignore_errors=True)
 
+    def test_ai_edit_import_local_and_session(self):
+        test_root = tempfile.mkdtemp(prefix="test_local_ai_")
+        ai_root = tempfile.mkdtemp(prefix="test_local_ai_state_")
+        server = None
+        orig_scanner = getattr(OnlineGalleryHandler, "scanner", None)
+        orig_ai_mgr = getattr(OnlineGalleryHandler, "_ai_editor_instance", None)
+        orig_env = os.environ.get("DSH_GALLERY_AI_EDIT_DIR")
+        try:
+            os.environ["DSH_GALLERY_AI_EDIT_DIR"] = ai_root
+            OnlineGalleryHandler._ai_editor_instance = None
+            scanner = WorkScanner(test_root)
+            OnlineGalleryHandler.scanner = scanner
+            server = ThreadingHTTPServer(("127.0.0.1", 0), OnlineGalleryHandler)
+            port = server.server_port
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+
+            import base64 as _b64
+            payload = json.dumps({
+                "imageBase64": _b64.b64encode(PNG_1PX).decode("ascii"),
+                "filename": "local_photo.png",
+                "title": "本地相册照片",
+            }).encode("utf-8")
+            no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/online/ai-edit/import-local",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with no_proxy.open(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                imported = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(imported["ok"])
+            wid = imported["workId"]
+            self.assertTrue(wid.startswith("__local_ai__:"))
+
+            sess_url = f"http://127.0.0.1:{port}/api/online/ai-edit/session?workId={urllib.parse.quote(wid)}&page=1"
+            with no_proxy.open(sess_url, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                sess = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(sess["ok"])
+            self.assertEqual(sess["totalPages"], 1)
+        finally:
+            OnlineGalleryHandler.scanner = orig_scanner
+            OnlineGalleryHandler._ai_editor_instance = orig_ai_mgr
+            if orig_env is None:
+                os.environ.pop("DSH_GALLERY_AI_EDIT_DIR", None)
+            else:
+                os.environ["DSH_GALLERY_AI_EDIT_DIR"] = orig_env
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            shutil.rmtree(test_root, ignore_errors=True)
+            shutil.rmtree(ai_root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

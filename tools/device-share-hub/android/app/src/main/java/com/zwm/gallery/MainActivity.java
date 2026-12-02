@@ -6956,17 +6956,12 @@ public final class MainActivity extends Activity {
         final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         final List<String> mutableImages = new ArrayList<>(images);
         final int[] currentIndex = new int[]{imageIndex};
+        final boolean[] userToggledLive = new boolean[]{false};
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        // 安全区适配（刘海屏/打孔屏与系统导航栏）
-        final int statusBarHeight = ScreenInsets.getStatusBarHeight(this);
-        final int navBarHeight = ScreenInsets.getNavigationBarHeight(this);
-        final int safeTopPadding = Math.max(dp(12), statusBarHeight + dp(8));
-        final int safeBottomPadding = Math.max(dp(18), navBarHeight + dp(12));
-
-        // 1. 核心手势缩放与全屏大图组件 (0ms 秒开 + 双指捏合 + 双击放大 + 左右滑动)
+        // 1. 核心手势缩放与全屏大图组件 (0ms 秒开 + 双指捏合 + 双击放大 + 左右滑动 + 下滑退出 + Live 动效)
         final ZoomableImageView fullView = new ZoomableImageView(this);
         fullView.setBackgroundColor(Color.BLACK);
         if (initialBitmap != null && !initialBitmap.isRecycled()) {
@@ -6975,160 +6970,15 @@ public final class MainActivity extends Activity {
         root.addView(fullView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 2. 苹果同款右上角悬浮药丸工具栏 (状态药丸 + 垃圾桶 + 关闭)
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END);
-        topParams.setMargins(0, safeTopPadding, dp(16), 0);
-        root.addView(topBar, topParams);
-
-        // 原画状态药丸 (statusBadge: 小菊花 + 状态文字)
-        final LinearLayout statusBadge = new LinearLayout(this);
-        statusBadge.setOrientation(LinearLayout.HORIZONTAL);
-        statusBadge.setGravity(Gravity.CENTER_VERTICAL);
-        statusBadge.setBackground(round(Color.argb(140, 25, 25, 25), 16));
-        statusBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
-
-        final ProgressBar badgeSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
-        badgeSpinner.setIndeterminate(true);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(16), dp(16));
-        statusBadge.addView(badgeSpinner, spinnerParams);
-
-        final TextView badgeLabel = text("正在拉取原图…", 12, true);
-        badgeLabel.setTextColor(Color.WHITE);
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        labelParams.setMargins(dp(6), 0, 0, 0);
-        statusBadge.addView(badgeLabel, labelParams);
-
-        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
-        badgeParams.setMargins(0, 0, dp(10), 0);
-        topBar.addView(statusBadge, badgeParams);
-
-        // T16 Level-1: 右上角 ✦ AI 改图入口（只读原素材模式隐藏）
-        Button aiEditBtn = new Button(this);
-        aiEditBtn.setText("✦ AI");
-        aiEditBtn.setTextSize(12);
-        aiEditBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        aiEditBtn.setTextColor(Color.rgb(141, 186, 255));
-        aiEditBtn.setGravity(Gravity.CENTER);
-        aiEditBtn.setPadding(dp(10), 0, dp(10), 0);
-        aiEditBtn.setIncludeFontPadding(false);
-        aiEditBtn.setMinWidth(0);
-        aiEditBtn.setMinimumWidth(0);
-        aiEditBtn.setAllCaps(false);
-        aiEditBtn.setContentDescription("AI 改图");
-        aiEditBtn.setBackground(round(Color.argb(170, 25, 35, 55), 16));
-        LinearLayout.LayoutParams aiBtnParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
-        aiBtnParams.setMargins(0, 0, dp(10), 0);
-        if (isSourceMode) {
-            aiEditBtn.setVisibility(View.GONE);
-        }
-        topBar.addView(aiEditBtn, aiBtnParams);
-
-        // 单图删除垃圾桶按钮 (trashBtn)
-        Button trashBtn = new Button(this);
-        trashBtn.setText("🗑️");
-        trashBtn.setTextSize(15);
-        trashBtn.setTextColor(Color.WHITE);
-        trashBtn.setGravity(Gravity.CENTER);
-        trashBtn.setPadding(0, 0, 0, 0);
-        trashBtn.setIncludeFontPadding(false);
-        trashBtn.setBackground(round(Color.argb(140, 25, 25, 25), 18));
-        LinearLayout.LayoutParams trashParams = new LinearLayout.LayoutParams(dp(36), dp(36));
-        trashParams.setMargins(0, 0, dp(10), 0);
-        if (isSourceMode) {
-            trashBtn.setVisibility(View.GONE);
-        }
-        topBar.addView(trashBtn, trashParams);
-
-        // 圆形关闭按钮 (closeBtn: ✕)
-        Button closeBtn = new Button(this);
-        closeBtn.setText("✕");
-        closeBtn.setTextSize(17);
-        closeBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        closeBtn.setTextColor(Color.WHITE);
-        closeBtn.setGravity(Gravity.CENTER);
-        closeBtn.setPadding(0, 0, 0, 0);
-        closeBtn.setIncludeFontPadding(false);
-        closeBtn.setBackground(round(Color.argb(140, 25, 25, 25), 18));
-        topBar.addView(closeBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
-
-        // 3. 苹果同款底部居中悬浮页码药丸 (counterLabel: P 1 / 7)
-        final TextView counterLabel = text("", 13, true);
-        counterLabel.setTextColor(Color.WHITE);
-        counterLabel.setGravity(Gravity.CENTER);
-        counterLabel.setBackground(round(Color.argb(140, 25, 25, 25), 14));
-        counterLabel.setPadding(dp(14), dp(4), dp(14), dp(4));
-        FrameLayout.LayoutParams counterParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(28), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        counterParams.setMargins(0, 0, 0, safeBottomPadding);
-        counterLabel.setMinWidth(dp(96));
-        root.addView(counterLabel, counterParams);
-
-        // T16 Level-1 底部快捷改图入口（「✦ 这张图哪里需要修改？ ›」）
-        final Button quickAiEntry = new Button(this);
-        quickAiEntry.setText("✦  这张图哪里需要修改？                    ›");
-        quickAiEntry.setTextSize(13);
-        quickAiEntry.setTextColor(Color.rgb(235, 240, 250));
-        quickAiEntry.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        quickAiEntry.setPadding(dp(16), 0, dp(16), 0);
-        quickAiEntry.setAllCaps(false);
-        quickAiEntry.setBackground(round(Color.rgb(25, 25, 28), 14));
-        FrameLayout.LayoutParams quickAiParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        quickAiParams.setMargins(dp(20), 0, dp(20), safeBottomPadding + dp(38));
-        if (isSourceMode) {
-            quickAiEntry.setVisibility(View.GONE);
-        }
-        root.addView(quickAiEntry, quickAiParams);
-
-        // 4. 两侧悬浮微切图胶囊按钮 (‹ 与 ›)
-        final Button sidePrevBtn = new Button(this);
-        sidePrevBtn.setText("‹");
-        sidePrevBtn.setTextSize(22);
-        sidePrevBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sidePrevBtn.setTextColor(Color.WHITE);
-        sidePrevBtn.setGravity(Gravity.CENTER);
-        sidePrevBtn.setPadding(0, 0, 0, 0);
-        sidePrevBtn.setIncludeFontPadding(false);
-        sidePrevBtn.setBackground(round(Color.argb(110, 25, 25, 25), 18));
-        FrameLayout.LayoutParams sidePrevParams = new FrameLayout.LayoutParams(
-                dp(36), dp(36), Gravity.START | Gravity.CENTER_VERTICAL);
-        sidePrevParams.setMargins(dp(10), 0, 0, 0);
-        root.addView(sidePrevBtn, sidePrevParams);
-
-        final Button sideNextBtn = new Button(this);
-        sideNextBtn.setText("›");
-        sideNextBtn.setTextSize(22);
-        sideNextBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sideNextBtn.setTextColor(Color.WHITE);
-        sideNextBtn.setGravity(Gravity.CENTER);
-        sideNextBtn.setPadding(0, 0, 0, 0);
-        sideNextBtn.setIncludeFontPadding(false);
-        sideNextBtn.setBackground(round(Color.argb(110, 25, 25, 25), 18));
-        FrameLayout.LayoutParams sideNextParams = new FrameLayout.LayoutParams(
-                dp(36), dp(36), Gravity.END | Gravity.CENTER_VERTICAL);
-        sideNextParams.setMargins(0, 0, dp(10), 0);
-        root.addView(sideNextBtn, sideNextParams);
-
-        // 渲染与翻页闭环
         final Runnable[] renderHolder = new Runnable[1];
-
-        Runnable stepPrev = () -> {
+        final Runnable stepPrev = () -> {
             if (currentIndex[0] > 0) {
                 currentIndex[0]--;
                 fullView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 renderHolder[0].run();
             }
         };
-
-        Runnable stepNext = () -> {
+        final Runnable stepNext = () -> {
             if (currentIndex[0] < mutableImages.size() - 1) {
                 currentIndex[0]++;
                 fullView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -7136,97 +6986,149 @@ public final class MainActivity extends Activity {
             }
         };
 
-        fullView.setOnSwipeListener(new ZoomableImageView.OnSwipeListener() {
-            @Override
-            public void onSwipeLeft() {
-                stepNext.run();
-            }
-
-            @Override
-            public void onSwipeRight() {
-                stepPrev.run();
-            }
-        });
-
-        sidePrevBtn.setOnClickListener(v -> stepPrev.run());
-        sideNextBtn.setOnClickListener(v -> stepNext.run());
-
-        closeBtn.setOnClickListener(v -> {
-            closeBtn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            Log.d("MainActivity", "DSH-188 imageViewer closeBtn click");
-            dialog.dismiss();
-        });
-
-        // 垃圾桶单图删除 (DSH-141)
-        trashBtn.setOnClickListener(v -> {
-            trashBtn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            if (mutableImages.size() <= 1) {
-                new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                        .setTitle("无法删除单张")
-                        .setMessage("作品至少需保留 1 张图片。如需整套下架，请直接在相册卡片底部点击「删除」按钮。")
-                        .setPositiveButton("我知道了", null)
-                        .show();
-                return;
-            }
-            int curr = currentIndex[0];
-            if (curr < 0 || curr >= mutableImages.size()) return;
-            String targetImg = mutableImages.get(curr);
-
-            new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                    .setTitle("删除单张图片")
-                    .setMessage("确定要删除第 " + (curr + 1) + " 张图片（" + targetImg + "）吗？\n\n图片将安全备份至垃圾样本库，作品其余图片仍将保留。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("删除单图", (d, which) -> {
-                        badgeLabel.setText("🗑️ 删除中…");
-                        badgeSpinner.setVisibility(View.VISIBLE);
-                        onlineClient.deleteImage(workId, targetImg, getDeviceName(), new OnlineGalleryClient.Callback<OnlineGalleryClient.DeleteImageResult>() {
-                            @Override
-                            public void onSuccess(OnlineGalleryClient.DeleteImageResult result) {
-                                if (result != null && result.ok) {
-                                    toast("已删除单图: " + targetImg);
-                                    mutableImages.remove(targetImg);
-                                    if (result.remainingImages != null && !result.remainingImages.isEmpty()) {
-                                        mutableImages.clear();
-                                        mutableImages.addAll(result.remainingImages);
-                                    }
-                                    syncOnlineWorkImageDeleted(workId, mutableImages);
-                                    if (mutableImages.isEmpty()) {
-                                        dialog.dismiss();
-                                    } else {
-                                        if (currentIndex[0] >= mutableImages.size()) {
-                                            currentIndex[0] = Math.max(0, mutableImages.size() - 1);
-                                        }
-                                        renderHolder[0].run();
-                                    }
-                                } else {
-                                    String errMsg = (result != null && result.error != null && !result.error.isEmpty()) ? result.error : "删除失败";
-                                    toast(errMsg);
-                                }
+        final UnifiedPreviewChrome[] chromeHolder = new UnifiedPreviewChrome[1];
+        final UnifiedPreviewChrome chrome = new UnifiedPreviewChrome(
+                this,
+                root,
+                isSourceMode,
+                new UnifiedPreviewChrome.LiveFrameConsumer() {
+                    @Override public void apply(float zoom, float offsetX, float offsetY) {
+                        fullView.setLiveOverlay(zoom, offsetX, offsetY);
+                    }
+                    @Override public void clear() {
+                        fullView.clearLiveOverlay();
+                    }
+                },
+                new UnifiedPreviewChrome.Callbacks() {
+                    @Override public void onPrev() { stepPrev.run(); }
+                    @Override public void onNext() { stepNext.run(); }
+                    @Override public void onClose() { dialog.dismiss(); }
+                    @Override public void onRetryLoad() { renderHolder[0].run(); }
+                    @Override public void onLiveToggled(boolean liveOn) {
+                        userToggledLive[0] = true;
+                    }
+                    @Override public void onAiEdit() {
+                        if (isSourceMode) return;
+                        int idx = currentIndex[0];
+                        if (idx < 0 || idx >= mutableImages.size()) return;
+                        String activeFile = mutableImages.get(idx);
+                        showOnlineAiEditSheet(workId, workTitle, idx + 1, activeFile, null, (newToken) -> {
+                            if (newToken != null && !newToken.isEmpty() && idx < mutableImages.size()) {
+                                mutableImages.set(idx, newToken);
+                                syncOnlineWorkImageReplaced(workId, mutableImages);
                             }
-
-                            @Override
-                            public void onError(Exception error) {
-                                toast("删除请求失败: " + error.getMessage());
+                            if (dialog.isShowing()) {
+                                renderHolder[0].run();
                             }
                         });
-                    })
-                    .show();
-        });
+                    }
+                    @Override public void onDelete() {
+                        if (isSourceMode) return;
+                        if (mutableImages.size() <= 1) {
+                            new AlertDialog.Builder(MainActivity.this, ThemePalette.dialogThemeRes(MainActivity.this))
+                                    .setTitle("无法删除单张")
+                                    .setMessage("作品至少需保留 1 张图片。如需整套下架，请直接在相册卡片底部点击「删除」按钮。")
+                                    .setPositiveButton("我知道了", null)
+                                    .show();
+                            return;
+                        }
+                        int curr = currentIndex[0];
+                        if (curr < 0 || curr >= mutableImages.size()) return;
+                        String targetImg = mutableImages.get(curr);
+                        new AlertDialog.Builder(MainActivity.this, ThemePalette.dialogThemeRes(MainActivity.this))
+                                .setTitle("删除单张图片")
+                                .setMessage("确定要删除第 " + (curr + 1) + " 张图片（" + targetImg + "）吗？\n\n图片将安全备份至垃圾样本库，作品其余图片仍将保留。")
+                                .setNegativeButton("取消", null)
+                                .setPositiveButton("删除单图", (d, which) -> {
+                                    chromeHolder[0].setLoadingStatus(true, true, "删除中…");
+                                    onlineClient.deleteImage(workId, targetImg, getDeviceName(), new OnlineGalleryClient.Callback<OnlineGalleryClient.DeleteImageResult>() {
+                                        @Override public void onSuccess(OnlineGalleryClient.DeleteImageResult result) {
+                                            chromeHolder[0].setLoadingStatus(false, false, "");
+                                            if (result != null && result.ok) {
+                                                toast("已删除单图: " + targetImg);
+                                                mutableImages.remove(targetImg);
+                                                if (result.remainingImages != null && !result.remainingImages.isEmpty()) {
+                                                    mutableImages.clear();
+                                                    mutableImages.addAll(result.remainingImages);
+                                                }
+                                                syncOnlineWorkImageDeleted(workId, mutableImages);
+                                                if (mutableImages.isEmpty()) {
+                                                    dialog.dismiss();
+                                                } else {
+                                                    if (currentIndex[0] >= mutableImages.size()) {
+                                                        currentIndex[0] = Math.max(0, mutableImages.size() - 1);
+                                                    }
+                                                    renderHolder[0].run();
+                                                }
+                                            } else {
+                                                String errMsg = (result != null && result.error != null && !result.error.isEmpty()) ? result.error : "删除失败";
+                                                toast(errMsg);
+                                            }
+                                        }
+                                        @Override public void onError(Exception error) {
+                                            chromeHolder[0].setLoadingStatus(false, false, "");
+                                            toast("删除请求失败: " + error.getMessage());
+                                        }
+                                    });
+                                })
+                                .show();
+                    }
+                    @Override public void onSave(boolean liveOn) {
+                        int curr = currentIndex[0];
+                        if (curr < 0 || curr >= mutableImages.size()) return;
+                        String targetImg = mutableImages.get(curr);
+                        toast(liveOn ? "正在下载原图并保存实况…" : "正在保存原图到相册…");
+                        onlineClient.downloadSingleImageFile(workId, targetImg, false, false, null, new OnlineGalleryClient.Callback<java.io.File>() {
+                            @Override public void onSuccess(java.io.File file) {
+                                UnifiedPreviewChrome.saveImageFileToGallery(MainActivity.this, file, file.getName(), liveOn);
+                            }
+                            @Override public void onError(Exception e) {
+                                toast("原图下载失败：" + e.getMessage());
+                            }
+                        });
+                    }
+                    @Override public void onShare(boolean liveOn) {
+                        int curr = currentIndex[0];
+                        if (curr < 0 || curr >= mutableImages.size()) return;
+                        String targetImg = mutableImages.get(curr);
+                        toast(liveOn ? "正在准备实况分享…" : "正在准备高清原图分享…");
+                        onlineClient.downloadSingleImageFile(workId, targetImg, false, false, null, new OnlineGalleryClient.Callback<java.io.File>() {
+                            @Override public void onSuccess(java.io.File file) {
+                                UnifiedPreviewChrome.shareImageFileToSystem(MainActivity.this, file, file.getName(), liveOn);
+                            }
+                            @Override public void onError(Exception e) {
+                                toast("原图下载失败：" + e.getMessage());
+                            }
+                        });
+                    }
+                }
+        );
+        chromeHolder[0] = chrome;
 
-        statusBadge.setOnClickListener(v -> {
-            // 点击重试拉取原图
-            statusBadge.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            renderHolder[0].run();
+        fullView.setOnSwipeListener(new ZoomableImageView.OnSwipeListener() {
+            @Override public void onSwipeLeft() { stepNext.run(); }
+            @Override public void onSwipeRight() { stepPrev.run(); }
         });
+        fullView.setOnDismissListener(dialog::dismiss);
 
         renderHolder[0] = () -> {
             String imageName = mutableImages.get(currentIndex[0]);
-            counterLabel.setText((isSourceMode ? "素材 P " : "P ") + (currentIndex[0] + 1) + " / " + mutableImages.size());
+            chrome.updateCounter(
+                    (isSourceMode ? "素材 P " : "P ") + (currentIndex[0] + 1) + " / " + mutableImages.size(),
+                    currentIndex[0] > 0,
+                    currentIndex[0] < mutableImages.size() - 1
+            );
 
-            sidePrevBtn.setEnabled(currentIndex[0] > 0);
-            sidePrevBtn.setAlpha(currentIndex[0] > 0 ? 1f : 0.25f);
-            sideNextBtn.setEnabled(currentIndex[0] < mutableImages.size() - 1);
-            sideNextBtn.setAlpha(currentIndex[0] < mutableImages.size() - 1 ? 1f : 0.25f);
+            if (!userToggledLive[0]) {
+                boolean hasLive = false;
+                for (OnlineWorkEntry w : onlineWorks) {
+                    if (w.id.equals(workId) && w.livePhotos != null) {
+                        hasLive = w.livePhotos.containsKey(imageName) && w.livePhotos.get(imageName) != null && !w.livePhotos.get(imageName).isEmpty();
+                        break;
+                    }
+                }
+                chrome.setLiveState(hasLive);
+            }
 
             // 1. 先展示缩略图占位 (0 秒白屏)
             String cacheKeyThumb = "online:" + workId + ":" + imageName;
@@ -7240,43 +7142,39 @@ public final class MainActivity extends Activity {
             Bitmap cachedFull = THUMBNAIL_CACHE.get(cacheKeyFull);
             if (cachedFull != null && !cachedFull.isRecycled()) {
                 fullView.setImageBitmap(cachedFull);
-                badgeSpinner.setVisibility(View.GONE);
-                badgeLabel.setText("✅ 100% 原图");
+                chrome.setLoadingStatus(false, false, "");
                 prefetchOnlineImages(workId, mutableImages, currentIndex[0]);
                 return;
             }
 
             // 3. 异步拉取 100% 原画
-            badgeSpinner.setVisibility(View.VISIBLE);
-            badgeLabel.setText("正在拉取原图…");
+            chrome.setLoadingStatus(true, true, "原图…");
             final int requestIndex = currentIndex[0];
 
             onlineClient.loadFullImage(workId, imageName, new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                 @Override
                 public void onProgress(int percent) {
                     if (currentIndex[0] == requestIndex) {
-                        badgeLabel.setText("原图 " + percent + "%");
+                        chrome.setLoadingStatus(true, true, "原图 " + percent + "%");
                     }
                 }
 
                 @Override
                 public void onSuccess(Bitmap result) {
                     if (currentIndex[0] >= mutableImages.size() || !mutableImages.get(currentIndex[0]).equals(imageName)) return;
-                    badgeSpinner.setVisibility(View.GONE);
                     if (result != null && !result.isRecycled()) {
                         THUMBNAIL_CACHE.put(cacheKeyFull, result);
                         fullView.setImageBitmap(result);
                         AlphaAnimation fade = new AlphaAnimation(0.7f, 1.0f);
                         fade.setDuration(160);
                         fullView.startAnimation(fade);
-                        badgeLabel.setText("✅ 100% 原图");
                     }
+                    chrome.setLoadingStatus(false, false, "");
                 }
 
                 @Override
                 public void onError(Exception error) {
-                    badgeSpinner.setVisibility(View.GONE);
-                    badgeLabel.setText("⚠️ 点击重试");
+                    chrome.setLoadingStatus(true, false, "⚠️ 点击重试");
                 }
             });
 
@@ -7286,6 +7184,7 @@ public final class MainActivity extends Activity {
 
         dialog.setContentView(root);
         dialog.setOnDismissListener(d -> {
+            chrome.stopLive();
             onlinePrefetchVersion++;
         });
 
@@ -7297,102 +7196,139 @@ public final class MainActivity extends Activity {
 
         dialog.show();
         renderHolder[0].run();
+    }
 
-        if (!isSourceMode) {
-            View.OnClickListener openAiSheet = v -> {
-                int idx = currentIndex[0];
-                if (idx < 0 || idx >= mutableImages.size()) return;
-                String activeFile = mutableImages.get(idx);
-                showOnlineAiEditSheet(workId, workTitle, idx + 1, activeFile, null, (newToken) -> {
-                    if (newToken != null && !newToken.isEmpty() && idx < mutableImages.size()) {
-                        mutableImages.set(idx, newToken);
-                        syncOnlineWorkImageReplaced(workId, mutableImages);
-                    }
-                    if (dialog.isShowing()) {
-                        renderHolder[0].run();
-                    }
-                });
-            };
-            aiEditBtn.setOnClickListener(openAiSheet);
-            quickAiEntry.setOnClickListener(openAiSheet);
-        }
+    interface AiEditConfirmCallback {
+        void onConfirmed(String newImageToken, Bitmap editedBitmap);
     }
 
     private interface AiReplaceTokenCallback {
         void onReplaced(String newImageToken);
     }
 
+    private static int aiDp(Activity host, int dpVal) {
+        return Math.round(dpVal * host.getResources().getDisplayMetrics().density);
+    }
+
+    private static GradientDrawable aiRound(Activity host, int color, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(aiDp(host, radiusDp));
+        return d;
+    }
+
+    private static TextView aiText(Activity host, String value, int sp, boolean bold) {
+        TextView tv = new TextView(host);
+        tv.setText(value);
+        tv.setTextSize(sp);
+        if (bold) tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return tv;
+    }
+
     private void showOnlineAiEditSheet(
             String workId, String workTitle, int pageIndex, String activeImageToken,
             Runnable unusedRefresh, AiReplaceTokenCallback replaceCallback) {
-        final Dialog sheetDlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-        LinearLayout outer = new LinearLayout(this);
+        openSharedAiEditSheet(
+                this, onlineClient, getDeviceName(), workId, workTitle, pageIndex,
+                activeImageToken, null,
+                (newToken, unusedBmp) -> {
+                    if (replaceCallback != null) replaceCallback.onReplaced(newToken);
+                });
+    }
+
+    private void showOnlineAiEditChat(
+            String workId, String workTitle, int pageIndex, String activeImageToken,
+            String initialPrompt, AiReplaceTokenCallback replaceCallback) {
+        openSharedAiEditChat(
+                this, onlineClient, getDeviceName(), workId, workTitle, pageIndex,
+                activeImageToken, initialPrompt,
+                (newToken, unusedBmp) -> {
+                    if (replaceCallback != null) replaceCallback.onReplaced(newToken);
+                });
+    }
+
+    static void openSharedAiEditSheet(
+            Activity host,
+            OnlineGalleryClient client,
+            String deviceName,
+            String workId,
+            String workTitle,
+            int pageIndex,
+            String activeImageToken,
+            Bitmap previewOverride,
+            AiEditConfirmCallback confirmCallback) {
+        final Dialog sheetDlg = new Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout outer = new LinearLayout(host);
         outer.setOrientation(LinearLayout.VERTICAL);
         outer.setBackgroundColor(Color.argb(190, 0, 0, 0));
         outer.setGravity(Gravity.BOTTOM);
 
         // Top current photo preview area (click outside/top to dismiss Level 2)
-        FrameLayout previewZone = new FrameLayout(this);
-        ImageView previewImg = new ImageView(this);
+        FrameLayout previewZone = new FrameLayout(host);
+        ImageView previewImg = new ImageView(host);
         previewImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
         previewZone.addView(previewImg, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         outer.addView(previewZone, new LinearLayout.LayoutParams(-1, 0, 1.0f));
 
-        Bitmap cachedFull = THUMBNAIL_CACHE.get("online:full:" + workId + ":" + activeImageToken);
-        Bitmap bmpPrev = cachedFull != null ? cachedFull : THUMBNAIL_CACHE.get("online:" + workId + ":" + activeImageToken);
-        if (bmpPrev != null && !bmpPrev.isRecycled()) {
-            previewImg.setImageBitmap(bmpPrev);
+        if (previewOverride != null && !previewOverride.isRecycled()) {
+            previewImg.setImageBitmap(previewOverride);
         } else {
-            onlineClient.loadThumbnail(workId, activeImageToken, new OnlineGalleryClient.Callback<Bitmap>() {
-                @Override public void onSuccess(Bitmap b) { if (sheetDlg.isShowing() && b != null) previewImg.setImageBitmap(b); }
-                @Override public void onError(Exception e) {}
-            });
+            Bitmap cachedFull = THUMBNAIL_CACHE.get("online:full:" + workId + ":" + activeImageToken);
+            Bitmap bmpPrev = cachedFull != null ? cachedFull : THUMBNAIL_CACHE.get("online:" + workId + ":" + activeImageToken);
+            if (bmpPrev != null && !bmpPrev.isRecycled()) {
+                previewImg.setImageBitmap(bmpPrev);
+            } else {
+                client.loadThumbnail(workId, activeImageToken, new OnlineGalleryClient.Callback<Bitmap>() {
+                    @Override public void onSuccess(Bitmap b) { if (sheetDlg.isShowing() && b != null) previewImg.setImageBitmap(b); }
+                    @Override public void onError(Exception e) {}
+                });
+            }
         }
 
         // Level 2 rounded dark panel (#1C1C1E)
-        LinearLayout sheet = new LinearLayout(this);
+        LinearLayout sheet = new LinearLayout(host);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setBackground(round(Color.rgb(28, 28, 30), 22));
-        int safeNavBottom = Math.max(dp(22), ScreenInsets.getNavigationBarHeight(this) + dp(12));
-        sheet.setPadding(dp(16), dp(10), dp(16), safeNavBottom);
+        sheet.setBackground(aiRound(host, Color.rgb(28, 28, 30), 22));
+        int safeNavBottom = Math.max(aiDp(host, 22), ScreenInsets.getNavigationBarHeight(host) + aiDp(host, 12));
+        sheet.setPadding(aiDp(host, 16), aiDp(host, 10), aiDp(host, 16), safeNavBottom);
 
-        View handle = new View(this);
-        handle.setBackground(round(Color.rgb(110, 110, 115), 4));
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(36), dp(4));
+        View handle = new View(host);
+        handle.setBackground(aiRound(host, Color.rgb(110, 110, 115), 4));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(aiDp(host, 36), aiDp(host, 4));
         hLp.gravity = Gravity.CENTER_HORIZONTAL;
-        hLp.bottomMargin = dp(8);
+        hLp.bottomMargin = aiDp(host, 8);
         sheet.addView(handle, hLp);
 
-        LinearLayout hdr = new LinearLayout(this);
+        LinearLayout hdr = new LinearLayout(host);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView hdrTitle = text("✦ AI 修改图片", 15, true);
+        TextView hdrTitle = aiText(host, "✦ AI 修改图片", 15, true);
         hdrTitle.setTextColor(Color.WHITE);
         hdr.addView(hdrTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button expandBtn = new Button(this);
+        Button expandBtn = new Button(host);
         expandBtn.setText("↗ 对话");
         expandBtn.setTextSize(12);
         expandBtn.setTextColor(Color.rgb(141, 186, 255));
-        expandBtn.setBackground(round(Color.rgb(44, 44, 48), 10));
+        expandBtn.setBackground(aiRound(host, Color.rgb(44, 44, 48), 10));
         expandBtn.setAllCaps(false);
-        expandBtn.setPadding(dp(10), 0, dp(10), 0);
-        hdr.addView(expandBtn, new LinearLayout.LayoutParams(-2, dp(32)));
+        expandBtn.setPadding(aiDp(host, 10), 0, aiDp(host, 10), 0);
+        hdr.addView(expandBtn, new LinearLayout.LayoutParams(-2, aiDp(host, 32)));
         sheet.addView(hdr);
 
-        final TextView routeInfo = text("GPT Image · 探测本机路由中… · P" + pageIndex, 11, false);
+        final TextView routeInfo = aiText(host, "GPT Image · 探测本机路由中… · P" + pageIndex, 11, false);
         routeInfo.setTextColor(Color.rgb(170, 175, 185));
-        routeInfo.setPadding(0, dp(4), 0, dp(8));
+        routeInfo.setPadding(0, aiDp(host, 4), 0, aiDp(host, 8));
         sheet.addView(routeInfo);
 
         // Preset chips container (scrollable horizontal wrap row)
-        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        HorizontalScrollView chipScroll = new HorizontalScrollView(host);
         chipScroll.setHorizontalScrollBarEnabled(false);
-        final LinearLayout chipRow = new LinearLayout(this);
+        final LinearLayout chipRow = new LinearLayout(host);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipScroll.addView(chipRow);
         sheet.addView(chipScroll, new LinearLayout.LayoutParams(-1, -2));
 
-        final EditText promptInput = new EditText(this);
+        final EditText promptInput = new EditText(host);
         promptInput.setHint("输入修改要求，或点选上方预设…");
         promptInput.setHintTextColor(Color.rgb(135, 138, 148));
         promptInput.setTextColor(Color.WHITE);
@@ -7400,37 +7336,37 @@ public final class MainActivity extends Activity {
         promptInput.setMinLines(3);
         promptInput.setMaxLines(5);
         promptInput.setGravity(Gravity.TOP | Gravity.START);
-        promptInput.setBackground(round(Color.rgb(44, 44, 48), 12));
-        promptInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        promptInput.setBackground(aiRound(host, Color.rgb(44, 44, 48), 12));
+        promptInput.setPadding(aiDp(host, 12), aiDp(host, 10), aiDp(host, 12), aiDp(host, 10));
         LinearLayout.LayoutParams inpLp = new LinearLayout.LayoutParams(-1, -2);
-        inpLp.topMargin = dp(10);
+        inpLp.topMargin = aiDp(host, 10);
         sheet.addView(promptInput, inpLp);
 
-        LinearLayout foot = new LinearLayout(this);
+        LinearLayout foot = new LinearLayout(host);
         foot.setOrientation(LinearLayout.HORIZONTAL);
         foot.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
-        footLp.topMargin = dp(10);
+        footLp.topMargin = aiDp(host, 10);
 
         final boolean[] instantSendFlag = {false};
-        final Button instantToggle = new Button(this);
+        final Button instantToggle = new Button(host);
         instantToggle.setText("默认单张 · 点击填入");
         instantToggle.setTextSize(11);
         instantToggle.setTextColor(Color.rgb(175, 180, 190));
-        instantToggle.setBackground(round(Color.rgb(38, 38, 42), 10));
+        instantToggle.setBackground(aiRound(host, Color.rgb(38, 38, 42), 10));
         instantToggle.setAllCaps(false);
-        instantToggle.setPadding(dp(10), 0, dp(10), 0);
-        foot.addView(instantToggle, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        instantToggle.setPadding(aiDp(host, 10), 0, aiDp(host, 10), 0);
+        foot.addView(instantToggle, new LinearLayout.LayoutParams(0, aiDp(host, 34), 1f));
 
-        final Button sendBtn = new Button(this);
+        final Button sendBtn = new Button(host);
         sendBtn.setText("发送 ↑");
         sendBtn.setTextSize(13);
         sendBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         sendBtn.setTextColor(Color.WHITE);
-        sendBtn.setBackground(round(Color.rgb(49, 123, 229), 12));
+        sendBtn.setBackground(aiRound(host, Color.rgb(49, 123, 229), 12));
         sendBtn.setAllCaps(false);
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(92), dp(36));
-        sLp.leftMargin = dp(10);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(aiDp(host, 92), aiDp(host, 36));
+        sLp.leftMargin = aiDp(host, 10);
         foot.addView(sendBtn, sLp);
         sheet.addView(foot, footLp);
 
@@ -7444,11 +7380,11 @@ public final class MainActivity extends Activity {
         Runnable triggerSend = () -> {
             String txt = promptInput.getText().toString().trim();
             if (txt.isEmpty()) {
-                toast("请先输入修改要求或点击预设");
+                Toast.makeText(host, "请先输入修改要求或点击预设", Toast.LENGTH_SHORT).show();
                 return;
             }
             sheetDlg.dismiss();
-            showOnlineAiEditChat(workId, workTitle, pageIndex, activeImageToken, txt, replaceCallback);
+            openSharedAiEditChat(host, client, deviceName, workId, workTitle, pageIndex, activeImageToken, txt, confirmCallback);
         };
 
         renderChips[0] = () -> {
@@ -7460,16 +7396,16 @@ public final class MainActivity extends Activity {
                 String label = item.optString("label");
                 String pText = item.optString("prompt");
                 boolean isCustom = item.optBoolean("custom", false);
-                Button chip = new Button(this);
+                Button chip = new Button(host);
                 chip.setText(label);
                 chip.setTextSize(12);
                 chip.setAllCaps(false);
                 boolean active = selectedPrompts.contains(pText);
                 chip.setTextColor(active ? Color.rgb(184, 213, 255) : Color.rgb(235, 235, 240));
-                chip.setBackground(round(active ? Color.rgb(37, 74, 117) : Color.rgb(48, 48, 52), 10));
-                chip.setPadding(dp(12), dp(4), dp(12), dp(4));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(34));
-                clp.rightMargin = dp(6);
+                chip.setBackground(aiRound(host, active ? Color.rgb(37, 74, 117) : Color.rgb(48, 48, 52), 10));
+                chip.setPadding(aiDp(host, 12), aiDp(host, 4), aiDp(host, 12), aiDp(host, 4));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, aiDp(host, 34));
+                clp.rightMargin = aiDp(host, 6);
                 chip.setOnClickListener(v -> {
                     if (selectedPrompts.contains(pText)) selectedPrompts.remove(pText);
                     else selectedPrompts.add(pText);
@@ -7482,19 +7418,19 @@ public final class MainActivity extends Activity {
                 });
                 if (isCustom) {
                     chip.setOnLongClickListener(v -> {
-                        new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                        new AlertDialog.Builder(host, ThemePalette.dialogThemeRes(host))
                                 .setTitle("删除自定义预设「" + label + "」？")
                                 .setNegativeButton("取消", null)
                                 .setPositiveButton("删除", (d, w) -> {
                                     try {
                                         org.json.JSONObject pay = new org.json.JSONObject();
                                         pay.put("deleteId", pid);
-                                        onlineClient.saveAiEditPresets(pay, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                                        client.saveAiEditPresets(pay, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                                             @Override public void onSuccess(org.json.JSONObject r) {
                                                 presetList[0] = r.optJSONArray("presets") != null ? r.optJSONArray("presets") : new org.json.JSONArray();
                                                 renderChips[0].run();
                                             }
-                                            @Override public void onError(Exception e) { toast("删除失败: " + e.getMessage()); }
+                                            @Override public void onError(Exception e) { Toast.makeText(host, "删除失败: " + e.getMessage(), Toast.LENGTH_SHORT).show(); }
                                         });
                                     } catch (Exception ignored) {}
                                 }).show();
@@ -7503,24 +7439,24 @@ public final class MainActivity extends Activity {
                 }
                 chipRow.addView(chip, clp);
             }
-            Button addChip = new Button(this);
+            Button addChip = new Button(host);
             addChip.setText("+ 自定义");
             addChip.setTextSize(12);
             addChip.setAllCaps(false);
             addChip.setTextColor(Color.rgb(141, 186, 255));
-            addChip.setBackground(round(Color.rgb(38, 42, 52), 10));
-            addChip.setPadding(dp(12), dp(4), dp(12), dp(4));
+            addChip.setBackground(aiRound(host, Color.rgb(38, 42, 52), 10));
+            addChip.setPadding(aiDp(host, 12), aiDp(host, 4), aiDp(host, 12), aiDp(host, 4));
             addChip.setOnClickListener(v -> {
-                LinearLayout box = new LinearLayout(this);
+                LinearLayout box = new LinearLayout(host);
                 box.setOrientation(LinearLayout.VERTICAL);
-                box.setPadding(dp(20), dp(10), dp(20), dp(4));
-                EditText nameEd = new EditText(this);
+                box.setPadding(aiDp(host, 20), aiDp(host, 10), aiDp(host, 20), aiDp(host, 4));
+                EditText nameEd = new EditText(host);
                 nameEd.setHint("预设名称（如：去路人）");
-                EditText promptEd = new EditText(this);
+                EditText promptEd = new EditText(host);
                 promptEd.setHint("完整修改指令");
                 box.addView(nameEd);
                 box.addView(promptEd);
-                AlertDialog addDlg = new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                AlertDialog addDlg = new AlertDialog.Builder(host, ThemePalette.dialogThemeRes(host))
                         .setTitle("新增 AI 改图预设（同步电脑）")
                         .setView(box)
                         .setNegativeButton("取消", null)
@@ -7532,19 +7468,19 @@ public final class MainActivity extends Activity {
                                 org.json.JSONObject pay = new org.json.JSONObject();
                                 pay.put("label", lb);
                                 pay.put("prompt", pr);
-                                onlineClient.saveAiEditPresets(pay, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                                client.saveAiEditPresets(pay, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                                     @Override public void onSuccess(org.json.JSONObject r) {
                                         presetList[0] = r.optJSONArray("presets") != null ? r.optJSONArray("presets") : new org.json.JSONArray();
                                         renderChips[0].run();
                                     }
-                                    @Override public void onError(Exception e) { toast("保存失败: " + e.getMessage()); }
+                                    @Override public void onError(Exception e) { Toast.makeText(host, "保存失败: " + e.getMessage(), Toast.LENGTH_SHORT).show(); }
                                 });
                             } catch (Exception ignored) {}
                         }).create();
                 addDlg.setCanceledOnTouchOutside(false);
                 addDlg.show();
             });
-            chipRow.addView(addChip, new LinearLayout.LayoutParams(-2, dp(34)));
+            chipRow.addView(addChip, new LinearLayout.LayoutParams(-2, aiDp(host, 34)));
         };
 
         instantToggle.setOnClickListener(v -> {
@@ -7553,7 +7489,7 @@ public final class MainActivity extends Activity {
             try {
                 org.json.JSONObject pay = new org.json.JSONObject();
                 pay.put("instantSend", instantSendFlag[0]);
-                onlineClient.saveAiEditPresets(pay, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                client.saveAiEditPresets(pay, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                     @Override public void onSuccess(org.json.JSONObject r) {}
                     @Override public void onError(Exception e) {}
                 });
@@ -7563,11 +7499,12 @@ public final class MainActivity extends Activity {
         sendBtn.setOnClickListener(v -> triggerSend.run());
         expandBtn.setOnClickListener(v -> {
             sheetDlg.dismiss();
-            showOnlineAiEditChat(workId, workTitle, pageIndex, activeImageToken, promptInput.getText().toString().trim(), replaceCallback);
+            openSharedAiEditChat(host, client, deviceName, workId, workTitle, pageIndex, activeImageToken,
+                    promptInput.getText().toString().trim(), confirmCallback);
         });
         previewZone.setOnClickListener(v -> sheetDlg.dismiss());
 
-        onlineClient.fetchAiEditPresets(new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+        client.fetchAiEditPresets(new OnlineGalleryClient.Callback<org.json.JSONObject>() {
             @Override public void onSuccess(org.json.JSONObject r) {
                 if (!sheetDlg.isShowing() || r == null) return;
                 presetList[0] = r.optJSONArray("presets") != null ? r.optJSONArray("presets") : new org.json.JSONArray();
@@ -7593,34 +7530,41 @@ public final class MainActivity extends Activity {
         sheetDlg.show();
     }
 
-    private void showOnlineAiEditChat(
-            String workId, String workTitle, int pageIndex, String activeImageToken,
-            String initialPrompt, AiReplaceTokenCallback replaceCallback) {
-        final Dialog chatDlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-        LinearLayout root = new LinearLayout(this);
+    static void openSharedAiEditChat(
+            Activity host,
+            OnlineGalleryClient client,
+            String deviceName,
+            String workId,
+            String workTitle,
+            int pageIndex,
+            String activeImageToken,
+            String initialPrompt,
+            AiEditConfirmCallback confirmCallback) {
+        final Dialog chatDlg = new Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout root = new LinearLayout(host);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(12, 12, 14));
-        int chatSafeTop = Math.max(dp(28), ScreenInsets.getStatusBarHeight(this) + dp(8));
-        int chatSafeBottom = Math.max(dp(16), ScreenInsets.getNavigationBarHeight(this) + dp(12));
-        root.setPadding(dp(12), chatSafeTop, dp(12), chatSafeBottom);
+        int chatSafeTop = Math.max(aiDp(host, 28), ScreenInsets.getStatusBarHeight(host) + aiDp(host, 8));
+        int chatSafeBottom = Math.max(aiDp(host, 16), ScreenInsets.getNavigationBarHeight(host) + aiDp(host, 12));
+        root.setPadding(aiDp(host, 12), chatSafeTop, aiDp(host, 12), chatSafeBottom);
 
         // Header bar: ‹ back | Title · Pn · Revision | 对比
-        LinearLayout top = new LinearLayout(this);
+        LinearLayout top = new LinearLayout(host);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        Button backBtn = new Button(this);
+        Button backBtn = new Button(host);
         backBtn.setText("‹");
         backBtn.setTextSize(20);
         backBtn.setTextColor(Color.WHITE);
-        backBtn.setBackground(round(Color.rgb(36, 36, 40), 10));
-        top.addView(backBtn, new LinearLayout.LayoutParams(dp(40), dp(36)));
+        backBtn.setBackground(aiRound(host, Color.rgb(36, 36, 40), 10));
+        top.addView(backBtn, new LinearLayout.LayoutParams(aiDp(host, 40), aiDp(host, 36)));
 
-        LinearLayout titleCol = new LinearLayout(this);
+        LinearLayout titleCol = new LinearLayout(host);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setPadding(dp(10), 0, dp(10), 0);
-        TextView hdrMain = text("AI 图片编辑", 15, true);
+        titleCol.setPadding(aiDp(host, 10), 0, aiDp(host, 10), 0);
+        TextView hdrMain = aiText(host, "AI 图片编辑", 15, true);
         hdrMain.setTextColor(Color.WHITE);
-        final TextView hdrSub = text(workTitle + " · P" + pageIndex + " · 加载会话中…", 11, false);
+        final TextView hdrSub = aiText(host, workTitle + " · P" + pageIndex + " · 加载会话中…", 11, false);
         hdrSub.setTextColor(Color.rgb(165, 170, 180));
         hdrSub.setSingleLine(true);
         titleCol.addView(hdrMain);
@@ -7633,68 +7577,68 @@ public final class MainActivity extends Activity {
         final String[] selectedCandId = {null};
         final org.json.JSONObject[] currentSessionObj = {null};
 
-        Button compareBtn = new Button(this);
+        Button compareBtn = new Button(host);
         compareBtn.setText("对比");
         compareBtn.setTextSize(12);
         compareBtn.setTextColor(Color.WHITE);
-        compareBtn.setBackground(round(Color.rgb(38, 38, 42), 10));
+        compareBtn.setBackground(aiRound(host, Color.rgb(38, 38, 42), 10));
         compareBtn.setAllCaps(false);
-        top.addView(compareBtn, new LinearLayout.LayoutParams(dp(58), dp(34)));
+        top.addView(compareBtn, new LinearLayout.LayoutParams(aiDp(host, 58), aiDp(host, 34)));
         root.addView(top);
 
-        ScrollView scroll = new ScrollView(this);
-        final LinearLayout thread = new LinearLayout(this);
+        ScrollView scroll = new ScrollView(host);
+        final LinearLayout thread = new LinearLayout(host);
         thread.setOrientation(LinearLayout.VERTICAL);
-        thread.setPadding(0, dp(10), 0, dp(10));
+        thread.setPadding(0, aiDp(host, 10), 0, aiDp(host, 10));
         scroll.addView(thread);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         // Footer
-        LinearLayout footer = new LinearLayout(this);
+        LinearLayout footer = new LinearLayout(host);
         footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setBackground(round(Color.rgb(22, 22, 26), 14));
-        footer.setPadding(dp(10), dp(10), dp(10), dp(10));
+        footer.setBackground(aiRound(host, Color.rgb(22, 22, 26), 14));
+        footer.setPadding(aiDp(host, 10), aiDp(host, 10), aiDp(host, 10), aiDp(host, 10));
 
-        final EditText followInput = new EditText(this);
+        final EditText followInput = new EditText(host);
         followInput.setHint("继续输入修改要求…");
         followInput.setHintTextColor(Color.rgb(135, 138, 148));
         followInput.setTextColor(Color.WHITE);
         followInput.setTextSize(14);
         followInput.setMinLines(2);
-        followInput.setBackground(round(Color.rgb(40, 40, 44), 10));
-        followInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+        followInput.setBackground(aiRound(host, Color.rgb(40, 40, 44), 10));
+        followInput.setPadding(aiDp(host, 10), aiDp(host, 8), aiDp(host, 10), aiDp(host, 8));
         footer.addView(followInput);
 
-        LinearLayout sendRow = new LinearLayout(this);
+        LinearLayout sendRow = new LinearLayout(host);
         sendRow.setOrientation(LinearLayout.HORIZONTAL);
         sendRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(-1, -2);
-        srLp.topMargin = dp(8);
-        final TextView taskStatusTv = text("单图 · 独立对话", 11, false);
+        srLp.topMargin = aiDp(host, 8);
+        final TextView taskStatusTv = aiText(host, "单图 · 独立对话", 11, false);
         taskStatusTv.setTextColor(Color.rgb(227, 188, 121));
         sendRow.addView(taskStatusTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        final Button sendBtn = new Button(this);
+        final Button sendBtn = new Button(host);
         sendBtn.setText("发送 ↑");
         sendBtn.setTextSize(13);
         sendBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         sendBtn.setTextColor(Color.WHITE);
-        sendBtn.setBackground(round(Color.rgb(49, 123, 229), 10));
+        sendBtn.setBackground(aiRound(host, Color.rgb(49, 123, 229), 10));
         sendBtn.setAllCaps(false);
-        sendRow.addView(sendBtn, new LinearLayout.LayoutParams(dp(86), dp(36)));
+        sendRow.addView(sendBtn, new LinearLayout.LayoutParams(aiDp(host, 86), aiDp(host, 36)));
         footer.addView(sendRow, srLp);
 
-        final Button confirmBtn = new Button(this);
-        confirmBtn.setText("确认替换 · 同步电脑与手机");
+        final Button confirmBtn = new Button(host);
+        confirmBtn.setText(workId.startsWith("__local_ai__:") ? "确认替换 · 保存本地新版" : "确认替换 · 同步电脑与手机");
         confirmBtn.setTextSize(13);
         confirmBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         confirmBtn.setTextColor(Color.WHITE);
         confirmBtn.setAllCaps(false);
         confirmBtn.setEnabled(false);
         confirmBtn.setAlpha(0.45f);
-        confirmBtn.setBackground(round(Color.rgb(49, 123, 229), 10));
-        LinearLayout.LayoutParams cfLp = new LinearLayout.LayoutParams(-1, dp(42));
-        cfLp.topMargin = dp(8);
+        confirmBtn.setBackground(aiRound(host, Color.rgb(49, 123, 229), 10));
+        LinearLayout.LayoutParams cfLp = new LinearLayout.LayoutParams(-1, aiDp(host, 42));
+        cfLp.topMargin = aiDp(host, 8);
         footer.addView(confirmBtn, cfLp);
         root.addView(footer);
 
@@ -7711,85 +7655,85 @@ public final class MainActivity extends Activity {
 
         Runnable showComparePair = () -> {
             if (selectedCandId[0] == null || sessionIdHolder[0].isEmpty()) {
-                toast("请先生成或选中一张候选图");
+                Toast.makeText(host, "请先生成或选中一张候选图", Toast.LENGTH_SHORT).show();
                 return;
             }
-            final Dialog cmpD = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-            LinearLayout cl = new LinearLayout(this);
+            final Dialog cmpD = new Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            LinearLayout cl = new LinearLayout(host);
             cl.setOrientation(LinearLayout.VERTICAL);
             cl.setBackgroundColor(Color.BLACK);
-            int cmpTopPad = Math.max(dp(12), ScreenInsets.getStatusBarHeight(this) + dp(8));
-            int cmpBotPad = Math.max(dp(14), ScreenInsets.getNavigationBarHeight(this) + dp(10));
-            cl.setPadding(dp(12), cmpTopPad, dp(12), cmpBotPad);
+            int cmpTopPad = Math.max(aiDp(host, 12), ScreenInsets.getStatusBarHeight(host) + aiDp(host, 8));
+            int cmpBotPad = Math.max(aiDp(host, 14), ScreenInsets.getNavigationBarHeight(host) + aiDp(host, 10));
+            cl.setPadding(aiDp(host, 12), cmpTopPad, aiDp(host, 12), cmpBotPad);
 
             // Top bar: title | 上下同框/左右并排 toggle | × close (aligns with OnlineCompareDialog)
-            LinearLayout cmpTop = new LinearLayout(this);
+            LinearLayout cmpTop = new LinearLayout(host);
             cmpTop.setOrientation(LinearLayout.HORIZONTAL);
             cmpTop.setGravity(Gravity.CENTER_VERTICAL);
-            TextView cap = text("正式 vs 候选", 12, true);
+            TextView cap = aiText(host, "正式 vs 候选", 12, true);
             cap.setTextColor(Color.WHITE);
             cap.setGravity(Gravity.CENTER);
-            cap.setBackground(round(Color.rgb(48, 48, 54), 10));
-            cap.setPadding(dp(12), dp(6), dp(12), dp(6));
-            cmpTop.addView(cap, new LinearLayout.LayoutParams(-2, dp(34)));
+            cap.setBackground(aiRound(host, Color.rgb(48, 48, 54), 10));
+            cap.setPadding(aiDp(host, 12), aiDp(host, 6), aiDp(host, 12), aiDp(host, 6));
+            cmpTop.addView(cap, new LinearLayout.LayoutParams(-2, aiDp(host, 34)));
 
-            View spacer = new View(this);
+            View spacer = new View(host);
             cmpTop.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
             final boolean[] isHorizontal = {false};
-            final Button layoutToggleBtn = new Button(this);
+            final Button layoutToggleBtn = new Button(host);
             layoutToggleBtn.setText("上下同框");
             layoutToggleBtn.setTextSize(12);
             layoutToggleBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             layoutToggleBtn.setTextColor(Color.WHITE);
             layoutToggleBtn.setAllCaps(false);
-            layoutToggleBtn.setBackground(round(Color.rgb(52, 56, 66), 10));
-            layoutToggleBtn.setPadding(dp(12), 0, dp(12), 0);
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, dp(34));
-            tLp.rightMargin = dp(8);
+            layoutToggleBtn.setBackground(aiRound(host, Color.rgb(52, 56, 66), 10));
+            layoutToggleBtn.setPadding(aiDp(host, 12), 0, aiDp(host, 12), 0);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, aiDp(host, 34));
+            tLp.rightMargin = aiDp(host, 8);
             cmpTop.addView(layoutToggleBtn, tLp);
 
-            Button cmpCloseBtn = new Button(this);
+            Button cmpCloseBtn = new Button(host);
             cmpCloseBtn.setText("×");
             cmpCloseBtn.setTextSize(17);
             cmpCloseBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             cmpCloseBtn.setTextColor(Color.WHITE);
             cmpCloseBtn.setPadding(0, 0, 0, 0);
             cmpCloseBtn.setIncludeFontPadding(false);
-            cmpCloseBtn.setBackground(round(Color.rgb(56, 56, 62), 17));
-            cmpTop.addView(cmpCloseBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+            cmpCloseBtn.setBackground(aiRound(host, Color.rgb(56, 56, 62), 17));
+            cmpTop.addView(cmpCloseBtn, new LinearLayout.LayoutParams(aiDp(host, 34), aiDp(host, 34)));
 
             LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(-1, -2);
-            ctLp.bottomMargin = dp(10);
+            ctLp.bottomMargin = aiDp(host, 10);
             cl.addView(cmpTop, ctLp);
 
-            final LinearLayout pairBox = new LinearLayout(this);
+            final LinearLayout pairBox = new LinearLayout(host);
             pairBox.setOrientation(LinearLayout.VERTICAL);
 
-            final FrameLayout formalPane = new FrameLayout(this);
-            formalPane.setBackground(round(Color.rgb(16, 16, 20), 10));
-            ImageView topIm = new ImageView(this);
+            final FrameLayout formalPane = new FrameLayout(host);
+            formalPane.setBackground(aiRound(host, Color.rgb(16, 16, 20), 10));
+            ImageView topIm = new ImageView(host);
             topIm.setScaleType(ImageView.ScaleType.FIT_CENTER);
             formalPane.addView(topIm, new FrameLayout.LayoutParams(-1, -1));
-            TextView formalBadge = text("正式原图", 11, true);
+            TextView formalBadge = aiText(host, "正式原图", 11, true);
             formalBadge.setTextColor(Color.WHITE);
-            formalBadge.setBackground(round(Color.argb(185, 24, 24, 28), 6));
-            formalBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
+            formalBadge.setBackground(aiRound(host, Color.argb(185, 24, 24, 28), 6));
+            formalBadge.setPadding(aiDp(host, 8), aiDp(host, 4), aiDp(host, 8), aiDp(host, 4));
             FrameLayout.LayoutParams fbLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
-            fbLp.setMargins(dp(8), dp(8), dp(8), dp(8));
+            fbLp.setMargins(aiDp(host, 8), aiDp(host, 8), aiDp(host, 8), aiDp(host, 8));
             formalPane.addView(formalBadge, fbLp);
 
-            final FrameLayout candPane = new FrameLayout(this);
-            candPane.setBackground(round(Color.rgb(16, 16, 20), 10));
-            ImageView botIm = new ImageView(this);
+            final FrameLayout candPane = new FrameLayout(host);
+            candPane.setBackground(aiRound(host, Color.rgb(16, 16, 20), 10));
+            ImageView botIm = new ImageView(host);
             botIm.setScaleType(ImageView.ScaleType.FIT_CENTER);
             candPane.addView(botIm, new FrameLayout.LayoutParams(-1, -1));
-            TextView candBadge = text("候选图", 11, true);
+            TextView candBadge = aiText(host, "候选图", 11, true);
             candBadge.setTextColor(Color.WHITE);
-            candBadge.setBackground(round(Color.argb(220, 15, 133, 87), 6));
-            candBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
+            candBadge.setBackground(aiRound(host, Color.argb(220, 15, 133, 87), 6));
+            candBadge.setPadding(aiDp(host, 8), aiDp(host, 4), aiDp(host, 8), aiDp(host, 4));
             FrameLayout.LayoutParams cbLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
-            cbLp.setMargins(dp(8), dp(8), dp(8), dp(8));
+            cbLp.setMargins(aiDp(host, 8), aiDp(host, 8), aiDp(host, 8), aiDp(host, 8));
             candPane.addView(candBadge, cbLp);
 
             Runnable applyPairOrientation = () -> {
@@ -7799,7 +7743,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams p1 = h
                         ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
                         : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-                if (h) p1.rightMargin = dp(8); else p1.bottomMargin = dp(8);
+                if (h) p1.rightMargin = aiDp(host, 8); else p1.bottomMargin = aiDp(host, 8);
                 LinearLayout.LayoutParams p2 = h
                         ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
                         : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -7817,12 +7761,12 @@ public final class MainActivity extends Activity {
             });
             cmpCloseBtn.setOnClickListener(v -> cmpD.dismiss());
 
-            onlineClient.loadFullImage(workId, currentActiveToken[0], new OnlineGalleryClient.ProgressCallback<Bitmap>() {
+            client.loadFullImage(workId, currentActiveToken[0], new OnlineGalleryClient.ProgressCallback<Bitmap>() {
                 @Override public void onProgress(int p) {}
                 @Override public void onSuccess(Bitmap b) { if (cmpD.isShowing() && b != null) topIm.setImageBitmap(b); }
                 @Override public void onError(Exception e) {}
             });
-            onlineClient.loadAiEditCandidateBitmap(sessionIdHolder[0], selectedCandId[0], new OnlineGalleryClient.Callback<Bitmap>() {
+            client.loadAiEditCandidateBitmap(sessionIdHolder[0], selectedCandId[0], new OnlineGalleryClient.Callback<Bitmap>() {
                 @Override public void onSuccess(Bitmap b) { if (cmpD.isShowing() && b != null) botIm.setImageBitmap(b); }
                 @Override public void onError(Exception e) {}
             });
@@ -7840,7 +7784,7 @@ public final class MainActivity extends Activity {
             hdrSub.setText(workTitle + " · P" + pageIndex + " · " + s.optString("revisionLabel", "正式原版"));
             org.json.JSONArray msgs = s.optJSONArray("messages");
             if (msgs == null || msgs.length() == 0) {
-                TextView empty = text("当前图片 P" + pageIndex + " 的独立会话。输入修改要求开始。", 12, false);
+                TextView empty = aiText(host, "当前图片 P" + pageIndex + " 的独立会话。输入修改要求开始。", 12, false);
                 empty.setTextColor(Color.GRAY);
                 thread.addView(empty);
             } else {
@@ -7849,73 +7793,73 @@ public final class MainActivity extends Activity {
                     if (m == null) continue;
                     String role = m.optString("role");
                     if ("user".equals(role)) {
-                        TextView bubble = text(m.optString("text"), 13, false);
+                        TextView bubble = aiText(host, m.optString("text"), 13, false);
                         bubble.setTextColor(Color.WHITE);
-                        bubble.setBackground(round(Color.rgb(48, 48, 52), 12));
-                        bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
+                        bubble.setBackground(aiRound(host, Color.rgb(48, 48, 52), 12));
+                        bubble.setPadding(aiDp(host, 12), aiDp(host, 8), aiDp(host, 12), aiDp(host, 8));
                         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
                         blp.gravity = Gravity.END;
-                        blp.bottomMargin = dp(8);
+                        blp.bottomMargin = aiDp(host, 8);
                         thread.addView(bubble, blp);
                     } else if ("assistant".equals(role)) {
                         String cid = m.optString("candidateId");
                         boolean isSel = cid.equals(selectedCandId[0]);
-                        LinearLayout card = new LinearLayout(this);
+                        LinearLayout card = new LinearLayout(host);
                         card.setOrientation(LinearLayout.VERTICAL);
-                        card.setBackground(round(isSel ? Color.rgb(34, 52, 78) : Color.rgb(32, 32, 36), 12));
-                        card.setPadding(dp(10), dp(8), dp(10), dp(8));
-                        TextView info = text(m.optString("text") + (isSel ? "（已选中）" : ""), 12, true);
+                        card.setBackground(aiRound(host, isSel ? Color.rgb(34, 52, 78) : Color.rgb(32, 32, 36), 12));
+                        card.setPadding(aiDp(host, 10), aiDp(host, 8), aiDp(host, 10), aiDp(host, 8));
+                        TextView info = aiText(host, m.optString("text") + (isSel ? "（已选中）" : ""), 12, true);
                         info.setTextColor(Color.rgb(220, 230, 245));
                         card.addView(info);
 
-                        final ImageView thumb = new ImageView(this);
+                        final ImageView thumb = new ImageView(host);
                         thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, dp(200));
-                        ilp.topMargin = dp(6);
+                        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, aiDp(host, 200));
+                        ilp.topMargin = aiDp(host, 6);
                         card.addView(thumb, ilp);
-                        onlineClient.loadAiEditCandidateBitmap(sessionIdHolder[0], cid, new OnlineGalleryClient.Callback<Bitmap>() {
+                        client.loadAiEditCandidateBitmap(sessionIdHolder[0], cid, new OnlineGalleryClient.Callback<Bitmap>() {
                             @Override public void onSuccess(Bitmap b) { if (chatDlg.isShowing() && b != null) thumb.setImageBitmap(b); }
                             @Override public void onError(Exception e) {}
                         });
 
-                        LinearLayout act = new LinearLayout(this);
+                        LinearLayout act = new LinearLayout(host);
                         act.setOrientation(LinearLayout.HORIZONTAL);
                         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
-                        alp.topMargin = dp(6);
-                        Button pickBtn = new Button(this);
+                        alp.topMargin = aiDp(host, 6);
+                        Button pickBtn = new Button(host);
                         pickBtn.setText(isSel ? "✓ 已选继续改" : "选中继续改");
                         pickBtn.setTextSize(11);
                         pickBtn.setTextColor(Color.WHITE);
-                        pickBtn.setBackground(round(Color.rgb(55, 65, 82), 8));
+                        pickBtn.setBackground(aiRound(host, Color.rgb(55, 65, 82), 8));
                         pickBtn.setAllCaps(false);
                         pickBtn.setOnClickListener(v -> {
                             selectedCandId[0] = cid;
                             renderSession[0].run();
                             followInput.requestFocus();
                         });
-                        Button cmpCBtn = new Button(this);
+                        Button cmpCBtn = new Button(host);
                         cmpCBtn.setText("与正式版对比");
                         cmpCBtn.setTextSize(11);
                         cmpCBtn.setTextColor(Color.WHITE);
-                        cmpCBtn.setBackground(round(Color.rgb(52, 52, 58), 8));
+                        cmpCBtn.setBackground(aiRound(host, Color.rgb(52, 52, 58), 8));
                         cmpCBtn.setAllCaps(false);
                         cmpCBtn.setOnClickListener(v -> {
                             selectedCandId[0] = cid;
                             showComparePair.run();
                         });
-                        act.addView(pickBtn, new LinearLayout.LayoutParams(0, dp(32), 1f));
-                        LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(0, dp(32), 1f);
-                        cp2.leftMargin = dp(6);
+                        act.addView(pickBtn, new LinearLayout.LayoutParams(0, aiDp(host, 32), 1f));
+                        LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(0, aiDp(host, 32), 1f);
+                        cp2.leftMargin = aiDp(host, 6);
                         act.addView(cmpCBtn, cp2);
                         card.addView(act, alp);
                         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-                        clp.bottomMargin = dp(8);
+                        clp.bottomMargin = aiDp(host, 8);
                         thread.addView(card, clp);
                     } else {
-                        TextView sysTv = text(m.optString("text"), 11, false);
+                        TextView sysTv = aiText(host, m.optString("text"), 11, false);
                         sysTv.setTextColor(Color.rgb(175, 195, 175));
                         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-                        slp.bottomMargin = dp(6);
+                        slp.bottomMargin = aiDp(host, 6);
                         thread.addView(sysTv, slp);
                     }
                 }
@@ -7930,7 +7874,7 @@ public final class MainActivity extends Activity {
         final String[] activeTaskId = {""};
         startPoll[0] = () -> {
             if (!chatDlg.isShowing() || activeTaskId[0].isEmpty()) return;
-            onlineClient.pollAiEditTask(activeTaskId[0], new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+            client.pollAiEditTask(activeTaskId[0], new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                 @Override public void onSuccess(org.json.JSONObject t) {
                     if (!chatDlg.isShowing() || t == null) return;
                     String st = t.optString("status");
@@ -7949,7 +7893,7 @@ public final class MainActivity extends Activity {
                         } else {
                             taskStatusTv.setText("生成失败：" + (t.isNull("error") ? "未知错误" : t.optString("error")));
                         }
-                        onlineClient.fetchAiEditSession(workId, pageIndex, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                        client.fetchAiEditSession(workId, pageIndex, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                             @Override public void onSuccess(org.json.JSONObject s) {
                                 currentSessionObj[0] = s;
                                 if (selectedCandId[0] == null && s != null && !s.isNull("selectedCandidateId")) {
@@ -7980,7 +7924,7 @@ public final class MainActivity extends Activity {
             confirmBtn.setEnabled(false);
             confirmBtn.setAlpha(0.45f);
             taskStatusTv.setText("正在提交修改任务…");
-            onlineClient.startAiEditGenerate(workId, pageIndex, ptxt, selectedCandId[0], getDeviceName(), new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+            client.startAiEditGenerate(workId, pageIndex, ptxt, selectedCandId[0], deviceName, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                 @Override public void onSuccess(org.json.JSONObject t) {
                     if (!chatDlg.isShowing() || t == null) return;
                     activeTaskId[0] = t.optString("taskId", "");
@@ -7991,7 +7935,7 @@ public final class MainActivity extends Activity {
                     polling[0] = false;
                     sendBtn.setEnabled(true);
                     taskStatusTv.setText("提交失败：" + e.getMessage());
-                    toast("AI 改图提交失败: " + e.getMessage());
+                    Toast.makeText(host, "AI 改图提交失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                 }
             });
         };
@@ -7999,29 +7943,47 @@ public final class MainActivity extends Activity {
 
         confirmBtn.setOnClickListener(v -> {
             if (selectedCandId[0] == null || selectedCandId[0].isEmpty()) return;
-            new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                    .setTitle("确认替换正式图片")
-                    .setMessage("确认使用当前候选图替换第 " + pageIndex + " 页吗？\n\n电脑端将保留历史备份并按「（修改版N）」递增命名，不改变其余页与文案。")
+            final boolean isLocalStaging = workId.startsWith("__local_ai__:");
+            new AlertDialog.Builder(host, ThemePalette.dialogThemeRes(host))
+                    .setTitle(isLocalStaging ? "确认保存 AI 改图" : "确认替换正式图片")
+                    .setMessage(isLocalStaging
+                            ? "确认使用当前候选图作为修改后的新版图片并保存回本地吗？"
+                            : "确认使用当前候选图替换第 " + pageIndex + " 页吗？\n\n电脑端将保留历史备份并按「（修改版N）」递增命名，不改变其余页与文案。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("确认替换", (d, w) -> {
                         confirmBtn.setEnabled(false);
-                        taskStatusTv.setText("正在同步替换电脑正式版…");
-                        onlineClient.confirmAiEditReplace(workId, pageIndex, selectedCandId[0], activeFileName[0], getDeviceName(), new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                        taskStatusTv.setText(isLocalStaging ? "正在拉回高清成品…" : "正在同步替换电脑正式版…");
+                        final String pickedCandId = selectedCandId[0];
+                        final String curSessId = sessionIdHolder[0];
+                        client.confirmAiEditReplace(workId, pageIndex, pickedCandId, activeFileName[0], deviceName, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                             @Override public void onSuccess(org.json.JSONObject res) {
                                 if (res == null || !res.optBoolean("ok", false)) {
-                                    toast("替换失败: " + (res != null ? res.optString("error") : ""));
+                                    Toast.makeText(host, "替换失败: " + (res != null ? res.optString("error") : ""), Toast.LENGTH_SHORT).show();
                                     confirmBtn.setEnabled(true);
                                     return;
                                 }
                                 String newToken = res.optString("newImageToken", "");
                                 currentActiveToken[0] = newToken;
                                 THUMBNAIL_CACHE.evictAll();
-                                toast("已确认替换：" + res.optString("newFile") + "（" + res.optString("revisionLabel") + "）");
-                                if (replaceCallback != null) replaceCallback.onReplaced(newToken);
+                                if (isLocalStaging && confirmCallback != null) {
+                                    client.loadAiEditCandidateBitmap(curSessId, pickedCandId, new OnlineGalleryClient.Callback<Bitmap>() {
+                                        @Override public void onSuccess(Bitmap editedBmp) {
+                                            confirmCallback.onConfirmed(newToken, editedBmp);
+                                            chatDlg.dismiss();
+                                        }
+                                        @Override public void onError(Exception e) {
+                                            Toast.makeText(host, "拉回成品失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                            confirmBtn.setEnabled(true);
+                                        }
+                                    });
+                                    return;
+                                }
+                                Toast.makeText(host, "已确认替换：" + res.optString("newFile") + "（" + res.optString("revisionLabel") + "）", Toast.LENGTH_SHORT).show();
+                                if (confirmCallback != null) confirmCallback.onConfirmed(newToken, null);
                                 chatDlg.dismiss();
                             }
                             @Override public void onError(Exception e) {
-                                toast("确认替换失败: " + e.getMessage());
+                                Toast.makeText(host, "确认替换失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                                 confirmBtn.setEnabled(true);
                             }
                         });
@@ -8032,7 +7994,7 @@ public final class MainActivity extends Activity {
         chatDlg.setOnDismissListener(d -> pollHandler.removeCallbacksAndMessages(null));
         chatDlg.show();
 
-        onlineClient.fetchAiEditSession(workId, pageIndex, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+        client.fetchAiEditSession(workId, pageIndex, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
             @Override public void onSuccess(org.json.JSONObject s) {
                 if (!chatDlg.isShowing() || s == null) return;
                 currentSessionObj[0] = s;

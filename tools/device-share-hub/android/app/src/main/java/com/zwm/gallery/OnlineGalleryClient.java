@@ -2527,7 +2527,8 @@ public final class OnlineGalleryClient {
                 || "/api/online/update-copy".equals(path)
                 || "/api/online/ai-edit/presets".equals(path)
                 || "/api/online/ai-edit/generate".equals(path)
-                || "/api/online/ai-edit/confirm".equals(path);
+                || "/api/online/ai-edit/confirm".equals(path)
+                || "/api/online/ai-edit/import-local".equals(path);
     }
 
     private String rawHttpPost(URL url, String jsonBody) throws Exception {
@@ -2883,6 +2884,53 @@ public final class OnlineGalleryClient {
             try {
                 String path = "/api/online/compare-similarity?id=" + URLEncoder.encode(workId, "UTF-8");
                 String resp = rawHttpGet(new URL(resolveBaseUrl() + path), 6000, 15000);
+                JSONObject json = new JSONObject(resp);
+                mainHandler.post(() -> callback.onSuccess(json));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void downloadSingleImageFile(
+            String workId,
+            String fileName,
+            boolean isLive,
+            boolean autoLive,
+            String liveMode,
+            Callback<java.io.File> callback
+    ) {
+        if (workId == null || fileName == null || fileName.isEmpty()) {
+            mainHandler.post(() -> callback.onError(new IllegalArgumentException("无效图片参数")));
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                java.io.File targetDir = new java.io.File(context.getFilesDir(), "work-library/online/" + workId);
+                if (!targetDir.exists()) targetDir.mkdirs();
+                java.io.File f = downloadOneImageToFile(resolveBaseUrl(), targetDir, workId, fileName, isLive, autoLive, liveMode);
+                mainHandler.post(() -> callback.onSuccess(f));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public void importLocalAiEditImage(
+            byte[] jpegBytes,
+            String filename,
+            String title,
+            String deviceName,
+            Callback<JSONObject> callback
+    ) {
+        executor.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("imageBase64", android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP));
+                body.put("filename", filename != null && !filename.isEmpty() ? filename : "local.jpg");
+                body.put("title", title != null && !title.isEmpty() ? title : "本地照片");
+                body.put("device", deviceName != null ? deviceName : "Android");
+                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/import-local"), body.toString());
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {

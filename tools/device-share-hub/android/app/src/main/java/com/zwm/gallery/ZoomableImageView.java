@@ -32,12 +32,15 @@ public class ZoomableImageView extends ImageView {
     private static final float DOUBLE_TAP_SCALE = 2.5f;
 
     private final Matrix matrix = new Matrix();
+    private final Matrix baseMatrix = new Matrix();
+    private final Matrix liveMatrix = new Matrix();
     private final float[] matrixValues = new float[9];
 
     private ScaleGestureDetector scaleDetector;
     private GestureDetector gestureDetector;
     private OnSwipeListener swipeListener;
     private Runnable singleTapListener;
+    private Runnable dismissListener;
 
     private float currentScale = 1.0f;
     private boolean isAnimating = false;
@@ -45,6 +48,10 @@ public class ZoomableImageView extends ImageView {
     private float downY = 0f;
     private boolean swipeDispatched = false;
     private boolean multiTouchSeen = false;
+    private boolean liveActive = false;
+    private float liveZoom = 1.0f;
+    private float liveOffsetX = 0.5f;
+    private float liveOffsetY = 0.5f;
 
     public ZoomableImageView(Context context) {
         super(context);
@@ -152,6 +159,30 @@ public class ZoomableImageView extends ImageView {
         this.singleTapListener = listener;
     }
 
+    public void setOnDismissListener(Runnable listener) {
+        this.dismissListener = listener;
+    }
+
+    public void setLiveOverlay(float zoom, float offsetX, float offsetY) {
+        this.liveZoom = zoom;
+        this.liveOffsetX = offsetX;
+        this.liveOffsetY = offsetY;
+        this.liveActive = true;
+        if (!isAnimating && currentScale <= 1.02f) {
+            applyLiveTransform();
+        }
+    }
+
+    public void clearLiveOverlay() {
+        this.liveActive = false;
+        this.liveZoom = 1.0f;
+        this.liveOffsetX = 0.5f;
+        this.liveOffsetY = 0.5f;
+        if (!isAnimating && currentScale <= 1.02f) {
+            setImageMatrix(matrix);
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (isAnimating) return true;
@@ -163,15 +194,28 @@ public class ZoomableImageView extends ImageView {
             multiTouchSeen = false;
         } else if (action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() > 1) {
             multiTouchSeen = true;
+        } else if (action == MotionEvent.ACTION_MOVE && !multiTouchSeen && !swipeDispatched
+                && event.getPointerCount() == 1 && currentScale <= 1.05f && dismissListener != null) {
+            float diffX = event.getX() - downX;
+            float diffY = event.getY() - downY;
+            float density = getResources().getDisplayMetrics().density;
+            if (diffY > 12 * density && diffY > Math.abs(diffX) * 1.25f) {
+                setTranslationX(0f);
+                setTranslationY(diffY * 0.45f);
+            }
         }
         boolean scaleHandled = scaleDetector.onTouchEvent(event);
         boolean gestureHandled = gestureDetector.onTouchEvent(event);
-        if (action == MotionEvent.ACTION_UP && !swipeDispatched && !multiTouchSeen && currentScale <= 1.05f) {
+        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                && !swipeDispatched && !multiTouchSeen && currentScale <= 1.05f) {
             float diffX = event.getX() - downX;
             float diffY = event.getY() - downY;
-            float threshold = 48 * getResources().getDisplayMetrics().density;
+            float density = getResources().getDisplayMetrics().density;
+            float threshold = 48 * density;
             if (Math.abs(diffX) > threshold && Math.abs(diffX) > Math.abs(diffY) * 1.25f) {
                 swipeDispatched = true;
+                setTranslationX(0f);
+                setTranslationY(0f);
                 if (diffX < 0) {
                     if (swipeListener != null) swipeListener.onSwipeLeft();
                 } else {
@@ -179,6 +223,20 @@ public class ZoomableImageView extends ImageView {
                 }
                 return true;
             }
+            if (action == MotionEvent.ACTION_UP && dismissListener != null
+                    && diffY > 85 * density && diffY > Math.abs(diffX) * 1.25f) {
+                swipeDispatched = true;
+                setTranslationX(0f);
+                setTranslationY(0f);
+                dismissListener.run();
+                return true;
+            }
+            if (getTranslationY() != 0f || getTranslationX() != 0f) {
+                animate().translationX(0f).translationY(0f).setDuration(140).start();
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            setTranslationX(0f);
+            setTranslationY(0f);
         }
         return scaleHandled || gestureHandled || super.onTouchEvent(event);
     }
@@ -221,8 +279,32 @@ public class ZoomableImageView extends ImageView {
 
         matrix.postScale(scale, scale);
         matrix.postTranslate(dx, dy);
+        baseMatrix.set(matrix);
         currentScale = 1.0f;
-        setImageMatrix(matrix);
+        setTranslationX(0f);
+        setTranslationY(0f);
+        if (liveActive && liveZoom > 1.0001f) {
+            applyLiveTransform();
+        } else {
+            setImageMatrix(matrix);
+        }
+    }
+
+    private void applyLiveTransform() {
+        int vw = getWidth();
+        int vh = getHeight();
+        if (getDrawable() == null || vw <= 0 || vh <= 0) return;
+        liveMatrix.set(baseMatrix);
+        if (liveActive && liveZoom > 1.0001f) {
+            float cx = vw * 0.5f;
+            float cy = vh * 0.5f;
+            liveMatrix.postScale(liveZoom, liveZoom, cx, cy);
+            float maxShiftX = vw * (liveZoom - 1f) * 0.5f;
+            float maxShiftY = vh * (liveZoom - 1f) * 0.5f;
+            liveMatrix.postTranslate((0.5f - liveOffsetX) * 2f * maxShiftX,
+                    (0.5f - liveOffsetY) * 2f * maxShiftY);
+        }
+        setImageMatrix(liveMatrix);
     }
 
     private void animateScale(float fromScale, float toScale, float focusX, float focusY) {

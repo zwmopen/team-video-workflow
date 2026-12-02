@@ -416,6 +416,8 @@ public final class OnlineGalleryClient {
         config.timeoutIntervalForRequest = 25
         config.timeoutIntervalForResource = 60
         config.httpMaximumConnectionsPerHost = 20
+        // 局域网直连绝不走系统代理（如 Clash / VPN HTTP 代理），避免内网 192.168.x.x:45835 被劫持报离线
+        config.connectionProxyDictionary = [:]
         // DSH-201：原图另起一套参数。60 秒资源超时对 3MB 原图在弱网下太短，
         // 一旦被判死就整张重下（服务端没有 Range），等于把已经收到的字节全扔了。
         let fullConfig = URLSessionConfiguration.default
@@ -423,6 +425,7 @@ public final class OnlineGalleryClient {
         fullConfig.timeoutIntervalForResource = 180
         fullConfig.httpMaximumConnectionsPerHost = Self.fullImageConcurrency
         fullConfig.waitsForConnectivity = false
+        fullConfig.connectionProxyDictionary = [:]
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let cacheDirectory = caches.appendingPathComponent("OnlineGalleryImageCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
@@ -576,10 +579,20 @@ public final class OnlineGalleryClient {
     }
 
     private func orderedDirectCandidates() -> [String] {
-        let sources = [cachedBaseUrl, resolveLanBaseUrl(), prefs.string(forKey: Self.prefBeaconUrlKey),
-                       prefs.string(forKey: Self.prefLastGoodKey), "http://127.0.0.1:\(Self.defaultPort)"]
+        let existingCached = cachedBaseUrl
+        let lanPrimary = resolveLanBaseUrl()
+        let sources: [String?] = [
+            existingCached,
+            lanPrimary,
+            prefs.string(forKey: Self.prefBeaconUrlKey),
+            prefs.string(forKey: prefCustomUrlKey),
+            prefs.string(forKey: Self.prefLastGoodKey),
+            "http://127.0.0.1:\(Self.defaultPort)"
+        ]
         var seen = Set<String>()
-        let candidates = sources.compactMap { $0 }.filter { seen.insert($0).inserted }
+        let candidates = sources
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
         return TransferChannelPreferences.orderedChannels(strategy: RemoteRelayProfile.transportStrategy).flatMap { channel -> [String] in
             guard (channel == .lan || channel == .usb), TransferChannelPreferences.isEnabled(channel) else { return [] }
             return candidates.filter { candidate in
@@ -682,6 +695,22 @@ public final class OnlineGalleryClient {
         cachedBaseUrl = trimmed.isEmpty ? nil : trimmed
     }
 
+    /// 局域网主动发现（UDP 信标 / /api/online/status 验真 / 候选回退命中）的电脑地址：
+    /// 同步写入 custom / lastGood / beacon，并在已失效时清掉过期的手填地址，避免换网段后旧 IP 永久卡死。
+    public func applyDiscoveredBaseUrl(_ urlString: String) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !Self.isLoopback(trimmed) else { return }
+        if let manual = prefs.string(forKey: Self.prefManualUrlKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !manual.isEmpty, manual != trimmed {
+            prefs.removeObject(forKey: Self.prefManualUrlKey)
+        }
+        prefs.set(trimmed, forKey: prefCustomUrlKey)
+        prefs.set(trimmed, forKey: Self.prefLastGoodKey)
+        prefs.set(trimmed, forKey: Self.prefBeaconUrlKey)
+        prefs.set(Date().timeIntervalSince1970 * 1000, forKey: Self.prefBeaconAtKey)
+        cachedBaseUrl = trimmed
+    }
+
     /// 用户在设置里手工指定的地址：视为明确意图，不被自动发现覆盖
     public func setManualBaseUrl(_ urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespaces)
@@ -723,7 +752,7 @@ public final class OnlineGalleryClient {
             ]
             if let data = try? JSONSerialization.data(withJSONObject: enrollBody) {
                 enrollReq.httpBody = data
-                URLSession.shared.dataTask(with: galleryTimedRequest(enrollReq)) { _, _, _ in }.resumeGalleryDirect()
+                session.dataTask(with: galleryTimedRequest(enrollReq)) { _, _, _ in }.resumeGalleryDirect()
             }
         }
         // 2) 兼容旧版白名单登记
@@ -738,7 +767,7 @@ public final class OnlineGalleryClient {
         } catch {
             return
         }
-        URLSession.shared.dataTask(with: galleryTimedRequest(request)) { _, response, _ in
+        session.dataTask(with: galleryTimedRequest(request)) { _, response, _ in
             // 静默：白名单是辅助能力，断网/PC 未启动/超时都忽略，不影响主流程。
             if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                 NSLog("[DeviceRegister] OK (%@)", deviceId.prefix(8).description)
@@ -987,55 +1016,10 @@ public final class OnlineGalleryClient {
 
     public func fetchCategories(refresh: Bool = false, completion: @escaping (Result<OnlineCategoriesResult, Error>) -> Void) {
         let requestID = beginCategoriesRequest()
-        let baseUrl = resolveBaseUrl()
-        let path = refresh ? "\(baseUrl)/api/online/categories?refresh=1" : "\(baseUrl)/api/online/categories"
-        guard let url = URL(string: path) else {
+        let candidates = orderedDirectCandidates()
+        guard !candidates.isEmpty else {
             completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效的服务器地址"])))
             return
-        }
-        let runLan = { [weak self] in
-            guard let self = self else { return }
-            self.session.dataTask(with: galleryTimedRequest(self.galleryRead(url))) { [weak self] data, _, error in
-                if let error = error {
-                    if let cached = self?.lastRemoteCategoriesResult {
-                        DispatchQueue.main.async { completion(.success(cached)) }
-                        return
-                    }
-                    DispatchQueue.main.async { completion(.failure(error)) }
-                    return
-                }
-                guard let data = data else {
-                    DispatchQueue.main.async { completion(.failure(NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"]))) }
-                    return
-                }
-                // A slow earlier response must not replace the cache from a newer refresh.
-                self?.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
-                do {
-                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-                    var categories: [OnlineCategoryItem] = []
-                    if let catArr = json["categories"] as? [[String: Any]] {
-                        for item in catArr {
-                            if let name = item["name"] as? String, let count = item["count"] as? Int {
-                                categories.append(OnlineCategoryItem(name: name, count: count))
-                            }
-                        }
-                    }
-                    var stages: [OnlineCategoryItem] = []
-                    if let stageArr = json["stages"] as? [[String: Any]] {
-                        for item in stageArr {
-                            if let name = item["name"] as? String, let count = item["count"] as? Int {
-                                stages.append(OnlineCategoryItem(name: name, count: count))
-                            }
-                        }
-                    }
-                    let total = (json["total"] as? Int) ?? 0
-                    let result = OnlineCategoriesResult(categories: categories, stages: stages, total: total)
-                    DispatchQueue.main.async { completion(.success(result)) }
-                } catch {
-                    NSLog("[OnlineGalleryClient] fetchCategories failed: %@", error.localizedDescription)
-                    DispatchQueue.main.async { completion(.failure(error)) }
-                }
-            }.resumeGalleryDirect()
         }
         if shouldTryRemoteFirst() {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1045,19 +1029,104 @@ public final class OnlineGalleryClient {
                     DispatchQueue.main.async { completion(.success(cached)) }
                     return
                 }
-                runLan()
+                self?.performFetchCategoriesLanTask(candidates: candidates, candidateIndex: 0, refresh: refresh, requestID: requestID, completion: completion)
             }
             return
         }
-        runLan()
+        performFetchCategoriesLanTask(candidates: candidates, candidateIndex: 0, refresh: refresh, requestID: requestID, completion: completion)
     }
 
-    public func fetchWorks(category: String? = nil, query: String? = nil,
-                           sortKey: String? = nil,
-                           refresh: Bool = false,
-                           completion: @escaping (Result<[OnlineWorkEntry], Error>) -> Void) {
-        let requestID = beginWorksRequest()
-        let baseUrl = resolveBaseUrl()
+    private func performFetchCategoriesLanTask(
+        candidates: [String],
+        candidateIndex: Int,
+        refresh: Bool,
+        requestID: UInt64,
+        lastError: Error? = nil,
+        completion: @escaping (Result<OnlineCategoriesResult, Error>) -> Void
+    ) {
+        guard candidateIndex < candidates.count else {
+            if let cached = lastRemoteCategoriesResult {
+                DispatchQueue.main.async { completion(.success(cached)) }
+                return
+            }
+            let err = lastError ?? NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法连接电脑在线相册"])
+            DispatchQueue.main.async { completion(.failure(err)) }
+            return
+        }
+        let baseUrl = candidates[candidateIndex]
+        let path = refresh ? "\(baseUrl)/api/online/categories?refresh=1" : "\(baseUrl)/api/online/categories"
+        guard let url = URL(string: path) else {
+            performFetchCategoriesLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, refresh: refresh, requestID: requestID, lastError: lastError, completion: completion)
+            return
+        }
+        var request = galleryRead(url)
+        request.timeoutInterval = 8
+        session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, response, error in
+            guard let self = self else { return }
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            let httpOK = statusCode.map { (200..<300).contains($0) } ?? false
+            if statusCode == 403 {
+                DispatchQueue.main.async { completion(.failure(RemoteRelayError.approvalRequired)) }
+                return
+            }
+            if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
+                if candidateIndex + 1 < candidates.count {
+                    self.performFetchCategoriesLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, refresh: refresh, requestID: requestID, lastError: error, completion: completion)
+                    return
+                }
+                if let cached = self.lastRemoteCategoriesResult {
+                    DispatchQueue.main.async { completion(.success(cached)) }
+                    return
+                }
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            guard let data = data else {
+                let emptyErr = NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"])
+                if candidateIndex + 1 < candidates.count {
+                    self.performFetchCategoriesLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, refresh: refresh, requestID: requestID, lastError: emptyErr, completion: completion)
+                    return
+                }
+                DispatchQueue.main.async { completion(.failure(emptyErr)) }
+                return
+            }
+            // A slow earlier response must not replace the cache from a newer refresh.
+            self.saveCategoriesSnapshotIfLatest(data, requestID: requestID)
+            do {
+                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                var categories: [OnlineCategoryItem] = []
+                if let catArr = json["categories"] as? [[String: Any]] {
+                    for item in catArr {
+                        if let name = item["name"] as? String, let count = item["count"] as? Int {
+                            categories.append(OnlineCategoryItem(name: name, count: count))
+                        }
+                    }
+                }
+                var stages: [OnlineCategoryItem] = []
+                if let stageArr = json["stages"] as? [[String: Any]] {
+                    for item in stageArr {
+                        if let name = item["name"] as? String, let count = item["count"] as? Int {
+                            stages.append(OnlineCategoryItem(name: name, count: count))
+                        }
+                    }
+                }
+                let total = (json["total"] as? Int) ?? 0
+                let result = OnlineCategoriesResult(categories: categories, stages: stages, total: total)
+                if candidateIndex > 0 && !Self.isLoopback(baseUrl) {
+                    self.applyDiscoveredBaseUrl(baseUrl)
+                } else {
+                    self.cachedBaseUrl = baseUrl
+                    self.markBaseUrlGood(baseUrl)
+                }
+                DispatchQueue.main.async { completion(.success(result)) }
+            } catch {
+                NSLog("[OnlineGalleryClient] fetchCategories failed: %@", error.localizedDescription)
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }.resumeGalleryDirect()
+    }
+
+    private func buildWorksURL(baseUrl: String, category: String?, query: String?, sortKey: String?, refresh: Bool) -> URL? {
         var components = URLComponents(string: "\(baseUrl)/api/online/works")
         var queryItems: [URLQueryItem] = []
         if refresh {
@@ -1076,7 +1145,17 @@ public final class OnlineGalleryClient {
         if !queryItems.isEmpty {
             components?.queryItems = queryItems
         }
-        guard let url = components?.url else {
+        return components?.url
+    }
+
+    public func fetchWorks(category: String? = nil, query: String? = nil,
+                           sortKey: String? = nil,
+                           refresh: Bool = false,
+                           completion: @escaping (Result<[OnlineWorkEntry], Error>) -> Void) {
+        let requestID = beginWorksRequest()
+        let candidates = orderedDirectCandidates()
+        guard !candidates.isEmpty,
+              candidates.contains(where: { buildWorksURL(baseUrl: $0, category: category, query: query, sortKey: sortKey, refresh: refresh) != nil }) else {
             completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL 构造失败"])))
             return
         }
@@ -1092,14 +1171,20 @@ public final class OnlineGalleryClient {
                         completion(.success(filtered))
                     }
                 } catch {
-                    self.performFetchWorksLanTask(url: url, category: category, query: query,
-                        requestID: requestID, baseUrl: baseUrl,
-                        deniedRemotely: Self.requiresApproval(error), completion: completion)
+                    self.performFetchWorksLanTask(
+                        candidates: candidates, candidateIndex: 0,
+                        category: category, query: query, sortKey: sortKey, refresh: refresh,
+                        requestID: requestID, deniedRemotely: Self.requiresApproval(error), completion: completion
+                    )
                 }
             }
             return
         }
-        performFetchWorksLanTask(url: url, category: category, query: query, requestID: requestID, baseUrl: baseUrl, completion: completion)
+        performFetchWorksLanTask(
+            candidates: candidates, candidateIndex: 0,
+            category: category, query: query, sortKey: sortKey, refresh: refresh,
+            requestID: requestID, completion: completion
+        )
     }
 
     static func requiresApproval(_ error: Error) -> Bool {
@@ -1108,13 +1193,51 @@ public final class OnlineGalleryClient {
         return false
     }
 
-    private func performFetchWorksLanTask(url: URL, category: String?, query: String?, requestID: UInt64, baseUrl: String, deniedRemotely: Bool = false, completion: @escaping (Result<[OnlineWorkEntry], Error>) -> Void) {
-        session.dataTask(with: galleryTimedRequest(galleryRead(url))) { [weak self] data, response, error in
-            let httpOK = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+    private func performFetchWorksLanTask(
+        candidates: [String],
+        candidateIndex: Int,
+        category: String?,
+        query: String?,
+        sortKey: String?,
+        refresh: Bool,
+        requestID: UInt64,
+        deniedRemotely: Bool = false,
+        lastError: Error? = nil,
+        completion: @escaping (Result<[OnlineWorkEntry], Error>) -> Void
+    ) {
+        guard candidateIndex < candidates.count else {
+            let err = deniedRemotely ? RemoteRelayError.approvalRequired : (lastError ?? URLError(.cannotConnectToHost))
+            DispatchQueue.main.async { completion(.failure(err)) }
+            return
+        }
+        let baseUrl = candidates[candidateIndex]
+        guard let url = buildWorksURL(baseUrl: baseUrl, category: category, query: query, sortKey: sortKey, refresh: refresh) else {
+            performFetchWorksLanTask(
+                candidates: candidates, candidateIndex: candidateIndex + 1,
+                category: category, query: query, sortKey: sortKey, refresh: refresh,
+                requestID: requestID, deniedRemotely: deniedRemotely, lastError: lastError, completion: completion
+            )
+            return
+        }
+        var request = galleryRead(url)
+        request.timeoutInterval = 8
+        session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, response, error in
+            guard let self = self else { return }
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            let httpOK = statusCode.map { (200..<300).contains($0) } ?? false
+            if statusCode != 403 && (error != nil || !httpOK) && (candidateIndex + 1 < candidates.count) {
+                let candidateErr = error ?? URLError(.badServerResponse)
+                self.performFetchWorksLanTask(
+                    candidates: candidates, candidateIndex: candidateIndex + 1,
+                    category: category, query: query, sortKey: sortKey, refresh: refresh,
+                    requestID: requestID, deniedRemotely: deniedRemotely, lastError: candidateErr, completion: completion
+                )
+                return
+            }
             if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
-                let deniedLocally = (response as? HTTPURLResponse)?.statusCode == 403
+                let deniedLocally = statusCode == 403
                 let lanError: Error = deniedLocally || deniedRemotely ? RemoteRelayError.approvalRequired : error
-                if RemoteRelayProfile.load() != nil, let self = self {
+                if RemoteRelayProfile.load() != nil {
                     DispatchQueue.global(qos: .userInitiated).async {
                         do {
                             let remoteWorks = try self.fetchRemoteCatalogWorks()
@@ -1144,7 +1267,13 @@ public final class OnlineGalleryClient {
                       let works = json["works"] as? [[String: Any]] else {
                     throw URLError(.cannotParseResponse)
                 }
-                if isFullList { self?.saveWorksSnapshotIfLatest(data, requestID: requestID) }
+                if isFullList { self.saveWorksSnapshotIfLatest(data, requestID: requestID) }
+                if candidateIndex > 0 && !Self.isLoopback(baseUrl) {
+                    self.applyDiscoveredBaseUrl(baseUrl)
+                } else {
+                    self.cachedBaseUrl = baseUrl
+                    self.markBaseUrlGood(baseUrl)
+                }
                 let viewState = json["viewState"] as? [String: Any]
                 let scanRevision = json["scanRevision"] as? Int ?? -1
                 var entries: [OnlineWorkEntry] = []
@@ -1820,6 +1949,49 @@ public final class OnlineGalleryClient {
         }
     }
 
+    public func downloadSingleOriginalFile(
+        workId: String,
+        imagePath: String,
+        completion: @escaping (Result<URL, Error>) -> Void
+    ) {
+        let prefix = workId.isEmpty ? "" : "\(workId)_"
+        let cacheKey = "\(prefix)\(imagePath)_full" as NSString
+        let safeFileName = cacheKey
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        let diskURL = diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
+        if fileManager.fileExists(atPath: diskURL.path),
+           let size = try? diskURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 1024 {
+            DispatchQueue.main.async { completion(.success(diskURL)) }
+            return
+        }
+        let baseUrl = resolveBaseUrl()
+        var components = URLComponents(string: "\(baseUrl)/api/online/image")
+        components?.queryItems = [
+            URLQueryItem(name: "path", value: imagePath),
+            URLQueryItem(name: "id", value: workId),
+            URLQueryItem(name: "file", value: (imagePath as NSString).lastPathComponent),
+            URLQueryItem(name: "thumb", value: "0")
+        ]
+        guard let url = components?.url else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "OnlineGalleryClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "图片地址无效"])))
+            }
+            return
+        }
+        downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: 1, maxAttempts: originalMaxAttempts) { res in
+            DispatchQueue.main.async {
+                switch res {
+                case .success:
+                    completion(.success(diskURL))
+                case .failure(let err):
+                    completion(.failure(err))
+                }
+            }
+        }
+    }
+
     public func downloadWorkImages(
         entry: OnlineWorkEntry,
         onProgress: @escaping (Int, Int, String) -> Void,
@@ -2461,6 +2633,58 @@ public final class OnlineGalleryClient {
     }
 
     // MARK: - T16 手机端 AI 对话改图与确认替换
+
+    public func importLocalAiEditImage(
+        image: UIImage,
+        filename: String,
+        title: String,
+        deviceName: String,
+        completion: @escaping ([String: Any]?, String?) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let maxSide: CGFloat = 1600
+            let w = image.size.width
+            let h = image.size.height
+            let scale = min(1.0, maxSide / max(1.0, max(w, h)))
+            let targetSize = CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            let scaled = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            guard let jpegData = scaled.jpegData(compressionQuality: 0.88) else {
+                DispatchQueue.main.async { completion(nil, "图片编码失败") }
+                return
+            }
+            let baseUrl = self.resolveBaseUrl()
+            let payload: [String: Any] = [
+                "imageBase64": jpegData.base64EncodedString(),
+                "filename": filename.isEmpty ? "local.jpg" : filename,
+                "title": title.isEmpty ? "本地照片" : title,
+                "device": deviceName
+            ]
+            guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/import-local"),
+                  let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+                DispatchQueue.main.async { completion(nil, "请求参数无效") }
+                return
+            }
+            var req = self.galleryRead(url, body: bodyData)
+            req.timeoutInterval = 20
+            self.session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
+                let code = (response as? HTTPURLResponse)?.statusCode
+                guard let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    let fallback = code.map { $0 == 403 ? "请确认手机已获「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请先连接电脑局域网")
+                    DispatchQueue.main.async { completion(nil, fallback) }
+                    return
+                }
+                let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+                let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "上传失败")
+                DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
+            }.resumeGalleryDirect()
+        }
+    }
 
     public func fetchAiEditPresets(completion: @escaping ([String: Any]?) -> Void) {
         let baseUrl = resolveBaseUrl()

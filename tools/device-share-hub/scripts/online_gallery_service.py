@@ -3033,6 +3033,14 @@ class WorkScanner:
         """严格在指定作品目录及其子目录内解析图片路径，绝对物理隔离，彻底杜绝跨作品串图。"""
         if not work:
             return None
+        if str(work.get("id") or "").startswith("__local_ai__:"):
+            wp = os.path.realpath(work.get("path") or "")
+            bn = (file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+            if wp and bn:
+                cand = os.path.realpath(os.path.join(wp, bn))
+                if os.path.commonpath([wp, cand]) == wp and os.path.isfile(cand):
+                    return cand
+            return None
         if self.library_profile == "generic":
             raw_f = (file_name or "").strip()
             if raw_f.startswith("__src__:") and self.enable_source_compare:
@@ -5391,7 +5399,52 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             cls._ai_editor_instance = mgr
         return mgr
 
+    @classmethod
+    def _local_ai_staging_root(cls) -> Path:
+        root = Path(os.environ.get("DSH_GALLERY_AI_EDIT_DIR") or gallery_settings.APP_DIR) / "ai_edit_local"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    @classmethod
+    def _cleanup_expired_local_ai_dirs(cls, root: Path, max_age_sec: float = 86400.0) -> None:
+        cutoff = time.time() - max_age_sec
+        try:
+            for item in root.iterdir():
+                if not item.is_dir():
+                    continue
+                try:
+                    if item.stat().st_mtime < cutoff:
+                        shutil.rmtree(item, ignore_errors=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
     def _resolve_online_work(self, work_id: str) -> Optional[Dict[str, Any]]:
+        if work_id.startswith("__local_ai__:"):
+            sid = work_id[len("__local_ai__:"):].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", sid):
+                return None
+            root = self._local_ai_staging_root()
+            wdir = (root / sid).resolve()
+            if not wdir.is_dir():
+                return None
+            meta_file = wdir / "_local_meta.json"
+            if meta_file.is_file():
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    imgs = [str(x) for x in (meta.get("images") or []) if str(x).strip()]
+                    if imgs:
+                        return {
+                            "id": f"__local_ai__:{sid}",
+                            "title": str(meta.get("title") or "本地照片"),
+                            "path": str(wdir),
+                            "images": imgs,
+                            "sourceImages": [],
+                        }
+                except Exception:
+                    pass
+            return None
         w = self.scanner._find_work_in_memory(work_id)
         if not w:
             for item in self.scanner.scan(force=False):
@@ -5414,7 +5467,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         "/api/online/remark-garbage", "/api/online/update-copy",
         "/api/online/delete-work", "/api/online/delete",
         "/api/online/delete-image", "/api/online/delete-single-image",
-        "/api/online/ai-edit/presets", "/api/online/ai-edit/generate", "/api/online/ai-edit/confirm",
+        "/api/online/ai-edit/presets", "/api/online/ai-edit/generate",
+        "/api/online/ai-edit/confirm", "/api/online/ai-edit/import-local",
     })
 
     def _allow_managed_request(self, path, method):
@@ -6848,7 +6902,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 scaled_w = 0
 
             img_path = ""
-            if self.scanner.library_profile == "generic" and (work_id and file_name):
+            if work_id.startswith("__local_ai__:") and file_name:
+                target_work = self._resolve_online_work(work_id)
+                img_path = self.scanner.resolve_image_for_work(target_work, file_name) or ""
+            elif self.scanner.library_profile == "generic" and (work_id and file_name):
                 target_work = self.scanner.get_work(work_id)
                 if not target_work and self.scanner.enable_legacy_writes:
                     target_work = self.scanner.resolve_stage_work(work_id)
@@ -7795,10 +7852,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "/api/online/remark-garbage", "/api/online/update-copy",
                     "/api/online/delete-work", "/api/online/delete",
                     "/api/online/delete-image", "/api/online/delete-single-image",
-                    "/api/online/ai-edit/presets", "/api/online/ai-edit/generate", "/api/online/ai-edit/confirm",
+                    "/api/online/ai-edit/presets", "/api/online/ai-edit/generate",
+                    "/api/online/ai-edit/confirm", "/api/online/ai-edit/import-local",
                 )):
+            max_body = 8 * 1024 * 1024 if path == "/api/online/ai-edit/import-local" else 2 * 1024 * 1024
             content_length = int(self.headers.get("Content-Length", "0") or 0)
-            if not 0 < content_length <= 2 * 1024 * 1024:
+            if not 0 < content_length <= max_body:
                 return self.send_json(400, {"ok": False, "message": "请求格式无效"})
             body_bytes = self.rfile.read(content_length)
             if not self._approved_lan_request("POST", body_bytes):
@@ -7816,10 +7875,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                   "/api/online/remark-garbage", "/api/online/update-copy",
                   "/api/online/delete-work", "/api/online/delete",
                   "/api/online/delete-image", "/api/online/delete-single-image",
-                  "/api/online/ai-edit/presets", "/api/online/ai-edit/generate", "/api/online/ai-edit/confirm",
+                  "/api/online/ai-edit/presets", "/api/online/ai-edit/generate",
+                  "/api/online/ai-edit/confirm", "/api/online/ai-edit/import-local",
               )):
+            max_body = 8 * 1024 * 1024 if path == "/api/online/ai-edit/import-local" else 2 * 1024 * 1024
             content_length = int(self.headers.get("Content-Length", "0") or 0)
-            if not 0 < content_length <= 2 * 1024 * 1024:
+            if not 0 < content_length <= max_body:
                 return self.send_json(400, {"ok": False, "message": "请求格式无效"})
             body_bytes = self.rfile.read(content_length)
             if not self._approved_lan_request("POST", body_bytes):
@@ -8153,6 +8214,54 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             self.send_json(200, report)
             return
 
+        if path == "/api/online/ai-edit/import-local":
+            content_length = int(self.headers.get("Content-Length", 0))
+            if not 0 < content_length <= 8 * 1024 * 1024:
+                return self.send_json(400, {"ok": False, "error": "图片体大小无效"})
+            raw_body = self.rfile.read(content_length).decode("utf-8")
+            try:
+                req = json.loads(raw_body) if raw_body.strip() else {}
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "JSON 无效"})
+            b64 = str(req.get("imageBase64") or "").strip()
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            if not b64:
+                return self.send_json(400, {"ok": False, "error": "缺少图片数据"})
+            try:
+                img_bytes = base64.b64decode(b64, validate=True)
+            except Exception:
+                try:
+                    img_bytes = base64.b64decode(b64)
+                except Exception:
+                    return self.send_json(400, {"ok": False, "error": "图片 Base64 解码失败"})
+            if not img_bytes:
+                return self.send_json(400, {"ok": False, "error": "图片内容为空"})
+            orig_name = Path(str(req.get("filename") or "local.jpg")).name
+            ext = Path(orig_name).suffix.lower()
+            if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+                ext = ".jpg"
+            active_file = f"P1_local{ext}"
+            title = str(req.get("title") or "本地照片").strip()[:80] or "本地照片"
+            sid = uuid.uuid4().hex[:16]
+            root = self._local_ai_staging_root()
+            self._cleanup_expired_local_ai_dirs(root)
+            wdir = root / sid
+            wdir.mkdir(parents=True, exist_ok=True)
+            (wdir / active_file).write_bytes(img_bytes)
+            work_id = f"__local_ai__:{sid}"
+            (wdir / "_local_meta.json").write_text(
+                json.dumps({"id": work_id, "title": title, "images": [active_file]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            return self.send_json(200, {
+                "ok": True,
+                "workId": work_id,
+                "page": 1,
+                "activeFile": active_file,
+                "title": title,
+            })
+
         if path == "/api/online/ai-edit/presets":
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
@@ -8244,6 +8353,13 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 new_rel = (old_rel.rsplit("/", 1)[0] + "/" + res["newFile"]) if "/" in old_rel else res["newFile"]
                 imgs[page_idx - 1] = new_rel
                 work["images"] = imgs
+                if str(work.get("id") or "").startswith("__local_ai__:") and work.get("path"):
+                    meta_file = Path(work["path"]) / "_local_meta.json"
+                    if meta_file.is_file():
+                        meta_file.write_text(
+                            json.dumps({"id": work["id"], "title": work.get("title") or "本地照片", "images": imgs}, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
                 self.scanner.invalidate_stage_cache()
                 cache = getattr(type(self), "_t15_sim_cache", None)
                 if isinstance(cache, dict):

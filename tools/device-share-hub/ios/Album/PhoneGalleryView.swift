@@ -1004,23 +1004,8 @@ final class PhoneGalleryViewController: UIViewController,
             self.updateChrome()
             self.collectionView.reloadData()
         }
-        preview.onAction = { [weak self] action, activeAsset in
-            guard let self = self else { return }
-            switch action {
-            case .delete:
-                self.deleteAssets([activeAsset]) {}
-            case .shareRaw:
-                self.requestImages([activeAsset]) { imgs in
-                    guard let img = imgs.first else { return }
-                    let ac = UIActivityViewController(activityItems: [img], applicationActivities: nil)
-                    ac.popoverPresentationController?.sourceView = self.view
-                    self.present(ac, animated: true)
-                }
-            case .saveLive:
-                self.convertSelectedAssets([activeAsset], shareAfter: false)
-            case .shareLive:
-                self.convertSelectedAssets([activeAsset], shareAfter: true)
-            }
+        preview.onAssetsChanged = { [weak self] in
+            self?.fetchPhotoAssets()
         }
         preview.modalPresentationStyle = .fullScreen
         present(preview, animated: true)
@@ -1082,31 +1067,22 @@ private func formatGalleryDate(_ date: Date?) -> String {
     return df.string(from: date)
 }
 
-private enum GalleryPreviewAction {
-    case delete, shareRaw, saveLive, shareLive
-}
-
 private final class GalleryPhotoPreviewVC: UIViewController,
     UICollectionViewDataSource,
     UICollectionViewDelegateFlowLayout,
     UIGestureRecognizerDelegate {
 
-    private let assets: [PHAsset]
+    private var assets: [PHAsset]
     private var currentIndex: Int
     private let imageManager: PHCachingImageManager
-    var onAction: ((GalleryPreviewAction, PHAsset) -> Void)?
     var onLongPressSelect: ((PHAsset) -> Void)?
+    var onAssetsChanged: (() -> Void)?
 
-    private let counterLabel = UILabel()
-    private let liveToggleBtn = UIButton(type: .system)
+    private var chrome: UnifiedPreviewChrome!
     private var userToggledLive = false
-    private var livePreviewOn = false
-    private var liveDisplayLink: CADisplayLink?
-    private var liveAnimStart: CFTimeInterval = 0
     private var didScrollInitial = false
 
     private var pagerView: UICollectionView!
-    private var bottomBar: UIStackView!
     private var dismissPanGesture: UIPanGestureRecognizer!
 
     init(assets: [PHAsset], initialIndex: Int, imageManager: PHCachingImageManager) {
@@ -1119,34 +1095,12 @@ private final class GalleryPhotoPreviewVC: UIViewController,
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        liveDisplayLink?.invalidate()
+        chrome?.stopLive()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-
-        counterLabel.translatesAutoresizingMaskIntoConstraints = false
-        counterLabel.font = .systemFont(ofSize: 14, weight: .bold)
-        counterLabel.textColor = .white
-
-        liveToggleBtn.translatesAutoresizingMaskIntoConstraints = false
-        liveToggleBtn.titleLabel?.font = .systemFont(ofSize: 11, weight: .bold)
-        liveToggleBtn.layer.cornerRadius = 12
-        liveToggleBtn.clipsToBounds = true
-        liveToggleBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
-        liveToggleBtn.addTarget(self, action: #selector(liveToggleTapped), for: .touchUpInside)
-
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setTitle("✕", for: .normal)
-        closeBtn.setTitleColor(.white, for: .normal)
-        closeBtn.titleLabel?.font = .systemFont(ofSize: 18, weight: .bold)
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-
-        view.addSubview(counterLabel)
-        view.addSubview(liveToggleBtn)
-        view.addSubview(closeBtn)
 
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
@@ -1162,6 +1116,13 @@ private final class GalleryPhotoPreviewVC: UIViewController,
         pagerView.register(GalleryPreviewPageCell.self, forCellWithReuseIdentifier: "PreviewPage")
         view.addSubview(pagerView)
 
+        NSLayoutConstraint.activate([
+            pagerView.topAnchor.constraint(equalTo: view.topAnchor),
+            pagerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pagerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            pagerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handlePreviewLongPress(_:)))
         longPress.minimumPressDuration = 0.42
         pagerView.addGestureRecognizer(longPress)
@@ -1170,45 +1131,26 @@ private final class GalleryPhotoPreviewVC: UIViewController,
         dismissPanGesture.delegate = self
         view.addGestureRecognizer(dismissPanGesture)
 
-        bottomBar = UIStackView()
-        bottomBar.axis = .horizontal
-        bottomBar.spacing = 8
-        bottomBar.distribution = .fillEqually
-        bottomBar.translatesAutoresizingMaskIntoConstraints = false
-
-        let delBtn = makeBarButton("删除", bg: UIColor(white: 0.2, alpha: 1), fg: .systemRed)
-        delBtn.addTarget(self, action: #selector(delTapped), for: .touchUpInside)
-        let rawBtn = makeBarButton("原图", bg: UIColor(white: 0.2, alpha: 1), fg: .white)
-        rawBtn.addTarget(self, action: #selector(rawTapped), for: .touchUpInside)
-        let saveBtn = makeBarButton("存实况", bg: UIColor(white: 0.2, alpha: 1), fg: .white)
-        saveBtn.addTarget(self, action: #selector(saveTapped), for: .touchUpInside)
-        let shareBtn = makeBarButton("分享实况", bg: AppColors.brandLightText, fg: .white)
-        shareBtn.addTarget(self, action: #selector(shareTapped), for: .touchUpInside)
-        [delBtn, rawBtn, saveBtn, shareBtn].forEach { bottomBar.addArrangedSubview($0) }
-        view.addSubview(bottomBar)
-
-        NSLayoutConstraint.activate([
-            counterLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            counterLabel.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-            counterLabel.trailingAnchor.constraint(lessThanOrEqualTo: liveToggleBtn.leadingAnchor, constant: -8),
-
-            liveToggleBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -10),
-            liveToggleBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-
-            closeBtn.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            closeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
-
-            pagerView.topAnchor.constraint(equalTo: closeBtn.bottomAnchor, constant: 6),
-            pagerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pagerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            pagerView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -10),
-
-            bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            bottomBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            bottomBar.heightAnchor.constraint(equalToConstant: 46)
-        ])
+        chrome = UnifiedPreviewChrome(hostView: view, isSourceMode: false)
+        chrome.onPrev = { [weak self] in self?.step(by: -1) }
+        chrome.onNext = { [weak self] in self?.step(by: 1) }
+        chrome.onClose = { [weak self] in self?.closeTapped() }
+        chrome.onLiveToggled = { [weak self] _ in self?.userToggledLive = true }
+        chrome.onLiveFrame = { [weak self] zoom, ox, oy in
+            guard let self = self,
+                  let cell = self.pagerView.cellForItem(at: IndexPath(item: self.currentIndex, section: 0)) as? GalleryPreviewPageCell else { return }
+            cell.applyLiveTransform(zoom: zoom, offsetX: ox, offsetY: oy)
+        }
+        chrome.onLiveStop = { [weak self] in
+            guard let self = self else { return }
+            for case let cell as GalleryPreviewPageCell in self.pagerView.visibleCells {
+                cell.clearLiveTransform()
+            }
+        }
+        chrome.onDelete = { [weak self] in self?.confirmAndDeleteCurrent() }
+        chrome.onAiEdit = { [weak self] in self?.aiEditCurrent() }
+        chrome.onSave = { [weak self] liveOn in self?.saveCurrent(liveOn: liveOn) }
+        chrome.onShare = { [weak self] liveOn in self?.shareCurrent(liveOn: liveOn) }
 
         syncHeaderAndLiveState()
     }
@@ -1224,7 +1166,7 @@ private final class GalleryPhotoPreviewVC: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        stopLiveAnimation()
+        chrome?.stopLive()
     }
 
     private func activeAsset() -> PHAsset? {
@@ -1232,66 +1174,183 @@ private final class GalleryPhotoPreviewVC: UIViewController,
         return assets[currentIndex]
     }
 
+    private func step(by delta: Int) {
+        let next = currentIndex + delta
+        guard next >= 0, next < assets.count, pagerView.bounds.width > 0 else { return }
+        currentIndex = next
+        pagerView.scrollToItem(at: IndexPath(item: next, section: 0), at: .centeredHorizontally, animated: true)
+        syncHeaderAndLiveState()
+    }
+
     private func syncHeaderAndLiveState() {
         guard let asset = activeAsset() else { return }
         let dStr = formatGalleryDate(asset.creationDate)
-        counterLabel.text = dStr.isEmpty
+        let title = dStr.isEmpty
             ? "\(currentIndex + 1) / \(assets.count)"
             : "\(currentIndex + 1) / \(assets.count) · \(dStr)"
+        chrome.updateCounter(title, hasPrev: currentIndex > 0, hasNext: currentIndex < assets.count - 1)
         if !userToggledLive {
             let isLiveAsset = (asset.mediaSubtypes.rawValue & PHAssetMediaSubtype.photoLive.rawValue) != 0
-            livePreviewOn = isLiveAsset || AutoLivePreferences.isEnabled
-        }
-        updateLiveMotionPlayback()
-    }
-
-    @objc private func liveToggleTapped() {
-        userToggledLive = true
-        livePreviewOn.toggle()
-        updateLiveMotionPlayback()
-    }
-
-    private func updateLiveMotionPlayback() {
-        if livePreviewOn {
-            liveToggleBtn.setTitle("● LIVE 动图", for: .normal)
-            liveToggleBtn.setTitleColor(UIColor(red: 167/255, green: 243/255, blue: 208/255, alpha: 1), for: .normal)
-            liveToggleBtn.backgroundColor = UIColor(red: 6/255, green: 95/255, blue: 70/255, alpha: 0.75)
-            startLiveAnimation()
-        } else {
-            liveToggleBtn.setTitle("LIVE 静图", for: .normal)
-            liveToggleBtn.setTitleColor(UIColor(white: 0.85, alpha: 1), for: .normal)
-            liveToggleBtn.backgroundColor = UIColor(white: 0.25, alpha: 0.7)
-            stopLiveAnimation()
+            chrome.setLiveState(isLiveAsset || AutoLivePreferences.isEnabled)
         }
     }
 
-    private func startLiveAnimation() {
-        stopLiveAnimation()
-        liveAnimStart = CACurrentMediaTime()
-        let link = CADisplayLink(target: self, selector: #selector(handleLiveTick))
-        link.add(to: .main, forMode: .common)
-        liveDisplayLink = link
+    private func confirmAndDeleteCurrent() {
+        guard let asset = activeAsset() else { return }
+        let idx = currentIndex
+        let alert = UIAlertController(
+            title: "删除当前图片",
+            message: "确定要从手机相册删除这张照片吗？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.deleteAssets([asset] as NSArray)
+            }) { ok, err in
+                DispatchQueue.main.async {
+                    if ok {
+                        UnifiedPreviewChrome.showToast("已删除照片", in: self.view)
+                        if idx < self.assets.count {
+                            self.assets.remove(at: idx)
+                        }
+                        self.onAssetsChanged?()
+                        if self.assets.isEmpty {
+                            self.closeTapped()
+                        } else {
+                            self.currentIndex = max(0, min(idx, self.assets.count - 1))
+                            self.pagerView.reloadData()
+                            self.pagerView.scrollToItem(at: IndexPath(item: self.currentIndex, section: 0), at: .centeredHorizontally, animated: false)
+                            self.syncHeaderAndLiveState()
+                        }
+                    } else if let err = err {
+                        UnifiedPreviewChrome.showToast("删除失败：\(err.localizedDescription)", in: self.view)
+                    }
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 
-    private func stopLiveAnimation() {
-        liveDisplayLink?.invalidate()
-        liveDisplayLink = nil
-        for case let cell as GalleryPreviewPageCell in pagerView.visibleCells {
-            cell.clearLiveTransform()
+    private func aiEditCurrent() {
+        guard let asset = activeAsset() else { return }
+        let idx = currentIndex
+        chrome.setLoadingStatus(visible: true, spinning: true, text: "连接电脑 AI…")
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = true
+        imageManager.requestImage(
+            for: asset,
+            targetSize: CGSize(width: 1600, height: 1600),
+            contentMode: .aspectFit,
+            options: opts
+        ) { [weak self] img, _ in
+            guard let self = self else { return }
+            guard let img = img else {
+                self.chrome.setLoadingStatus(visible: false, spinning: false, text: "")
+                UnifiedPreviewChrome.showToast("无法读取当前照片", in: self.view)
+                return
+            }
+            OnlineGalleryClient.shared.importLocalAiEditImage(
+                image: img,
+                filename: "phone_\(idx + 1).jpg",
+                title: "手机相册照片",
+                deviceName: DeviceIdentity.name
+            ) { [weak self] json, err in
+                guard let self = self else { return }
+                self.chrome.setLoadingStatus(visible: false, spinning: false, text: "")
+                guard let json = json,
+                      let wid = json["workId"] as? String, !wid.isEmpty else {
+                    UnifiedPreviewChrome.showToast(err ?? "请先连接电脑局域网以使用 AI 改图", in: self.view)
+                    return
+                }
+                let activeToken = (json["activeFile"] as? String) ?? "P1_local.jpg"
+                let sheet = OnlineAiEditSheetController(
+                    workId: wid,
+                    workTitle: "手机相册照片",
+                    pageIndex: 1,
+                    activeImageToken: activeToken,
+                    previewImage: img
+                )
+                sheet.modalPresentationStyle = .overFullScreen
+                sheet.modalTransitionStyle = .crossDissolve
+                sheet.onConfirmedImage = { [weak self] newImg in
+                    guard let self = self else { return }
+                    if let cell = self.pagerView.cellForItem(at: IndexPath(item: self.currentIndex, section: 0)) as? GalleryPreviewPageCell {
+                        cell.applyPreviewImage(newImg)
+                    }
+                    UnifiedPreviewChrome.saveUIImageToSystemAlbum(image: newImg) { ok, _, saveErr in
+                        if ok {
+                            UnifiedPreviewChrome.showToast("✅ AI 改图已保存到系统相册", in: self.view)
+                            self.onAssetsChanged?()
+                        } else {
+                            UnifiedPreviewChrome.showToast("保存失败：\(saveErr ?? "未知错误")", in: self.view)
+                        }
+                    }
+                }
+                self.present(sheet, animated: true)
+            }
         }
     }
 
-    @objc private func handleLiveTick() {
-        let dur = max(1.0, AutoLivePreferences.motionDuration)
-        let elapsed = CACurrentMediaTime() - liveAnimStart
-        let cycle = elapsed.truncatingRemainder(dividingBy: dur * 2.0) / dur
-        let progress = cycle <= 1.0 ? cycle : (2.0 - cycle)
-        let frame = Int(round(progress * 59.0))
-        let baseRatio = AutoLivePreferences.motionRatio
-        let previewRatio = baseRatio < 1.028 ? 1.028 : baseRatio
-        let tf = AutoLivePreferences.motionMode.computeFrame(ratio: previewRatio, frameIndex: frame, totalFrames: 60)
-        if let cell = pagerView.cellForItem(at: IndexPath(item: currentIndex, section: 0)) as? GalleryPreviewPageCell {
-            cell.applyLiveTransform(zoom: CGFloat(tf.zoom), offsetX: CGFloat(tf.offsetX), offsetY: CGFloat(tf.offsetY))
+    private func saveCurrent(liveOn: Bool) {
+        guard let asset = activeAsset() else { return }
+        UnifiedPreviewChrome.showToast(liveOn ? "正在保存实况图到相册…" : "正在保存图片到相册…", in: view)
+        OnDeviceLivePhotoEngine.shared.requestOriginalPhotoData(for: asset) { [weak self] data in
+            guard let self = self else { return }
+            guard let data = data, !data.isEmpty else {
+                UnifiedPreviewChrome.showToast("无法读取原图数据", in: self.view)
+                return
+            }
+            if liveOn {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        _ = try OnDeviceLivePhotoEngine.shared.convertAndSaveDataToPhotos(sourceData: data)
+                        DispatchQueue.main.async {
+                            UnifiedPreviewChrome.showToast("✅ 已保存实况图到系统相册", in: self.view)
+                            self.onAssetsChanged?()
+                        }
+                    } catch {
+                        DispatchQueue.main.async {
+                            UnifiedPreviewChrome.showToast("保存实况失败：\(error.localizedDescription)", in: self.view)
+                        }
+                    }
+                }
+            } else {
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("save_\(UUID().uuidString).jpg")
+                do {
+                    try data.write(to: tmp)
+                    UnifiedPreviewChrome.saveFileToSystemAlbum(fileURL: tmp, asLive: false) { ok, err in
+                        try? FileManager.default.removeItem(at: tmp)
+                        if ok {
+                            UnifiedPreviewChrome.showToast("✅ 已保存到系统相册", in: self.view)
+                        } else {
+                            UnifiedPreviewChrome.showToast("存图失败：\(err ?? "请重试")", in: self.view)
+                        }
+                    }
+                } catch {
+                    UnifiedPreviewChrome.showToast("存图失败：\(error.localizedDescription)", in: self.view)
+                }
+            }
+        }
+    }
+
+    private func shareCurrent(liveOn: Bool) {
+        guard let asset = activeAsset() else { return }
+        OnDeviceLivePhotoEngine.shared.requestOriginalPhotoData(for: asset) { [weak self] data in
+            guard let self = self else { return }
+            guard let data = data, !data.isEmpty else {
+                UnifiedPreviewChrome.showToast("无法读取原图数据", in: self.view)
+                return
+            }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("share_\(UUID().uuidString).jpg")
+            do {
+                try data.write(to: tmp)
+                UnifiedPreviewChrome.shareFile(from: self, sourceView: self.chrome.shareBtn, fileURL: tmp, asLive: liveOn)
+            } catch {
+                UnifiedPreviewChrome.showToast("准备分享失败：\(error.localizedDescription)", in: self.view)
+            }
         }
     }
 
@@ -1343,7 +1402,7 @@ private final class GalleryPhotoPreviewVC: UIViewController,
             view.backgroundColor = UIColor.black.withAlphaComponent(max(0.25, 1.0 - dy / 340.0))
         case .ended, .cancelled:
             if trans.y > 100 || vel.y > 600 {
-                stopLiveAnimation()
+                chrome.stopLive()
                 dismiss(animated: true)
             } else {
                 UIView.animate(withDuration: 0.2) {
@@ -1362,43 +1421,13 @@ private final class GalleryPhotoPreviewVC: UIViewController,
             return
         }
         if #available(iOS 10.0, *) { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
-        stopLiveAnimation()
+        chrome.stopLive()
         dismiss(animated: true) { [weak self] in
             self?.onLongPressSelect?(asset)
         }
     }
 
-    private func makeBarButton(_ title: String, bg: UIColor, fg: UIColor) -> UIButton {
-        let b = UIButton(type: .system)
-        b.setTitle(title, for: .normal)
-        b.backgroundColor = bg
-        b.setTitleColor(fg, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        b.layer.cornerRadius = 10
-        return b
-    }
-
-    @objc private func closeTapped() { stopLiveAnimation(); dismiss(animated: true) }
-    @objc private func delTapped() {
-        guard let asset = activeAsset() else { return }
-        stopLiveAnimation()
-        dismiss(animated: true) { self.onAction?(.delete, asset) }
-    }
-    @objc private func rawTapped() {
-        guard let asset = activeAsset() else { return }
-        stopLiveAnimation()
-        dismiss(animated: true) { self.onAction?(.shareRaw, asset) }
-    }
-    @objc private func saveTapped() {
-        guard let asset = activeAsset() else { return }
-        stopLiveAnimation()
-        dismiss(animated: true) { self.onAction?(.saveLive, asset) }
-    }
-    @objc private func shareTapped() {
-        guard let asset = activeAsset() else { return }
-        stopLiveAnimation()
-        dismiss(animated: true) { self.onAction?(.shareLive, asset) }
-    }
+    @objc private func closeTapped() { chrome?.stopLive(); dismiss(animated: true) }
 }
 
 private final class GalleryPreviewPageCell: UICollectionViewCell, UIScrollViewDelegate {
@@ -1470,6 +1499,12 @@ private final class GalleryPreviewPageCell: UICollectionViewCell, UIScrollViewDe
             guard let self = self, self.boundAssetId == targetId else { return }
             self.imageView.image = img
         }
+    }
+
+    func applyPreviewImage(_ img: UIImage) {
+        imageView.transform = .identity
+        scrollView.setZoomScale(1.0, animated: false)
+        imageView.image = img
     }
 
     func applyLiveTransform(zoom: CGFloat, offsetX: CGFloat, offsetY: CGFloat) {

@@ -38,8 +38,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 
@@ -308,153 +310,200 @@ public final class WorkDetailActivity extends Activity {
 
     private void showLargeImage(String name, boolean finishOnClose) {
         if (work == null || work.images.isEmpty()) return;
-        int initialIndex = Math.max(0, work.images.indexOf(name));
-        
+        final int[] currentIndex = {Math.max(0, work.images.indexOf(name))};
+        final boolean[] userToggledLive = {false};
+
         FrameLayout container = new FrameLayout(this);
         container.setBackgroundColor(Color.BLACK);
 
-        ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setBackgroundColor(Color.BLACK);
-        image.setClickable(true);
-        image.setFocusable(true);
-        container.addView(image, new FrameLayout.LayoutParams(-1, -1));
+        final ZoomableImageView fullView = new ZoomableImageView(this);
+        fullView.setBackgroundColor(Color.BLACK);
+        container.addView(fullView, new FrameLayout.LayoutParams(-1, -1));
 
-        // Top Navigation Header (Close button & title with safe status bar insets)
-        int statusBarHeight = ScreenInsets.getStatusBarHeight(this);
-        int topPadding = Math.max(dp(14), statusBarHeight + dp(8));
+        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        final Runnable[] renderHolder = new Runnable[1];
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), topPadding, dp(16), dp(8));
-
-        Button close = button("×", Color.argb(160, 35, 35, 35), Color.WHITE);
-        close.setTextSize(18);
-        close.setContentDescription("关闭全屏预览");
-        close.setPadding(0, 0, 0, 0);
-        close.setGravity(Gravity.CENTER);
-        TextView titleText = text(work.name, 13, false);
-        titleText.setTextColor(Color.rgb(200, 200, 200));
-        titleText.setMaxLines(1);
-        titleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleText.setPadding(dp(12), 0, dp(12), 0);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
-        header.addView(titleText, titleParams);
-        header.addView(close, new LinearLayout.LayoutParams(dp(42), dp(42)));
-
-        FrameLayout.LayoutParams headerParams = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        container.addView(header, headerParams);
-
-        // Bottom Controls with Index Counter Badge & 3-Button Navigation Bar Safe Insets
-        int navHeight = ScreenInsets.getNavigationBarHeight(this);
-        int safeBottomPadding = Math.max(dp(28), navHeight + dp(14));
-
-        LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(dp(18), dp(10), dp(18), safeBottomPadding);
-
-        Button previous = button("‹", Color.argb(160, 45, 45, 45), Color.WHITE);
-        previous.setTextSize(22);
-        previous.setMinHeight(dp(38));
-        previous.setPadding(0, 0, 0, 0);
-        previous.setGravity(Gravity.CENTER);
-        footer.addView(previous, new LinearLayout.LayoutParams(dp(42), dp(38)));
-
-        TextView counter = text("", 13, true);
-        counter.setGravity(Gravity.CENTER);
-        counter.setTextColor(Color.WHITE);
-        counter.setBackground(round(Color.argb(170, 30, 30, 30), 18));
-        counter.setPadding(dp(14), dp(8), dp(14), dp(8));
-        LinearLayout.LayoutParams counterParams = new LinearLayout.LayoutParams(0, -2, 1);
-        counterParams.setMargins(dp(12), 0, dp(12), 0);
-        counter.setLayoutParams(counterParams);
-        footer.addView(counter);
-
-        Button next = button("›", Color.rgb(38, 145, 94), Color.WHITE);
-        next.setTextSize(22);
-        next.setMinHeight(dp(38));
-        next.setPadding(0, 0, 0, 0);
-        next.setGravity(Gravity.CENTER);
-        footer.addView(next, new LinearLayout.LayoutParams(dp(42), dp(38)));
-
-        FrameLayout.LayoutParams footerParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        container.addView(footer, footerParams);
-
-        final int[] currentIndex = {initialIndex};
-        Runnable render = () -> {
-            if (work.images.isEmpty()) return;
-            String currentName = work.images.get(currentIndex[0]);
-            counter.setText((currentIndex[0] + 1) + " / " + work.images.size());
-            
-            AlphaAnimation fade = new AlphaAnimation(0.65f, 1.0f);
-            fade.setDuration(120);
-            image.startAnimation(fade);
-            
-            loadThumbnailAsync(new File(work.directory, currentName), 1800, image);
-            previous.setEnabled(currentIndex[0] > 0);
-            next.setEnabled(currentIndex[0] < work.images.size() - 1);
-            previous.setAlpha(previous.isEnabled() ? 1f : 0.4f);
-            next.setAlpha(next.isEnabled() ? 1f : 0.4f);
+        Runnable goPrev = () -> {
+            if (currentIndex[0] > 0) {
+                currentIndex[0]--;
+                renderHolder[0].run();
+            }
+        };
+        Runnable goNext = () -> {
+            if (work != null && currentIndex[0] + 1 < work.images.size()) {
+                currentIndex[0]++;
+                renderHolder[0].run();
+            }
         };
 
-        // Swipe Left/Right Gesture Detection
-        GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            private static final int SWIPE_MIN_DISTANCE = 40;
-            private static final int SWIPE_THRESHOLD_VELOCITY = 80;
-
-            @Override
-            public boolean onDown(MotionEvent e) {
-                return true;
-            }
-
-            @Override
-            public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
-                if (e1 == null || e2 == null) return false;
-                float diffX = e2.getX() - e1.getX();
-                float diffY = e2.getY() - e1.getY();
-                if (Math.abs(diffX) > Math.abs(diffY) && Math.abs(diffX) > dp(SWIPE_MIN_DISTANCE) && Math.abs(velocityX) > dp(SWIPE_THRESHOLD_VELOCITY)) {
-                    if (diffX > 0) {
-                        // Swipe Right -> Previous
-                        if (currentIndex[0] > 0) {
-                            currentIndex[0]--;
-                            render.run();
-                            return true;
+        final UnifiedPreviewChrome[] chromeHolder = new UnifiedPreviewChrome[1];
+        final UnifiedPreviewChrome chrome = new UnifiedPreviewChrome(
+                this,
+                container,
+                false,
+                new UnifiedPreviewChrome.LiveFrameConsumer() {
+                    @Override public void apply(float zoom, float offsetX, float offsetY) {
+                        fullView.setLiveOverlay(zoom, offsetX, offsetY);
+                    }
+                    @Override public void clear() {
+                        fullView.clearLiveOverlay();
+                    }
+                },
+                new UnifiedPreviewChrome.Callbacks() {
+                    @Override public void onPrev() { goPrev.run(); }
+                    @Override public void onNext() { goNext.run(); }
+                    @Override public void onClose() {
+                        dialog.dismiss();
+                        if (finishOnClose) finish();
+                    }
+                    @Override public void onRetryLoad() {}
+                    @Override public void onLiveToggled(boolean liveOn) { userToggledLive[0] = true; }
+                    @Override public void onAiEdit() {
+                        if (work == null || work.images.isEmpty()) return;
+                        int idx = Math.max(0, Math.min(currentIndex[0], work.images.size() - 1));
+                        final String targetName = work.images.get(idx);
+                        final File file = new File(work.directory, targetName);
+                        if (!file.isFile()) {
+                            Toast.makeText(WorkDetailActivity.this, "图片文件不存在", Toast.LENGTH_SHORT).show();
+                            return;
                         }
-                    } else {
-                        // Swipe Left -> Next
-                        if (currentIndex[0] + 1 < work.images.size()) {
-                            currentIndex[0]++;
-                            render.run();
-                            return true;
-                        }
+                        chromeHolder[0].setLoadingStatus(true, true, "连接电脑 AI…");
+                        DETAIL_EXECUTOR.execute(() -> {
+                            try {
+                                byte[] jpeg = UnifiedPreviewChrome.compressFileForAiUpload(file, 1600);
+                                Bitmap previewBmp = decodeThumbnail(file, 1200);
+                                OnlineGalleryClient client = new OnlineGalleryClient(WorkDetailActivity.this);
+                                String dev = android.os.Build.MODEL != null ? android.os.Build.MODEL : "Android";
+                                runOnUiThread(() -> client.importLocalAiEditImage(
+                                        jpeg, targetName, work.name, dev,
+                                        new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                                            @Override public void onSuccess(org.json.JSONObject r) {
+                                                chromeHolder[0].setLoadingStatus(false, false, "");
+                                                if (r == null || !r.optBoolean("ok", false)) {
+                                                    Toast.makeText(WorkDetailActivity.this, "上传图片失败", Toast.LENGTH_SHORT).show();
+                                                    return;
+                                                }
+                                                String localWorkId = r.optString("workId", "");
+                                                String activeFile = r.optString("activeFile", targetName);
+                                                MainActivity.openSharedAiEditSheet(
+                                                        WorkDetailActivity.this,
+                                                        client,
+                                                        dev,
+                                                        localWorkId,
+                                                        work.name,
+                                                        1,
+                                                        activeFile,
+                                                        previewBmp,
+                                                        (newTok, editedBmp) -> {
+                                                            if (editedBmp != null && !editedBmp.isRecycled()) {
+                                                                DETAIL_EXECUTOR.execute(() -> {
+                                                                    try {
+                                                                        Bitmap.CompressFormat fmt = targetName.toLowerCase(Locale.ROOT).endsWith(".png")
+                                                                                ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
+                                                                        try (FileOutputStream fos = new FileOutputStream(file)) {
+                                                                            editedBmp.compress(fmt, 95, fos);
+                                                                        }
+                                                                        DETAIL_CACHE.remove(file.getAbsolutePath());
+                                                                        runOnUiThread(() -> {
+                                                                            Toast.makeText(WorkDetailActivity.this, "✅ AI 改图已替换本地图片", Toast.LENGTH_SHORT).show();
+                                                                            reload();
+                                                                            if (dialog.isShowing()) renderHolder[0].run();
+                                                                        });
+                                                                    } catch (Exception ex) {
+                                                                        runOnUiThread(() -> Toast.makeText(WorkDetailActivity.this, "写入失败：" + ex.getMessage(), Toast.LENGTH_LONG).show());
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                );
+                                            }
+                                            @Override public void onError(Exception e) {
+                                                chromeHolder[0].setLoadingStatus(false, false, "");
+                                                Toast.makeText(WorkDetailActivity.this, "请先连接电脑局域网以使用 AI 改图", Toast.LENGTH_SHORT).show();
+                                            }
+                                        }));
+                            } catch (Exception e) {
+                                runOnUiThread(() -> {
+                                    chromeHolder[0].setLoadingStatus(false, false, "");
+                                    Toast.makeText(WorkDetailActivity.this, "读取图片失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                                });
+                            }
+                        });
+                    }
+                    @Override public void onDelete() {
+                        if (work == null || work.images.isEmpty()) return;
+                        int idx = Math.max(0, Math.min(currentIndex[0], work.images.size() - 1));
+                        final String targetName = work.images.get(idx);
+                        new AlertDialog.Builder(WorkDetailActivity.this, ThemePalette.dialogThemeRes(WorkDetailActivity.this))
+                                .setTitle("移除第 " + (idx + 1) + " 张图片？")
+                                .setMessage("图片会进入本作品的图片回收站，保留 7 天；不会改动你原来选择的作品文件夹。")
+                                .setNegativeButton("取消", null)
+                                .setPositiveButton("移到回收站", (d, w) -> {
+                                    try {
+                                        library.moveImagesToTrash(work.id, Collections.singletonList(targetName), LocalDate.now());
+                                        selected.remove(targetName);
+                                        reload();
+                                        Toast.makeText(WorkDetailActivity.this, "已移到回收站", Toast.LENGTH_SHORT).show();
+                                        if (work == null || work.images.isEmpty()) {
+                                            dialog.dismiss();
+                                            if (finishOnClose) finish();
+                                        } else {
+                                            if (currentIndex[0] >= work.images.size()) {
+                                                currentIndex[0] = Math.max(0, work.images.size() - 1);
+                                            }
+                                            renderHolder[0].run();
+                                        }
+                                    } catch (Exception error) {
+                                        Toast.makeText(WorkDetailActivity.this, "删除失败：" + error.getMessage(), Toast.LENGTH_LONG).show();
+                                    }
+                                }).show();
+                    }
+                    @Override public void onSave(boolean liveOn) {
+                        if (work == null || work.images.isEmpty()) return;
+                        int idx = Math.max(0, Math.min(currentIndex[0], work.images.size() - 1));
+                        File file = new File(work.directory, work.images.get(idx));
+                        UnifiedPreviewChrome.saveImageFileToGallery(WorkDetailActivity.this, file, file.getName(), liveOn);
+                    }
+                    @Override public void onShare(boolean liveOn) {
+                        if (work == null || work.images.isEmpty()) return;
+                        int idx = Math.max(0, Math.min(currentIndex[0], work.images.size() - 1));
+                        File file = new File(work.directory, work.images.get(idx));
+                        UnifiedPreviewChrome.shareImageFileToSystem(WorkDetailActivity.this, file, file.getName(), liveOn);
                     }
                 }
-                return false;
+        );
+        chromeHolder[0] = chrome;
+
+        renderHolder[0] = () -> {
+            if (work == null || work.images.isEmpty()) {
+                dialog.dismiss();
+                return;
             }
-        });
+            if (currentIndex[0] >= work.images.size()) currentIndex[0] = work.images.size() - 1;
+            String currentName = work.images.get(currentIndex[0]);
+            chrome.updateCounter((currentIndex[0] + 1) + " / " + work.images.size(),
+                    currentIndex[0] > 0, currentIndex[0] < work.images.size() - 1);
+            if (!userToggledLive[0]) {
+                chrome.setLiveState(LiveLocalConverter.isAlreadyMotionPhoto(new File(work.directory, currentName)));
+            }
 
-        View.OnTouchListener touchListener = (v, event) -> {
-            if (detector.onTouchEvent(event)) return true;
-            return false;
+            AlphaAnimation fade = new AlphaAnimation(0.65f, 1.0f);
+            fade.setDuration(120);
+            fullView.startAnimation(fade);
+            loadThumbnailAsync(new File(work.directory, currentName), 1800, fullView);
         };
-        image.setOnTouchListener(touchListener);
-        container.setOnTouchListener(touchListener);
 
-        previous.setOnClickListener(v -> {
-            if (currentIndex[0] > 0) { currentIndex[0]--; render.run(); }
+        fullView.setOnSwipeListener(new ZoomableImageView.OnSwipeListener() {
+            @Override public void onSwipeLeft() { goNext.run(); }
+            @Override public void onSwipeRight() { goPrev.run(); }
         });
-        next.setOnClickListener(v -> {
-            if (currentIndex[0] + 1 < work.images.size()) { currentIndex[0]++; render.run(); }
-        });
-
-        Dialog dialog = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
-        dialog.setContentView(container);
-        close.setOnClickListener(v -> {
+        fullView.setOnDismissListener(() -> {
             dialog.dismiss();
             if (finishOnClose) finish();
         });
+
+        dialog.setContentView(container);
+        dialog.setOnDismissListener(d -> chrome.stopLive());
         dialog.setOnCancelListener(d -> {
             if (finishOnClose) finish();
         });
@@ -465,7 +514,7 @@ public final class WorkDetailActivity extends Activity {
             }
         });
         dialog.show();
-        render.run();
+        renderHolder[0].run();
     }
 
     private void shareSelected() {

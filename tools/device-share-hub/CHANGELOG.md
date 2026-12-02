@@ -1,3 +1,9 @@
+## 2026-12-02 · Android / iOS 0.9.8 (276) · iOS 局域网断连自动恢复、本地相册全屏对齐与四入口统一单图预览
+
+- **iOS 局域网自动恢复与代理绕过**：`OnlineGalleryClient.swift` 与 `LanDiscovery.swift` 为直连会话与 `/24` 探测会话显式禁用系统代理（`connectionProxyDictionary = [:]`），清理失效手动地址并支持 `fetchWorks` / `fetchCategories` 8s 超时多候选自动回退自愈；`ContentView` 返回前台或收到 UDP 45832 `probeBeacon` 时自动重连并刷新在线列表。
+- **Android 本地相册全屏预览偏上与遮挡修复**：`PhoneGalleryPane.showPhotoPreviewDialog` 从 `AlertDialog.Builder + LinearLayout` 改为全屏沉浸式 `Dialog + FrameLayout + ZoomablePhotoView`，彻底消除图片上移与未铺满问题。
+- **双端四入口统一单图预览与本地 AI 改图闭环**：抽离共享 `UnifiedPreviewChrome`（Android / iOS），统一在线工作台与本地相册/本地作品详情的単图全屏浏览界面：右上角 `[✦ AI] [LIVE] [🗑️] [✕]`（只读原素材自动隐藏 AI 与删除），底部精简为仅 `[存图]` 与 `[分享]`（紧跟当前 `LIVE` 开关动态输出实况/静态原图）；`online_gallery_service.py` 新增 `POST /api/online/ai-edit/import-local` 与 `__local_ai__:` 临时单页会话支持，打通本地图片上传、AI 改图与确认写回相册/本地目录。
+
 ## 2026-12-02 · Android / iOS 0.9.7 (275) · AI 改图候选对比新增「上下同框 / 左右并排」切换
 
 - **AI 改图候选对比双向布局**：Android（`MainActivity.java` `showComparePair`）与 iOS（`ContentView.swift` `OnlineAiComparePairController`）的 `对比` / `与正式版对比` 视图对齐原生 `对比视图` 体验，顶部新增 `上下同框` ↔ `左右并排` 切换按钮、安全区适配与底部 `正式原图` / `候选图` 角标，`parity_ios_android.py` `C32` 同步加固双端对等门禁。

@@ -24,6 +24,13 @@ public final class LanDiscovery {
     private var generation: UInt64 = 0
     private var active = [ObjectIdentifier: URLSessionTask]()
     private var observer: NSObjectProtocol?
+    private let probeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        cfg.connectionProxyDictionary = [:]
+        cfg.httpMaximumConnectionsPerHost = 12
+        return URLSession(configuration: cfg)
+    }()
 
     private init() {
         observer = NotificationCenter.default.addObserver(forName: TransferChannelPreferences.didChange,
@@ -73,7 +80,7 @@ public final class LanDiscovery {
             self.stateLock.unlock()
 
             if let url = found, self.permitted(ticket) {
-                OnlineGalleryClient.shared.setCustomBaseUrl(url)
+                OnlineGalleryClient.shared.applyDiscoveredBaseUrl(url)
             }
             DispatchQueue.main.async { completion(self.permitted(ticket) ? found : nil) }
         }
@@ -191,7 +198,7 @@ public final class LanDiscovery {
             self.stateLock.unlock()
 
             if let url = found, self.permitted(ticket) {
-                OnlineGalleryClient.shared.setCustomBaseUrl(url)
+                OnlineGalleryClient.shared.applyDiscoveredBaseUrl(url)
             }
             DispatchQueue.main.async { completion(self.permitted(ticket) ? found : nil) }
         }
@@ -286,7 +293,7 @@ public final class LanDiscovery {
 
         let sem = DispatchSemaphore(value: 0)
         var hit = false
-        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+        let task = probeSession.dataTask(with: request) { data, response, _ in
             defer { sem.signal() }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let data = data,

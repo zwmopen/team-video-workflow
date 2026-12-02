@@ -3894,3 +3894,14 @@ totalWorks = 472
   - 本机测试：`parity_ios_android.py` 55/55、`check-cpp-test-assertions.py` 通过、`pytest`（`test_admin_console.py`、`test_dsh143_cross_device_sync.py`、`test_library_index_and_contract.py` 等）41 passed, 1 skipped、`test_online_recycle.py` 8/8 通过。
   - 真机实测：小米 15（`24129PN74C`，Android `0.9.5 / 273` Debug APK）连线 PC `45835` 实测 T12（`ios` 写入 -> 小米显示 `已使用 1 次` -> 小米端发布递增 `2` -> `重置状态` 归零）、T14（对比视图点进「成品」与只读「素材」全屏左右滑并返回原对比页）、T11（小米删除 -> 移入 `_垃圾作品样本` 写齐追踪字段 -> `restore` 还原）。
   - 待补：iPhone 物理真机当前未接驳本机，待 CI macOS 产包或连接真机后补充真机核验。
+
+
+# DSH-205：iOS 局域网代理误伤断连、Android 本地相册全屏偏上与四入口统一预览（2026-12-02）
+
+- **现象**：
+  1. iOS 在启用系统代理或切回前台时提示「电脑离线 / 拉取在线相册失败」，同时缺少 `0.9.6/0.9.7` AI 改图能力。
+  2. Android 本地相册点击大图使用 `AlertDialog.Builder + LinearLayout`，导致内容向上偏移且未铺满屏幕；在线工作台、本地相册与本地作品详情四处单图全屏预览栏位与交互不统一。
+- **修复**：
+  - iOS 网络自愈（`OnlineGalleryClient.swift`、`LanDiscovery.swift`、`ContentView.swift`）：直连与探测 `URLSessionConfiguration` 显式置 `connectionProxyDictionary = [:]`，修复 `ensureDeviceRegistered` 走 `URLSession.shared` 遗漏；`applyDiscoveredBaseUrl` 清理过期手动地址；`fetchWorks` / `fetchCategories` 改为 8s 超时多候选逐个回退并回写成功地址；前台恢复与 UDP `probeBeacon` 自动重连刷新。
+  - 双端统一预览（`UnifiedPreviewChrome.java` / `UnifiedPreviewChrome.swift`）：在线、本地相册、本地作品详情四入口统一全屏黑底预览与手势缩放，右上角 `[✦ AI] [LIVE] [🗑️] [✕]`（只读原素材隐藏 AI 与删除），底部精简为仅 `[存图]` 与 `[分享]`（跟随 `LIVE` 开关动态切换实况/静态输出）；修复 Android `PhoneGalleryPane` `Dialog(MATCH_PARENT)` 全屏居中铺满。
+  - 服务端本地 AI 导入（`online_gallery_service.py`）：新增 `POST /api/online/ai-edit/import-local` 与 `__local_ai__:` 临时会话/原图路径解析，支持本地图直接拉起二级/三级 AI 对话改图并确认写回相册或本地作品目录。

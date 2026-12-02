@@ -56,6 +56,7 @@ import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -141,8 +142,8 @@ final class PhoneGalleryPane {
     private final PhotoGridAdapter adapter = new PhotoGridAdapter();
     private final com.zwm.livecore.SlidingGlassBar bottomDock;
 
-    private AlertDialog activePreviewDialog;
-    private ValueAnimator activeLiveAnimator;
+    private android.app.Dialog activePreviewDialog;
+    private UnifiedPreviewChrome activePreviewChrome;
     private Runnable pendingDeleteCallback;
     private int pendingDeleteCount = 0;
     private final Runnable hideDatePillRunnable = new Runnable() {
@@ -413,9 +414,9 @@ final class PhoneGalleryPane {
     void destroy() {
         mainHandler.removeCallbacks(autoScrollRunnable);
         mainHandler.removeCallbacks(hideDatePillRunnable);
-        if (activeLiveAnimator != null) {
-            activeLiveAnimator.cancel();
-            activeLiveAnimator = null;
+        if (activePreviewChrome != null) {
+            activePreviewChrome.stopLive();
+            activePreviewChrome = null;
         }
         ioExecutor.shutdownNow();
         thumbExecutor.shutdownNow();
@@ -900,127 +901,180 @@ final class PhoneGalleryPane {
         if (visiblePhotos.isEmpty()) return;
         final int[] pos = {Math.max(0, Math.min(initialPos, visiblePhotos.size() - 1))};
         final boolean[] userToggledLive = {false};
-        final boolean[] livePreviewOn = {false};
 
-        LinearLayout container = new LinearLayout(activity);
-        container.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout container = new FrameLayout(activity);
         container.setBackgroundColor(Color.BLACK);
 
-        LinearLayout vTop = new LinearLayout(activity);
-        vTop.setOrientation(LinearLayout.HORIZONTAL);
-        vTop.setGravity(Gravity.CENTER_VERTICAL);
-        vTop.setPadding(dp(14), dp(12), dp(14), dp(10));
-
-        TextView counterView = text("", 14, true, Color.WHITE);
-        counterView.setSingleLine(true);
-        vTop.addView(counterView, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        TextView liveTogglePill = text("", 11, true, Color.WHITE);
-        liveTogglePill.setPadding(dp(10), dp(5), dp(10), dp(5));
-        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(-2, -2);
-        ltLp.setMargins(dp(6), 0, dp(4), 0);
-        vTop.addView(liveTogglePill, ltLp);
-
-        TextView editBtn = text("编辑", 14, true, Color.rgb(134, 239, 172));
-        editBtn.setPadding(dp(10), dp(4), dp(12), dp(4));
-        vTop.addView(editBtn);
-
-        TextView closeBtn = text("✕", 18, true, Color.WHITE);
-        closeBtn.setPadding(dp(8), dp(4), dp(4), dp(4));
-        vTop.addView(closeBtn);
-        container.addView(vTop);
-
-        FrameLayout stage = new FrameLayout(activity);
         ZoomablePhotoView bigImage = new ZoomablePhotoView(activity, dp(1));
-        stage.addView(bigImage, new FrameLayout.LayoutParams(-1, -1));
+        container.addView(bigImage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        TextView prevBtn = navArrow("‹", Gravity.START | Gravity.CENTER_VERTICAL);
-        TextView nextBtn = navArrow("›", Gravity.END | Gravity.CENTER_VERTICAL);
-        stage.addView(prevBtn);
-        stage.addView(nextBtn);
-        container.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-        LinearLayout vBottom = new LinearLayout(activity);
-        vBottom.setOrientation(LinearLayout.HORIZONTAL);
-        vBottom.setBackgroundColor(Color.rgb(20, 22, 26));
-        vBottom.setPadding(dp(10), dp(10), dp(10), dp(14));
-
-        Button vDelete = actionBtn("删除", false);
-        vDelete.setBackground(roundRect(Color.rgb(42, 46, 54), 10));
-        vDelete.setTextColor(Color.rgb(248, 113, 113));
-        LinearLayout.LayoutParams vdLp = new LinearLayout.LayoutParams(0, dp(44), 0.78f);
-        vdLp.setMargins(0, 0, dp(6), 0);
-        vBottom.addView(vDelete, vdLp);
-
-        Button vRaw = actionBtn("原图", false);
-        vRaw.setBackground(roundRect(Color.rgb(42, 46, 54), 10));
-        vRaw.setTextColor(Color.WHITE);
-        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(0, dp(44), 0.78f);
-        vrLp.setMargins(0, 0, dp(6), 0);
-        vBottom.addView(vRaw, vrLp);
-
-        Button vSave = actionBtn("存实况", false);
-        vSave.setBackground(roundRect(Color.rgb(42, 46, 54), 10));
-        vSave.setTextColor(Color.WHITE);
-        LinearLayout.LayoutParams vsLp = new LinearLayout.LayoutParams(0, dp(44), 0.92f);
-        vsLp.setMargins(0, 0, dp(6), 0);
-        vBottom.addView(vSave, vsLp);
-
-        Button vShare = actionBtn("分享实况", true);
-        LinearLayout.LayoutParams vshLp = new LinearLayout.LayoutParams(0, dp(44), 1.32f);
-        vBottom.addView(vShare, vshLp);
-
-        container.addView(vBottom);
-
-        AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-                .setView(container)
-                .create();
+        final android.app.Dialog dialog = new android.app.Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         activePreviewDialog = dialog;
 
-        Runnable stopLiveAnim = () -> {
-            if (activeLiveAnimator != null) {
-                activeLiveAnimator.cancel();
-                activeLiveAnimator = null;
+        final Runnable[] renderHolder = new Runnable[1];
+        final Runnable goPrev = () -> {
+            if (pos[0] > 0) {
+                pos[0]--;
+                renderHolder[0].run();
             }
-            bigImage.clearLiveOverlay();
+        };
+        final Runnable goNext = () -> {
+            if (pos[0] < visiblePhotos.size() - 1) {
+                pos[0]++;
+                renderHolder[0].run();
+            }
         };
 
-        Runnable syncLiveAnim = () -> {
-            stopLiveAnim.run();
-            if (livePreviewOn[0]) {
-                liveTogglePill.setText("● LIVE 动图");
-                liveTogglePill.setTextColor(Color.rgb(167, 243, 208));
-                liveTogglePill.setBackground(roundRect(0x99065F46, 12));
-                final String mode = OnlineService.getAutoLiveMotionMode(activity);
-                final float baseRatio = OnlineService.getAutoLiveRatio(activity);
-                final float previewRatio = baseRatio < 1.028f ? 1.028f : baseRatio;
-                final long durMs = Math.max(1000L, Math.round(OnlineService.getAutoLiveDuration(activity) * 1000f));
-                ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
-                anim.setDuration(durMs);
-                anim.setRepeatCount(ValueAnimator.INFINITE);
-                anim.setRepeatMode(ValueAnimator.REVERSE);
-                anim.setInterpolator(new LinearInterpolator());
-                anim.addUpdateListener(va -> {
-                    float f = (float) va.getAnimatedValue();
-                    int frame = Math.round(f * 59f);
-                    LiveMotionPreset.FrameTransform tf = LiveMotionPreset.computeFrame(mode, previewRatio, frame, 60);
-                    bigImage.setLiveOverlay(tf.zoom, tf.offsetX, tf.offsetY);
-                });
-                anim.start();
-                activeLiveAnimator = anim;
-            } else {
-                liveTogglePill.setText("LIVE 静图");
-                liveTogglePill.setTextColor(Color.rgb(203, 213, 225));
-                liveTogglePill.setBackground(roundRect(0x66334155, 12));
-            }
-        };
+        final UnifiedPreviewChrome[] chromeHolder = new UnifiedPreviewChrome[1];
+        final UnifiedPreviewChrome chrome = new UnifiedPreviewChrome(
+                activity,
+                container,
+                false,
+                new UnifiedPreviewChrome.LiveFrameConsumer() {
+                    @Override public void apply(float zoom, float offsetX, float offsetY) {
+                        bigImage.setLiveOverlay(zoom, offsetX, offsetY);
+                    }
+                    @Override public void clear() {
+                        bigImage.clearLiveOverlay();
+                    }
+                },
+                new UnifiedPreviewChrome.Callbacks() {
+                    @Override public void onPrev() { goPrev.run(); }
+                    @Override public void onNext() { goNext.run(); }
+                    @Override public void onClose() { dialog.dismiss(); }
+                    @Override public void onRetryLoad() {}
+                    @Override public void onLiveToggled(boolean liveOn) {
+                        userToggledLive[0] = true;
+                    }
+                    @Override public void onAiEdit() {
+                        if (pos[0] >= visiblePhotos.size()) return;
+                        final GalleryPhoto cur = visiblePhotos.get(pos[0]);
+                        chromeHolder[0].setLoadingStatus(true, true, "连接电脑 AI…");
+                        ioExecutor.execute(() -> {
+                            try {
+                                byte[] jpeg = UnifiedPreviewChrome.compressUriForAiUpload(activity, cur.uri, 1600);
+                                String fname = "phone_" + cur.id + ".jpg";
+                                OnlineGalleryClient client = new OnlineGalleryClient(activity);
+                                Bitmap previewBmp = decodeScaledBitmap(activity.getContentResolver(), cur.uri, 1200);
+                                mainHandler.post(() -> client.importLocalAiEditImage(
+                                        jpeg, fname, "手机相册照片", Build.MODEL != null ? Build.MODEL : "Android",
+                                        new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                                            @Override public void onSuccess(org.json.JSONObject r) {
+                                                chromeHolder[0].setLoadingStatus(false, false, "");
+                                                if (r == null || !r.optBoolean("ok", false)) {
+                                                    toast("上传照片失败");
+                                                    return;
+                                                }
+                                                String localWorkId = r.optString("workId", "");
+                                                String activeFile = r.optString("activeFile", fname);
+                                                MainActivity.openSharedAiEditSheet(
+                                                        activity,
+                                                        client,
+                                                        Build.MODEL != null ? Build.MODEL : "Android",
+                                                        localWorkId,
+                                                        "手机相册照片",
+                                                        1,
+                                                        activeFile,
+                                                        previewBmp,
+                                                        (newTok, editedBmp) -> {
+                                                            if (editedBmp != null && !editedBmp.isRecycled()) {
+                                                                bigImage.setImageBitmap(editedBmp);
+                                                                ioExecutor.execute(() -> {
+                                                                    try {
+                                                                        java.io.File outDir = new java.io.File(activity.getCacheDir(), "ai_edit_saved");
+                                                                        if (!outDir.exists()) outDir.mkdirs();
+                                                                        java.io.File outFile = new java.io.File(outDir, "AI_" + System.currentTimeMillis() + ".jpg");
+                                                                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                                                            editedBmp.compress(Bitmap.CompressFormat.JPEG, 95, fos);
+                                                                        }
+                                                                        GalleryShareBridge.savePermanent(activity, outFile, outFile.getName());
+                                                                        mainHandler.post(() -> {
+                                                                            toast("✅ AI 改图已保存到系统相册");
+                                                                            loadGalleryIfPermitted();
+                                                                        });
+                                                                    } catch (Exception ex) {
+                                                                        mainHandler.post(() -> toast("保存失败：" + ex.getMessage()));
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                );
+                                            }
+                                            @Override public void onError(Exception e) {
+                                                chromeHolder[0].setLoadingStatus(false, false, "");
+                                                toast("请先连接电脑局域网以使用 AI 改图");
+                                            }
+                                        }));
+                            } catch (Exception e) {
+                                mainHandler.post(() -> {
+                                    chromeHolder[0].setLoadingStatus(false, false, "");
+                                    toast("读取照片失败：" + e.getMessage());
+                                });
+                            }
+                        });
+                    }
+                    @Override public void onDelete() {
+                        if (pos[0] >= visiblePhotos.size()) return;
+                        final GalleryPhoto targetPhoto = visiblePhotos.get(pos[0]);
+                        List<Uri> single = Collections.singletonList(targetPhoto.uri);
+                        Runnable afterDeleted = () -> {
+                            visiblePhotos.remove(targetPhoto);
+                            allPhotos.remove(targetPhoto);
+                            if (dialog.isShowing()) {
+                                renderHolder[0].run();
+                            }
+                        };
+                        requestDeletePhotos(single, afterDeleted);
+                    }
+                    @Override public void onSave(boolean liveOn) {
+                        if (pos[0] >= visiblePhotos.size()) return;
+                        GalleryPhoto cur = visiblePhotos.get(pos[0]);
+                        if (liveOn) {
+                            startBatchConvert(Collections.singletonList(cur.uri), false);
+                            return;
+                        }
+                        toast("正在保存到系统相册…");
+                        ioExecutor.execute(() -> {
+                            try {
+                                java.io.File outDir = new java.io.File(activity.getCacheDir(), "preview_save_copy");
+                                if (!outDir.exists()) outDir.mkdirs();
+                                java.io.File tmp = new java.io.File(outDir, "IMG_" + System.currentTimeMillis() + ".jpg");
+                                try (InputStream is = activity.getContentResolver().openInputStream(cur.uri);
+                                     java.io.FileOutputStream os = new java.io.FileOutputStream(tmp)) {
+                                    if (is == null) throw new IllegalStateException("无法读取图片");
+                                    byte[] buf = new byte[64 * 1024];
+                                    int n;
+                                    while ((n = is.read(buf)) >= 0) os.write(buf, 0, n);
+                                }
+                                GalleryShareBridge.savePermanent(activity, tmp, tmp.getName());
+                                mainHandler.post(() -> toast("✅ 已保存到系统相册"));
+                            } catch (Exception e) {
+                                mainHandler.post(() -> toast("存图失败：" + e.getMessage()));
+                            }
+                        });
+                    }
+                    @Override public void onShare(boolean liveOn) {
+                        if (pos[0] >= visiblePhotos.size()) return;
+                        List<Uri> single = Collections.singletonList(visiblePhotos.get(pos[0]).uri);
+                        if (liveOn) {
+                            startBatchConvert(single, true);
+                        } else {
+                            launchSystemShare(single, "分享图片");
+                        }
+                    }
+                }
+        );
+        chromeHolder[0] = chrome;
+        activePreviewChrome = chrome;
 
         dialog.setOnDismissListener(d -> {
-            stopLiveAnim.run();
+            chrome.stopLive();
+            if (activePreviewChrome == chrome) activePreviewChrome = null;
             if (activePreviewDialog == dialog) activePreviewDialog = null;
         });
 
-        Runnable renderCurrent = () -> {
+        renderHolder[0] = () -> {
             if (visiblePhotos.isEmpty()) {
                 dialog.dismiss();
                 return;
@@ -1031,13 +1085,10 @@ final class PhoneGalleryPane {
             String dateStr = formatPhotoDate(cur.dateMillis);
             String title = (pos[0] + 1) + " / " + visiblePhotos.size()
                     + (dateStr.isEmpty() ? "" : " · " + dateStr);
-            counterView.setText(title);
-            prevBtn.setVisibility(pos[0] > 0 ? View.VISIBLE : View.INVISIBLE);
-            nextBtn.setVisibility(pos[0] < visiblePhotos.size() - 1 ? View.VISIBLE : View.INVISIBLE);
+            chrome.updateCounter(title, pos[0] > 0, pos[0] < visiblePhotos.size() - 1);
             if (!userToggledLive[0]) {
-                livePreviewOn[0] = cur.looksLive || OnlineService.isAutoLiveOnShareEnabled(activity);
+                chrome.setLiveState(cur.looksLive || OnlineService.isAutoLiveOnShareEnabled(activity));
             }
-            syncLiveAnim.run();
 
             final Uri targetUri = cur.uri;
             ioExecutor.execute(() -> {
@@ -1053,31 +1104,6 @@ final class PhoneGalleryPane {
             });
         };
 
-        liveTogglePill.setOnClickListener(v -> {
-            userToggledLive[0] = true;
-            livePreviewOn[0] = !livePreviewOn[0];
-            syncLiveAnim.run();
-        });
-        closeBtn.setOnClickListener(v -> dialog.dismiss());
-        editBtn.setOnClickListener(v -> {
-            if (pos[0] < visiblePhotos.size()) {
-                openSystemEditor(visiblePhotos.get(pos[0]).uri);
-            }
-        });
-        Runnable goPrev = () -> {
-            if (pos[0] > 0) {
-                pos[0]--;
-                renderCurrent.run();
-            }
-        };
-        Runnable goNext = () -> {
-            if (pos[0] < visiblePhotos.size() - 1) {
-                pos[0]++;
-                renderCurrent.run();
-            }
-        };
-        prevBtn.setOnClickListener(v -> goPrev.run());
-        nextBtn.setOnClickListener(v -> goNext.run());
         bigImage.setCallbacks(goPrev, goNext, dialog::dismiss, () -> {
             if (pos[0] < visiblePhotos.size()) {
                 Uri u = visiblePhotos.get(pos[0]).uri;
@@ -1087,44 +1113,14 @@ final class PhoneGalleryPane {
             }
         });
 
-        vRaw.setOnClickListener(v -> {
-            if (pos[0] < visiblePhotos.size()) {
-                List<Uri> single = new ArrayList<>();
-                single.add(visiblePhotos.get(pos[0]).uri);
-                dialog.dismiss();
-                launchSystemShare(single, "分享原图");
-            }
-        });
-        vSave.setOnClickListener(v -> {
-            if (pos[0] < visiblePhotos.size()) {
-                List<Uri> single = new ArrayList<>();
-                single.add(visiblePhotos.get(pos[0]).uri);
-                dialog.dismiss();
-                startBatchConvert(single, false);
-            }
-        });
-        vShare.setOnClickListener(v -> {
-            if (pos[0] < visiblePhotos.size()) {
-                List<Uri> single = new ArrayList<>();
-                single.add(visiblePhotos.get(pos[0]).uri);
-                dialog.dismiss();
-                startBatchConvert(single, true);
-            }
-        });
-        vDelete.setOnClickListener(v -> {
-            if (pos[0] < visiblePhotos.size()) {
-                List<Uri> single = new ArrayList<>();
-                single.add(visiblePhotos.get(pos[0]).uri);
-                requestDeletePhotos(single, () -> {
-                    if (activePreviewDialog != null && activePreviewDialog.isShowing()) {
-                        activePreviewDialog.dismiss();
-                    }
-                });
-            }
-        });
-
-        renderCurrent.run();
+        dialog.setContentView(container);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.BLACK));
+            dialog.getWindow().setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
         dialog.show();
+        renderHolder[0].run();
     }
 
     private void openSystemEditor(Uri uri) {

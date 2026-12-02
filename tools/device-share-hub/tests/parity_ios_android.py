@@ -1341,6 +1341,38 @@ def main():
         c32_srv and c32_and and c32_ios,
         "srv=%s and=%s ios=%s" % (c32_srv, c32_and, c32_ios)))
 
+    # ── C33 四入口统一单图预览 + 本地 AI 导入 + iOS 代理绕过自愈 ──
+    and_phone_text = "\n".join(t for p, t in AND_SRC if p.name == "PhoneGalleryPane.java")
+    and_work_text = "\n".join(t for p, t in AND_SRC if p.name == "WorkDetailActivity.java")
+    ios_lan_text = "\n".join(t for p, t in IOS_SRC if p.name == "LanDiscovery.swift")
+    ios_phone_text = "\n".join(t for p, t in IOS_SRC if p.name == "PhoneGalleryView.swift")
+    ios_work_text = "\n".join(t for p, t in IOS_SRC if p.name == "WorkDetailView.swift")
+    c33_srv = (
+        '"/api/online/ai-edit/import-local"' in svc_text
+        and '"__local_ai__:"' in svc_text
+    )
+    c33_and = (
+        "final class UnifiedPreviewChrome" in and_code_all
+        and "importLocalAiEditImage" in and_client_text
+        and "new UnifiedPreviewChrome(" in and_main
+        and "new UnifiedPreviewChrome(" in and_phone_text
+        and "new UnifiedPreviewChrome(" in and_work_text
+    )
+    c33_ios = (
+        "final class UnifiedPreviewChrome" in ios_code_all
+        and "importLocalAiEditImage" in ios_client_text
+        and "connectionProxyDictionary = [:]" in ios_client_text
+        and "connectionProxyDictionary = [:]" in ios_lan_text
+        and "applyDiscoveredBaseUrl(" in ios_client_text
+        and "UnifiedPreviewChrome(" in cv
+        and "UnifiedPreviewChrome(" in ios_phone_text
+        and "UnifiedPreviewChrome(" in ios_work_text
+    )
+    results.append(check(
+        "C33 四入口统一单图预览、本地 AI 改图闭环与 iOS 局域网自愈（三端对等）",
+        c33_srv and c33_and and c33_ios,
+        "srv=%s and=%s ios=%s" % (c33_srv, c33_and, c33_ios)))
+
     print()
     bad = results.count(False)
     if bad:
