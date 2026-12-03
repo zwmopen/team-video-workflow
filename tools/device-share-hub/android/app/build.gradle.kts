@@ -25,8 +25,8 @@ android {
         applicationId = "com.zwm.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 276
-        versionName = "0.9.8"
+        versionCode = 277
+        versionName = "0.9.9"
         buildConfigField("boolean", "DSH_EXCLUDE_IMAGE_PROCESSING", excludeImageProc.toString())
         buildConfigField("boolean", "DSH_EXCLUDE_WEBRTC", excludeWebRtc.toString())
     }

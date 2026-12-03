@@ -41,7 +41,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         application.isIdleTimerDisabled = false
-        if !Self.isRunningTests { incomingTransfer.stop() }
+        // DSH-209：不再在切后台时 stop() 局域网接收。
+        // 根因：iOS 原本一切后台就 stop 掉 45833 监听，导致电脑扫不到 iPhone、无法登记在线，
+        // 缩略图/数据降级走远程中继，而中继连接一旦停滞（甚至 DO 额度耗尽返回 500）就全白屏。
+        // 安卓 OnlineService 是前台常驻服务，切后台继续跑，所以一直正常 —— 这是双端不等的根因。
+        // 改为保持监听 + 仅让系统按需休眠计时器，尽量延长 45833 可达窗口。
         cleanupTimer?.invalidate()
         cleanupTimer = nil
     }
