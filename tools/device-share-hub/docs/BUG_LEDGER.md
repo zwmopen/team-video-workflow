@@ -1,3 +1,21 @@
+# DSH-209：iPhone 在线作品缩略图全白、双端不等（2026-12-03 · 0.9.8→0.9.9 / 277）
+
+- **现象**：iPhone 工作相册「电脑在线作品」列表标题/分类/数量都正确，但所有封面缩略图纯白；顶部卡「正在同步电脑在线作品…」、状态灯红。同 WiFi 下安卓始终正常。
+- **根因（多轮排查后确认，源码级）**：
+  1. `ios/Album/AlbumApp.swift` `applicationDidEnterBackground` 原本切后台即 `incomingTransfer.stop()`，停掉 45833 局域网监听；
+  2. 电脑 `phone_sync.py` 主动扫手机 45833 拉 `/v2/info`，iPhone 后台后端口不可达 → 无法登记为在线设备；
+  3. iPhone 数据/缩略图降级走远程中继（Cloudflare），而中继 Durable Objects 免费额度耗尽时返回 HTTP 500（见 Issue #43）→ 缩略图全白；
+  4. 安卓 `OnlineService` 是 `startForegroundService` + `START_STICKY` + `foregroundServiceType="connectedDevice"` 的前台常驻服务，切后台继续跑 → 始终在线 → 一直正常。
+- **决定性证据**：
+  - 电脑直连 iPhone(192.168.1.120):45833 → `TimeoutError('timed out')`，服务端在线列表不含 iPhone；
+  - `pymobiledevice3 syslog live` 抓到 Album 进程 `:443` 连接 `flow stall timeout`/`failure threshold exhausted`（中继停滞）与 `:45834 failed to add flow (err 17 EEXIST)`（本地流冲突）。
+- **修复**：`AlbumApp.swift` 切后台不再 `stop()` 局域网接收，尽量延长 45833 可达窗口；Android/iOS 同步 `0.9.8(276) → 0.9.9(277)`。CI run `47056057631` 七 job 全绿并正式发布。
+- **验证边界（必须保留的诚实边界）**：
+  - iOS 无 Android 那种前台常驻服务；删掉 `stop()` 只延长 45833 可达窗口，App 真正进后台较久后系统仍可能挂起网络，AltStore 侧载版不能依赖 voip/background 后台模式。
+  - 修复是否彻底需真机验证：升级 0.9.9 后保持 App 前台看在线作品页。前台能出图=根因确认；前台仍白=需继续从应用层日志深挖；前台好、后台久又白=需进一步后台保活（BGTask）方案。
+  - iOS 升级安装需系统安装器 + Apple 密码，无越狱/WDA 无法自动化，必须用户输入一次密码；`pymobiledevice3 apps install` 直装未签名 CI IPA 会因 `ApplicationVerificationFailed` 被拒。
+- **回归**：`applicationDidBecomeActive` 的 `start()` 有 `guard !isRunning` 守卫，前后台反复切换不会重复启动；切后台 `stop()` 调用已移除，无遗留死代码。
+
 # DSH-205：T15 离线原素材对比相似度参考与 T16 手机端三级 AI 对话改图（2026-12-02 · 0.9.6→0.9.7 / 275）
 
 - **背景与需求**：
