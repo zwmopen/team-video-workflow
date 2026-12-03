@@ -561,6 +561,21 @@ public final class OnlineGalleryClient {
         url.contains("127.0.0.1") || url.contains("localhost")
     }
 
+    /// 把图片 URL 的 scheme+host+port 换成重发现到的电脑地址，保留 path 与 query。
+    /// 新地址无效或没换到可用 host 时返回 nil（调用方据此放弃）。
+    static func rebaseImageURL(_ url: URL, newBase: String) -> URL? {
+        let trimmed = newBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isLoopback(trimmed), let base = URL(string: trimmed),
+              let newHost = base.host, !newHost.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = base.scheme ?? "http"
+        comps.host = newHost
+        comps.port = base.port ?? defaultPort
+        comps.path = url.path
+        comps.query = url.query
+        return comps.url
+    }
+
     /// 地址选路优先级：
     /// 1) 用户手填或已自动发现的局域网地址（非回环才认）
     /// 2) 局域网信标地址（电脑主动广播，5 分钟内新鲜）
@@ -1427,7 +1442,8 @@ public final class OnlineGalleryClient {
         maxAttempts: Int,
         request: ImageLoadRequest,
         onProgress: ((Int) -> Void)?,
-        completion: @escaping (UIImage?) -> Void
+        completion: @escaping (UIImage?) -> Void,
+        didRediscover: Bool = false
     ) {
         guard !request.isCancelled else { return }
         let attemptStartedAt = Date()
@@ -1485,6 +1501,41 @@ public final class OnlineGalleryClient {
             NSLog("%@", message)
 
             guard shouldRetry else {
+                // 缩略图/原图在「中继失败 + 当前地址全部试完」后仍可能白屏：
+                // 根因是电脑换网段后本机缓存的 baseUrl 过期，重试用的一直是同一个失效 host。
+                // 放弃前做一次信标重发现（UDP 45832，电脑秒回当前地址），拿到不同 host 就换 host 再试一轮。
+                // didRediscover 守卫保证最多多试一轮；调用方再要求 host 确实变了，不会无限递归。
+                if !didRediscover, let host = url.host, !host.isEmpty {
+                    NSLog("[OnlineGalleryClient] image exhausted on %@, rediscovering PC via beacon",
+                          url.host ?? "?")
+                    LanDiscovery.shared.probeBeacon { [weak self] found in
+                        guard let self = self, !request.isCancelled else { completion(nil); return }
+                        guard let newBase = found,
+                              let newURL = Self.rebaseImageURL(url, newBase: newBase),
+                              newURL.host != url.host else {
+                            completion(nil)
+                            return
+                        }
+                        // probeBeacon 内部已 applyDiscoveredBaseUrl 更新 cachedBaseUrl/prefs，这里不再重复写
+                        self.imageIOQueue.async {
+                            guard !request.isCancelled else { completion(nil); return }
+                            self.loadRemoteImageAttempt(
+                                url: newURL,
+                                path: path,
+                                isThumbnail: isThumbnail,
+                                cacheKey: cacheKey,
+                                diskURL: diskURL,
+                                attempt: 1,
+                                maxAttempts: maxAttempts,
+                                request: request,
+                                onProgress: onProgress,
+                                completion: completion,
+                                didRediscover: true
+                            )
+                        }
+                    }
+                    return
+                }
                 if RemoteRelayProfile.load() != nil,
                    let wid = Self.queryParam("id", from: url),
                    let file = Self.queryParam("file", from: url) {
@@ -1542,7 +1593,8 @@ public final class OnlineGalleryClient {
                     maxAttempts: maxAttempts,
                     request: request,
                     onProgress: onProgress,
-                    completion: completion
+                    completion: completion,
+                    didRediscover: didRediscover
                 )
             }
         }
