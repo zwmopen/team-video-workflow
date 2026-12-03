@@ -50,6 +50,9 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
 .header{padding:16px 18px;border-bottom:1px solid var(--line)}
 .tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px}
 .selected{background:var(--active);border-color:color-mix(in srgb,var(--accent) 42%,var(--line));color:var(--ink);font-weight:600}
+.tabs button{position:relative;display:flex;align-items:center;justify-content:center;gap:6px}
+.tabs button.selected:after{content:"";position:absolute;left:22%;right:22%;bottom:-1px;height:3px;border-radius:3px;background:var(--accent)}
+.card .row>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .body{padding:18px;min-height:520px}
 .ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex:none}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:5px}
@@ -61,7 +64,7 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
 .perm{width:108px;display:flex;align-items:center;justify-content:center;gap:5px}
 .rw{background:#dcfce7;color:#15803d}
 .ban{background:#fee2e2;color:#b91c1c}
-.menu{width:156px;margin:6px 0 0 auto;border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:0 8px 22px rgba(0,0,0,0.14);background:var(--card)}
+.menu{width:184px;margin:6px 0 0 auto;border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:0 8px 22px rgba(0,0,0,0.14);background:var(--card)}
 .menu button{width:100%;display:flex;align-items:center;gap:8px;background:transparent;text-align:left}
 .menu .selected{background:var(--soft)}
 .transfer{display:grid;grid-template-columns:minmax(145px,1fr) minmax(0,2.5fr);gap:18px;margin-top:15px}
@@ -92,7 +95,7 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
 .overlay{position:fixed;inset:0;background:rgba(2,6,23,.55);display:grid;place-items:center;padding:18px;z-index:20}
 .dialog{background:var(--card);border:1px solid var(--line);width:min(100%,410px);border-radius:16px;padding:17px;box-shadow:0 12px 32px rgba(0,0,0,0.28);max-height:85vh;overflow:auto}
 .dialog h3{margin-bottom:12px}
-.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px 15px;z-index:30}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 15px;z-index:30;box-shadow:0 8px 22px rgba(0,0,0,0.18)}
 .footer{border-top:1px solid var(--line);padding:10px 18px;color:var(--muted);font-size:12px}
 .empty{border:1px dashed var(--line);border-radius:14px;padding:28px 14px;text-align:center;color:var(--muted);margin-top:12px}
 @media(max-width:700px){
@@ -234,7 +237,16 @@ function switchTab(i){
 
 function permClass(p){return p==='rw'?'rw':p==='banned'?'ban':''}
 
-async function setPerm(deviceId,perm){
+function setPerm(deviceId,perm){
+  if(perm==='banned'){
+    const dev=devices.find(d=>d.deviceId===deviceId);
+    const nm=dev?(dev.displayName||dev.originalName||''):'';
+    modal('确认禁止该设备？','<p style="margin-bottom:14px">禁止后 <b>'+(nm?('「'+E(nm)+'」'):'该设备')+' 将无法连接本相册，需重新授权才能恢复。</p><div class="row" style="justify-content:flex-end;gap:10px"><button onclick="closeM()">取消</button><button class="pill" style="background:var(--red);color:#fff" onclick="closeM();doSetPerm('+JSON.stringify(String(deviceId))+',\'banned\')">确认禁止</button></div>');
+    return;
+  }
+  doSetPerm(deviceId,perm);
+}
+async function doSetPerm(deviceId,perm){
   try{
     await api('/api/admin/devices/'+encodeURIComponent(deviceId)+'/permission',{
       method:'POST',
