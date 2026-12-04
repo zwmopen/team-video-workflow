@@ -12,6 +12,8 @@ final class RemoteRelayPresence {
     private var retryAfter: TimeInterval = 0
     private var failureDelay: TimeInterval = 0
 
+    private var routeObserver: NSObjectProtocol?
+
     func start() {
         queue.async { [weak self] in
             guard let self = self, self.timer == nil else { return }
@@ -21,9 +23,23 @@ final class RemoteRelayPresence {
             timer.resume()
             self.timer = timer
         }
+        if routeObserver == nil {
+            routeObserver = NotificationCenter.default.addObserver(
+                forName: OnlineGalleryClient.routeChanged, object: nil, queue: nil
+            ) { [weak self] _ in
+                self?.queue.async { [weak self] in
+                    self?.retryAfter = 0
+                    self?.tick()
+                }
+            }
+        }
     }
 
     func stop() {
+        if let observer = routeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            routeObserver = nil
+        }
         queue.async { [weak self] in
             self?.timer?.cancel()
             self?.timer = nil
@@ -32,6 +48,12 @@ final class RemoteRelayPresence {
     }
 
     private func tick() {
+        if OnlineGalleryClient.shared.isLanHealthyRecently() {
+            session = nil
+            retryAfter = 0
+            failureDelay = 0
+            return
+        }
         guard let profile = RemoteRelayProfile.load(),
               TransferChannelPreferences.isEnabled(.p2p) || TransferChannelPreferences.isEnabled(.r2) else {
             session = nil

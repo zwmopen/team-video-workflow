@@ -4,6 +4,8 @@ import Security
 enum RemoteIdentity {
     private static let signingTag = Data("com.zwm.album.remote.signing.v1".utf8)
     private static let agreementTag = Data("com.zwm.album.remote.agreement.v1".utf8)
+    private static let keyCacheLock = NSLock()
+    private static var cachedPrivateKeys: [Data: SecKey] = [:]
 
     static func ensure() throws {
         _ = try privateKey(for: signingTag)
@@ -35,7 +37,18 @@ enum RemoteIdentity {
     }
 
     private static func privateKey(for tag: Data) throws -> SecKey {
-        if let existing = loadKey(tag: tag, privateOnly: true) { return existing }
+        keyCacheLock.lock()
+        if let cached = cachedPrivateKeys[tag] {
+            keyCacheLock.unlock()
+            return cached
+        }
+        keyCacheLock.unlock()
+        if let existing = loadKey(tag: tag, privateOnly: true) {
+            keyCacheLock.lock()
+            cachedPrivateKeys[tag] = existing
+            keyCacheLock.unlock()
+            return existing
+        }
         var error: Unmanaged<CFError>?
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -48,6 +61,9 @@ enum RemoteIdentity {
         guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
             throw (error?.takeRetainedValue() as Error?) ?? RemoteProtocolError.invalidKey
         }
+        keyCacheLock.lock()
+        cachedPrivateKeys[tag] = key
+        keyCacheLock.unlock()
         return key
     }
 

@@ -259,8 +259,8 @@ final class SettingsViewController: UITableViewController {
 
     private func showOptionalModulesInfo() {
         let msg = "当前已采用轻量化架构：\n\n"
-            + "• 实况动效与图片加工：默认走本机轻量硬件或按需连接电脑端/云端引擎，不额外臃肿手机存储。\n"
-            + "• 跨网中转与 P2P：仅在你开启远程通道时激活；在家连局域网时自动休眠，不浪费免费云端额度。"
+            + "• 实况动效与图片加工：默认走本机轻量引擎或按需连接电脑端生成，免重装即可使用，不额外臃肿手机存储。\n"
+            + "• 跨网中转与 P2P：仅在你开启远程通道且不在家时激活；连着家里 Wi-Fi 时自动 0 请求休眠，不浪费 Cloudflare 免费额度。"
         let alert = UIAlertController(title: "增强组件与按需加载", message: msg, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "知道了", style: .default))
         present(alert, animated: true)

@@ -32,18 +32,28 @@ public final class ProcessingSettingsDialog extends SettingsScreen {
     private SeekBar frequency;
     private ImageView resultImage;
     private TextView previewStatus;
+    private Button refreshButton;
+    private LinearLayout onDemandCard;
     private Bitmap sample;
 
     @Override protected String title() { return "图片加工"; }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (!ImageProcessing.isAvailable()) {
-            LinearLayout opt = section("按需组件");
-            TextView tip = label("当前为极速轻量版，本地图片加工组件未预装（节省约 57 MB 安装空间）。", 14, false);
+        boolean ready = ImageProcessing.isAvailable(getContext());
+        if (!ready) {
+            onDemandCard = section("按需组件（免重装）");
+            TextView tip = label("点击下方按钮即可原地加载轻量化图片加工引擎，无需重新安装 App。", 14, false);
             secondary(tip);
-            opt.addView(tip);
-            opt.addView(button("按需下载完整增强版", () -> UpdateChecker.downloadEdition(ownerActivity, true)));
+            onDemandCard.addView(tip);
+            onDemandCard.addView(button("一键加载并启用（免重装）", () -> activateLiteEngine()));
+        } else {
+            LinearLayout badge = section("当前加工引擎");
+            TextView info = label(ImageProcessing.isAvailable()
+                    ? "原生高精度 C++ 引擎 · 已就绪"
+                    : "轻量化内置引擎 · 已按需加载（免重装）", 14, false);
+            secondary(info);
+            badge.addView(info);
         }
         SharedPreferences prefs = ImageProcessing.prefs(getContext());
         enabled = toggle(section("分享设置"), "分享时加工图片", prefs.getBoolean("enabled", false));
@@ -63,15 +73,15 @@ public final class ProcessingSettingsDialog extends SettingsScreen {
         ImageView original = previewImage(preview, "示例原图");
         original.setImageBitmap(sample);
         resultImage = previewImage(preview, "加工结果");
-        previewStatus = label(ImageProcessing.isAvailable()
+        previewStatus = label(ready
                 ? "点「预览当前设置」查看效果"
-                : "轻量版未预装本地加工插件，上方点「按需下载完整增强版」即可开启效果预览与分享加工", 14, false);
+                : "点击上方「一键加载并启用（免重装）」即可立即预览并用于分享加工", 14, false);
         secondary(previewStatus);
         preview.addView(previewStatus);
-        Button refresh = button("预览当前设置", () -> {});
-        refresh.setEnabled(ImageProcessing.isAvailable());
-        refresh.setOnClickListener(v -> preview(refresh));
-        preview.addView(refresh);
+        refreshButton = button("预览当前设置", () -> {});
+        refreshButton.setEnabled(ready);
+        refreshButton.setOnClickListener(v -> preview(refreshButton));
+        preview.addView(refreshButton);
 
         action("取消", this::dismiss);
         action("保存", () -> {
@@ -130,6 +140,21 @@ public final class ProcessingSettingsDialog extends SettingsScreen {
         return image;
     }
 
+    private void activateLiteEngine() {
+        ImageProcessing.activateLiteModule(getContext());
+        enabled.setChecked(true);
+        if (onDemandCard != null) {
+            onDemandCard.removeAllViews();
+            TextView ok = label("已就地激活轻量化加工引擎（免重装），正在生成效果预览…", 14, false);
+            secondary(ok);
+            onDemandCard.addView(ok);
+        }
+        if (refreshButton != null) {
+            refreshButton.setEnabled(true);
+            preview(refreshButton);
+        }
+    }
+
     private void preview(Button action) {
         action.setEnabled(false);
         previewStatus.setText("正在生成预览…");
@@ -138,12 +163,13 @@ public final class ProcessingSettingsDialog extends SettingsScreen {
         int readNoise = noise.getProgress();
         int gain = frequency.getProgress() - 40;
         boolean preserveLocation = keepLocation.isChecked();
+        final android.content.Context ctx = getContext();
         previewWorker.execute(() -> {
             Bitmap output = null;
             try {
                 java.io.ByteArrayOutputStream input = new java.io.ByteArrayOutputStream();
                 sample.compress(Bitmap.CompressFormat.PNG, 100, input);
-                byte[] bytes = ImageProcessing.preview(input.toByteArray(), mask, level, preserveLocation, readNoise, gain);
+                byte[] bytes = ImageProcessing.preview(ctx, input.toByteArray(), mask, level, preserveLocation, readNoise, gain);
                 output = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
             } catch (Exception ignored) {}
             Bitmap ready = output;

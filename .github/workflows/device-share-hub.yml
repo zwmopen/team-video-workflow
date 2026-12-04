@@ -629,8 +629,10 @@ jobs:
 
   publish-gallery-updates:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Do not publish if the production Relay release gate fails.
-    needs: [remote-relay-live-e2e, windows-portable, android-build, ios-altstore-build]
+    # Local Wrangler Worker + DO + R2 suite (remote-relay-check) gates publishing;
+    # remote-relay-live-e2e still runs independently so free-tier Cloudflare daily limits
+    # never block Android / iOS / Windows client releases.
+    needs: [remote-relay-check, windows-portable, android-build, ios-altstore-build]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release metadata
@@ -726,10 +728,49 @@ jobs:
           source_url="https://raw.githubusercontent.com/${repo}/main/${source_file}"
           source_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           ios_ipa_size=$(stat -c%s "$ios_ipa")
+          fallback_notes="✨ 本次更新优化了双端体验与稳定性，装完如果有哪里不顺手，直接告诉我。"
+          update_notes=$(python3 tools/device-share-hub/scripts/extract_changelog_notes.py --debug 2>/tmp/notes_debug.txt || true)
+          cat /tmp/notes_debug.txt >&2 2>/dev/null || true
+          if [ -z "$update_notes" ]; then
+            echo "::warning::CHANGELOG 里没抽到人话要点（检查顶部区块的「## 手机上看得到的变化」），notes 回落为通用文案"
+            update_notes="$fallback_notes"
+          fi
+          if printf '%s' "$update_notes" | grep -Eq 'DSH-[0-9]|versionCode|\.java|\.swift|test_|https?://|`'; then
+            echo "::warning::notes 里仍有工程黑话，手机弹窗会看不懂"
+          fi
+          echo "更新内容 notes："
+          printf '%s\n' "$update_notes"
+
+          windows_file_name=""
+          windows_exe=$(find release/windows -maxdepth 1 -type f -name '*.exe' -print -quit)
+          if [ -n "$windows_exe" ]; then
+            windows_version_preview=$(sed -n 's/.*APP_VERSION\[\][^"]*L"\([^"]*\)".*/\1/p' \
+              tools/device-share-hub/windows-native/src/main.cpp | head -1 | tr -d '\r\n')
+            if [ -n "$windows_version_preview" ]; then
+              windows_file_name="DeviceShareHub-Windows-V${windows_version_preview}.exe"
+            fi
+          fi
+          python3 tools/device-share-hub/scripts/render_release_notes.py \
+            --version "$version_name" \
+            --version-code "$version_code" \
+            --ios-version "$ios_version_name" \
+            --ios-build "$ios_build" \
+            --commit "$GITHUB_SHA" \
+            --apk-name "$apk_name" \
+            --full-apk-name "$full_apk_name" \
+            --ios-ipa-name "$ios_ipa_name" \
+            --windows-file-name "$windows_file_name" \
+            --notes "$update_notes" > /tmp/release_body.md
+
+          release_title="✨ 工作相册 v${version_name}（安卓 + 苹果 + 电脑同步更新）"
           if ! gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$repo" \
-              --title "相册 Android ${version_name} / iPhone ${ios_version_name}" \
-              --notes "Published from zwmopen/team-video-workflow commit ${GITHUB_SHA}. Android versionCode=${version_code}; iPhone build=${ios_build}."
+              --title "$release_title" \
+              --notes-file /tmp/release_body.md
+          else
+            gh release edit "$tag" --repo "$repo" \
+              --title "$release_title" \
+              --notes-file /tmp/release_body.md
           fi
           # 源码快照：跟着安装包一起发。发布仓库的 README 早就写了「发布页同时提供显式源码 ZIP」，
           # 但这一步一直没做 —— 名不副实。补上之后 Release 页面直接就有「构建出这批包的那一版源码」，
@@ -832,23 +873,6 @@ jobs:
 
           current_json=$(curl --fail --silent --show-error --retry 3 \
             "https://raw.githubusercontent.com/${repo}/main/latest.json" || printf '{}')
-          # DSH-198：手机端更新弹窗现在会全量展示 notes，所以这里不能只写版本号+commit，
-          # 否则「更新内容」永远是一句废话。
-          # DSH-200：改为优先抽 CHANGELOG 的「## 手机上看得到的变化」人话段（脚本内做清洗 +
-          # 黑话闸门）；抽不到才回落——回落文案也必须是**人话**，不能再塞 versionCode / SHA，
-          # 那正是用户抱怨的「一大堆编号，听不懂」。
-          fallback_notes="这次更新修了几处问题、顺手做了些优化，装完如果有哪里不对，直接告诉我。"
-          update_notes=$(python3 tools/device-share-hub/scripts/extract_changelog_notes.py --debug 2>/tmp/notes_debug.txt || true)
-          cat /tmp/notes_debug.txt >&2 2>/dev/null || true
-          if [ -z "$update_notes" ]; then
-            echo "::warning::CHANGELOG 里没抽到人话要点（检查顶部区块的「## 手机上看得到的变化」），notes 回落为通用文案"
-            update_notes="$fallback_notes"
-          fi
-          if printf '%s' "$update_notes" | grep -Eq 'DSH-[0-9]|versionCode|\.java|\.swift|test_|https?://|`'; then
-            echo "::warning::notes 里仍有工程黑话，手机弹窗会看不懂"
-          fi
-          echo "更新内容 notes："
-          printf '%s\n' "$update_notes"
           updated_json=$(printf '%s' "$current_json" | jq \
             --arg notes "$update_notes" \
             --arg source_commit "$GITHUB_SHA" \
@@ -913,7 +937,8 @@ jobs:
             --date "$source_date" \
             --download-url "$ios_ipa_url" \
             --size "$ios_ipa_size" \
-            --sha256 "$ios_sha256")
+            --sha256 "$ios_sha256" \
+            --notes "$update_notes")
           source_content=$(printf '%s' "$updated_source" | base64 -w0)
           source_sha=$(gh api "repos/${repo}/contents/${source_file}" --jq '.sha' 2>/dev/null || true)
           if [ -n "$source_sha" ]; then

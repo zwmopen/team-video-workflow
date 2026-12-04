@@ -128,7 +128,7 @@ def _sanitize_title(t):
     return t.strip(" ：:，,、-—")
 
 
-def extract(path=DEFAULT_PATH, max_items=5, max_chars=46, max_total=600, info=None):
+def extract(path=DEFAULT_PATH, max_items=6, max_chars=76, max_total=900, info=None):
     """返回给手机弹窗看的 notes；抽不出人话则返回空串。info 回填来源，供 --debug 用。"""
     if info is None:
         info = {}
@@ -258,8 +258,10 @@ def extract(path=DEFAULT_PATH, max_items=5, max_chars=46, max_total=600, info=No
 
 def main(argv):
     path = DEFAULT_PATH
-    max_items, max_chars = 5, 46
+    max_items, max_chars = 6, 76
     debug = False
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     i = 1
     while i < len(argv):
         a = argv[i]

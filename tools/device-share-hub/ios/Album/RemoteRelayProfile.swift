@@ -41,6 +41,9 @@ struct RemoteRelayProfile {
 
     private static let defaultsKey = "album.remoteRelayProfile.v1"
     private static let strategyKey = "album.transportStrategy.v1"
+    private static let cacheLock = NSLock()
+    private static var hasCachedProfile = false
+    private static var cachedProfile: Stored?
 
     static var transportStrategy: RemoteTransportStrategy {
         get {
@@ -130,9 +133,20 @@ struct RemoteRelayProfile {
         }
         let data = try JSONSerialization.data(withJSONObject: object, options: [])
         UserDefaults.standard.set(String(data: data, encoding: .utf8), forKey: defaultsKey)
+        cacheLock.lock()
+        hasCachedProfile = false
+        cachedProfile = nil
+        cacheLock.unlock()
     }
 
     static func load() -> Stored? {
+        cacheLock.lock()
+        if hasCachedProfile {
+            let hit = cachedProfile
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
         guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
               let data = raw.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data, options: []),
@@ -144,17 +158,30 @@ struct RemoteRelayProfile {
               let normalizedEndpoint = try? RemoteRelayClient.normalizeEndpoint(endpoint),
               (try? validate(certificate: certificate)) != nil,
               !signature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            cacheLock.lock()
+            hasCachedProfile = true
+            cachedProfile = nil
+            cacheLock.unlock()
             return nil
         }
-        return Stored(endpoint: normalizedEndpoint,
-                      backupEndpoint: verifiedBackup(profile, primary: normalizedEndpoint,
-                                                     workspaceId: workspaceId),
-                      certificate: certificate,
-                      certificateSignature: signature)
+        let loaded = Stored(endpoint: normalizedEndpoint,
+                            backupEndpoint: verifiedBackup(profile, primary: normalizedEndpoint,
+                                                           workspaceId: workspaceId),
+                            certificate: certificate,
+                            certificateSignature: signature)
+        cacheLock.lock()
+        hasCachedProfile = true
+        cachedProfile = loaded
+        cacheLock.unlock()
+        return loaded
     }
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: defaultsKey)
+        cacheLock.lock()
+        hasCachedProfile = true
+        cachedProfile = nil
+        cacheLock.unlock()
     }
 
     private static func verifiedBackup(_ profile: [String: Any], primary: String, workspaceId: String) -> String? {

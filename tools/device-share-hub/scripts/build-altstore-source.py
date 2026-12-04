@@ -24,6 +24,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--download-url", required=True)
     parser.add_argument("--size", required=True, type=int)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--notes", default="")
     return parser.parse_args()
 
 
@@ -41,11 +42,16 @@ def load_source() -> dict[str, Any]:
 
 
 def make_version(args: argparse.Namespace) -> dict[str, Any]:
+    clean_notes = (args.notes or "").strip()
+    if clean_notes:
+        desc = f"✨ 本次更新亮点：\n{clean_notes}\n\n📦 版本 {args.version}（构建 {args.build_version}）"
+    else:
+        desc = f"✨ 工作相册 v{args.version}（构建 {args.build_version}）：优化局域网连接与加载体验。"
     return {
         "version": args.version,
         "buildVersion": args.build_version,
         "date": args.date,
-        "localizedDescription": f"云端更新：{args.version}（build {args.build_version}）。",
+        "localizedDescription": desc,
         "downloadURL": args.download_url,
         "size": args.size,
         "sha256": args.sha256,
@@ -56,8 +62,8 @@ def update_source(source: dict[str, Any], args: argparse.Namespace) -> dict[str,
     source.update(
         {
             "name": "相册更新源",
-            "subtitle": "相册 iPhone 自用侧载更新",
-            "description": "相册 iPhone 客户端的 AltStore 更新源。首次添加后，后续云端发布的新版本会自动被 AltStore 发现。",
+            "subtitle": "📸 工作相册 iPhone 一键更新源",
+            "description": "✨ 工作相册 iPhone 官方自用侧载更新源。添加后每次云端发版，打开 SideStore 点一下更新即可同步最新版。",
             "iconURL": ICON_URL,
             "apps": source.get("apps") if isinstance(source.get("apps"), list) else [],
             "news": source.get("news") if isinstance(source.get("news"), list) else [],
@@ -72,8 +78,8 @@ def update_source(source: dict[str, Any], args: argparse.Namespace) -> dict[str,
             "name": "相册",
             "bundleIdentifier": BUNDLE_ID,
             "developerName": "zwmopen",
-            "subtitle": "局域网作品与文件传送",
-            "localizedDescription": "用于接收作品、查看内容和向电脑传送文件的自用 iPhone 客户端。",
+            "subtitle": "⚡ 局域网秒传 · 原图对比 · 实况图",
+            "localizedDescription": "📸 工作相册 iPhone 客户端：同 Wi-Fi 下免流量极速看图、双端状态实时同步、AI 改图与多版本文案一键复制。",
             "iconURL": ICON_URL,
             "tintColor": "#4F9D69",
             "category": "photo-video",
@@ -89,8 +95,8 @@ def update_source(source: dict[str, Any], args: argparse.Namespace) -> dict[str,
             {
                 "name": "相册",
                 "developerName": "zwmopen",
-                "subtitle": "局域网作品与文件传送",
-                "localizedDescription": "用于接收作品、查看内容和向电脑传送文件的自用 iPhone 客户端。",
+                "subtitle": "⚡ 局域网秒传 · 原图对比 · 实况图",
+                "localizedDescription": "📸 工作相册 iPhone 客户端：同 Wi-Fi 下免流量极速看图、双端状态实时同步、AI 改图与多版本文案一键复制。",
                 "iconURL": ICON_URL,
                 "tintColor": "#4F9D69",
                 "category": "photo-video",

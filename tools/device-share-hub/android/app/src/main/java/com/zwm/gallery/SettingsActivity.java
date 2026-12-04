@@ -148,9 +148,13 @@ public final class SettingsActivity extends Activity {
         liveQuickMenu.attachTapAndHold(engineRow, () -> showLiveEngineMenu(engineRow));
         g3.addView(engineRow);
         g3.addView(groupDivider());
-        LinearLayout imageProcessing = groupChoiceRow("图片加工",
-                ImageProcessing.isAvailable() ? "分享加工、强度与效果预览" : "未预装本地加工组件（按需下载）");
-        imageProcessing.setOnClickListener(v -> new ProcessingSettingsDialog(this).show());
+        LinearLayout imageProcessing = groupChoiceRow("图片加工", formatImageProcessingSummary());
+        TextView imageProcessingSummary = (TextView) imageProcessing.getChildAt(1);
+        imageProcessing.setOnClickListener(v -> {
+            ProcessingSettingsDialog dlg = new ProcessingSettingsDialog(this);
+            dlg.setOnDismissListener(dialog -> imageProcessingSummary.setText(formatImageProcessingSummary()));
+            dlg.show();
+        });
         g3.addView(imageProcessing);
         g3.addView(groupDivider());
         LinearLayout editionRow = groupChoiceRow("增强组件（按需下载）", OptionalModules.editionTitle() + " · 点此管理");
@@ -1229,13 +1233,22 @@ public final class SettingsActivity extends Activity {
         Toast.makeText(this, value, Toast.LENGTH_SHORT).show();
     }
 
+    private String formatImageProcessingSummary() {
+        if (ImageProcessing.isAvailable()) {
+            return "原生高精度引擎 · 分享加工与实时预览";
+        }
+        if (ImageProcessing.isAvailable(this)) {
+            return "轻量化引擎已加载 · 分享加工与实时预览";
+        }
+        return "按需加载（免重装，点开即用）";
+    }
+
     private void showOptionalModulesDialog() {
         boolean isLite = OptionalModules.isLiteEdition();
         String msg = "当前安装形态：" + OptionalModules.editionTitle() + "\n"
                 + OptionalModules.editionSummary() + "\n\n"
-                + "• 极速轻量版（约 1.5 MB）：包含局域网极速传图、实况图分享、AI 对话改图、在线浏览、多版本文案复制与自动更新，日常使用零负担。\n"
-                + "• 完整增强版（约 16 MB）：在轻量版基础上内置 WebRTC 跨网 P2P 直连与手机本地图片加工插件。\n\n"
-                + "切换时直接覆盖更新，不会丢失本地相册与设置。";
+                + "• 极速轻量版（约 1.5 MB）：日常传图、实况分享、AI 改图、在线看图全都有；「图片加工」也已支持在上方直接一键激活，不用重装。\n"
+                + "• 完整增强版（约 14.7 MB）：仅当需要跨网 WebRTC P2P 直传或原生 C++ 高精度修图时再按需下载（覆盖升级，数据零丢失）。";
         new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
                 .setTitle("增强组件（按需下载）")
                 .setMessage(msg)

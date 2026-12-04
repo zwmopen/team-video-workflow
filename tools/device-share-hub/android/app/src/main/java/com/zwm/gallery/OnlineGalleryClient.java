@@ -73,11 +73,26 @@ public final class OnlineGalleryClient {
     private volatile long lastAppliedWorksScanRevision = -1L;
     private volatile long lastObservedServerScanRevision = -1L;
     private volatile boolean remoteCatalogActive = false;
+    private static volatile long lastLanHealthyAtMs = 0L;
+    private static final long LAN_HEALTHY_TTL_MS = 180_000L;
     private volatile CategoriesResult lastRemoteCategoriesResult = null;
     private volatile String lastEnrollMismatchError = "";
 
     public boolean isRemoteCatalogActive() {
         return remoteCatalogActive;
+    }
+
+    public static void markLanHealthy() {
+        lastLanHealthyAtMs = SystemClock.elapsedRealtime();
+    }
+
+    public static void clearLanHealthy() {
+        lastLanHealthyAtMs = 0L;
+    }
+
+    public static boolean isLanHealthyRecently() {
+        long at = lastLanHealthyAtMs;
+        return at > 0L && (SystemClock.elapsedRealtime() - at) < LAN_HEALTHY_TTL_MS;
     }
     /**
      * 缩略图专用线程池（2026-09-20 新增）：
@@ -347,6 +362,7 @@ public final class OnlineGalleryClient {
     /** 任意一次请求成功后调用：记录「最近可用地址」，供下次直接复用 */
     public void markBaseUrlGood(String baseUrl) {
         if (baseUrl == null || baseUrl.isEmpty()) return;
+        markLanHealthy();
         context.getSharedPreferences("device_share", Context.MODE_PRIVATE).edit()
                 .putString("lastGoodPcServerUrl", baseUrl).apply();
         // 顺手把本机登记到 PC 端白名单：首次连接 → 直接放行 + 记 last_seen；
@@ -983,6 +999,7 @@ public final class OnlineGalleryClient {
                     fetchRemoteCatalogSnapshot();
                     CategoriesResult cached = lastRemoteCategoriesResult;
                     if (cached != null) {
+                        clearLanHealthy();
                         remoteCatalogActive = true;
                         CategoriesResult finalCat = cached;
                         mainHandler.post(() -> callback.onSuccess(finalCat));
@@ -1001,6 +1018,7 @@ public final class OnlineGalleryClient {
                         + " elapsedMs=" + (SystemClock.elapsedRealtime() - startedAt)
                         + " categories=" + result.categories.size());
                 // 成功即落盘快照：下次进页面/离线时可直接渲染
+                markLanHealthy();
                 OnlineListCache.saveCategories(context, resp);
                 mainHandler.post(() -> callback.onSuccess(result));
             } catch (Exception e) {
@@ -1047,6 +1065,7 @@ public final class OnlineGalleryClient {
             if (shouldTryRemoteFirst()) {
                 try {
                     List<OnlineWorkEntry> remoteList = filterRemoteWorks(fetchRemoteCatalogSnapshot(), category, query);
+                    clearLanHealthy();
                     mainHandler.post(() -> {
                         remoteCatalogActive = true;
                         callback.onSuccess(remoteList);
@@ -1088,6 +1107,7 @@ public final class OnlineGalleryClient {
                 // 只有「全量列表」才值得做快照：带分类/关键词的响应是子集，
                 // 存下去会让下次秒开时看到一个不完整的列表。
                 if (fullList) OnlineListCache.saveWorks(context, resp);
+                markLanHealthy();
                 mainHandler.post(() -> {
                     remoteCatalogActive = false;
                     callback.onSuccess(list);
@@ -1097,6 +1117,7 @@ public final class OnlineGalleryClient {
                     try {
                         List<OnlineWorkEntry> remoteList = fetchRemoteCatalogSnapshot();
                         if (remoteList != null) {
+                            clearLanHealthy();
                             mainHandler.post(() -> {
                                 remoteCatalogActive = true;
                                 callback.onSuccess(remoteList);

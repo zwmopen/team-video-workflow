@@ -399,6 +399,10 @@ public final class OnlineGalleryClient {
     private let originalMaxAttempts = 3
     private let originalRetryDelay: TimeInterval = 1.5
     private let listRequestLock = NSLock()
+    private let stateLock = NSLock()
+    private var lastLanHealthyAt: TimeInterval = 0
+    private var lastLoopbackFailedAt: TimeInterval = 0
+    private var hasObservedNetworkPath: Bool = false
     private var latestCategoriesRequestID: UInt64 = 0
     private var latestWorksRequestID: UInt64 = 0
     private var lastAppliedWorksScanRevision: Int = -1
@@ -433,9 +437,14 @@ public final class OnlineGalleryClient {
         self.fullImageSession = URLSession(configuration: fullConfig)
         self.diskCacheURL = cacheDirectory
         var lastRoute: String?
-        galleryNetwork.pathUpdateHandler = { path in
+        galleryNetwork.pathUpdateHandler = { [weak self] path in
             let route = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
                 ? "lan" : path.usesInterfaceType(.cellular) ? "cellular" : "other"
+            if let self = self {
+                self.stateLock.lock()
+                self.hasObservedNetworkPath = true
+                self.stateLock.unlock()
+            }
             defer { lastRoute = route }
             guard lastRoute != nil, lastRoute != route else { return }
             DispatchQueue.main.async {
@@ -584,16 +593,57 @@ public final class OnlineGalleryClient {
     /// 修复：旧版把电脑 IP 写死成 192.168.0.106，换网络后 iPhone 永远读不到在线相册。
     private var lastResolvedStrategy: RemoteTransportStrategy?
 
+    public func markLanHealthy() {
+        stateLock.lock()
+        lastLanHealthyAt = Date().timeIntervalSince1970
+        stateLock.unlock()
+    }
+
+    public func clearLanHealthy() {
+        stateLock.lock()
+        lastLanHealthyAt = 0
+        stateLock.unlock()
+    }
+
+    public func isLanHealthyRecently() -> Bool {
+        if isUsingRemoteCatalog { return false }
+        stateLock.lock()
+        let at = lastLanHealthyAt
+        stateLock.unlock()
+        return at > 0 && (Date().timeIntervalSince1970 - at) < 180
+    }
+
+    private func markLoopbackFailed() {
+        stateLock.lock()
+        lastLoopbackFailedAt = Date().timeIntervalSince1970
+        stateLock.unlock()
+    }
+
+    private func isLoopbackInCooldown() -> Bool {
+        stateLock.lock()
+        let at = lastLoopbackFailedAt
+        stateLock.unlock()
+        return at > 0 && (Date().timeIntervalSince1970 - at) < 60
+    }
+
     public func resolveBaseUrl() -> String {
         let strategy = RemoteRelayProfile.transportStrategy
         if strategy != lastResolvedStrategy {
             lastResolvedStrategy = strategy
             cachedBaseUrl = nil
         }
+        if let cached = cachedBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cached.isEmpty,
+           !Self.isLoopback(cached),
+           strategy != .usbFirst,
+           TransferChannelPreferences.isEnabled(.lan) {
+            return cached
+        }
         return orderedDirectCandidates().first ?? ""
     }
 
     private func orderedDirectCandidates() -> [String] {
+        let strategy = RemoteRelayProfile.transportStrategy
         let existingCached = cachedBaseUrl
         let lanPrimary = resolveLanBaseUrl()
         let sources: [String?] = [
@@ -608,7 +658,14 @@ public final class OnlineGalleryClient {
         let candidates = sources
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && seen.insert($0).inserted }
-        return TransferChannelPreferences.orderedChannels(strategy: RemoteRelayProfile.transportStrategy).flatMap { channel -> [String] in
+        var channels = TransferChannelPreferences.orderedChannels(strategy: strategy)
+        // Auto / LAN-first prefer direct LAN Wi-Fi IP over loopback 127.0.0.1 (no USB tunnel by default on iPhone).
+        if strategy != .usbFirst || isLoopbackInCooldown() {
+            let lanFirst = channels.filter { $0 == .lan }
+            let rest = channels.filter { $0 != .lan }
+            channels = lanFirst + rest
+        }
+        return channels.flatMap { channel -> [String] in
             guard (channel == .lan || channel == .usb), TransferChannelPreferences.isEnabled(channel) else { return [] }
             return candidates.filter { candidate in
                 guard let url = URL(string: candidate), url.host != nil else { return false }
@@ -650,8 +707,20 @@ public final class OnlineGalleryClient {
     }
 
     public func shouldTryRemoteFirst() -> Bool {
+        let canLan = TransferChannelPreferences.isEnabled(.lan)
+        let canUsb = TransferChannelPreferences.isEnabled(.usb)
+        if !canLan && !canUsb {
+            return RemoteRelayProfile.load() != nil
+        }
+        stateLock.lock()
+        let observed = hasObservedNetworkPath
+        stateLock.unlock()
+        if !observed {
+            return false
+        }
         let path = galleryNetwork.currentPath
         if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return false }
+        guard path.status == .satisfied && path.usesInterfaceType(.cellular) else { return false }
         return RemoteRelayProfile.load() != nil
     }
 
@@ -727,6 +796,7 @@ public final class OnlineGalleryClient {
         prefs.set(trimmed, forKey: Self.prefBeaconUrlKey)
         prefs.set(Date().timeIntervalSince1970 * 1000, forKey: Self.prefBeaconAtKey)
         cachedBaseUrl = trimmed
+        markLanHealthy()
     }
 
     /// 用户在设置里手工指定的地址：视为明确意图，不被自动发现覆盖；传空则恢复自动发现。
@@ -802,6 +872,9 @@ public final class OnlineGalleryClient {
     public func markBaseUrlGood(_ urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
+        if !Self.isLoopback(trimmed) {
+            markLanHealthy()
+        }
         prefs.set(trimmed, forKey: Self.prefLastGoodKey)
         // 顺手把本机登记到 PC 端白名单：首次连接 → 直接放行 + 记 last_seen；
         // 后续每次成功 ping 都续期一次。Server 端幂等，无任何阻拦（满足"下载即用"铁律）。
@@ -860,6 +933,9 @@ public final class OnlineGalleryClient {
         guard !trimmed.isEmpty else { return }
         cachedBaseUrl = trimmed
         prefs.set(trimmed, forKey: Self.prefLastGoodKey)
+        if !Self.isLoopback(trimmed) {
+            markLanHealthy()
+        }
     }
 
     /// 当前地址已失效，强制下次重新选路
@@ -1149,6 +1225,9 @@ public final class OnlineGalleryClient {
                 return
             }
             if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
+                if Self.isLoopback(baseUrl) {
+                    self.markLoopbackFailed()
+                }
                 if candidateIndex + 1 < candidates.count {
                     self.performFetchCategoriesLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, refresh: refresh, requestID: requestID, lastError: error, completion: completion)
                     return
@@ -1196,6 +1275,9 @@ public final class OnlineGalleryClient {
                 } else {
                     self.cachedBaseUrl = baseUrl
                     self.markBaseUrlGood(baseUrl)
+                }
+                if !Self.isLoopback(baseUrl) {
+                    self.markLanHealthy()
                 }
                 DispatchQueue.main.async { completion(.success(result)) }
             } catch {
@@ -1314,6 +1396,9 @@ public final class OnlineGalleryClient {
                 return
             }
             if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
+                if Self.isLoopback(baseUrl) {
+                    self.markLoopbackFailed()
+                }
                 let deniedLocally = statusCode == 403
                 let lanError: Error = deniedLocally || deniedRemotely ? RemoteRelayError.approvalRequired : error
                 if RemoteRelayProfile.load() != nil {
@@ -1362,6 +1447,9 @@ public final class OnlineGalleryClient {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.isLatestWorksRequest(requestID) else { return }
                     self.isUsingRemoteCatalog = false
+                    if !Self.isLoopback(baseUrl) {
+                        self.markLanHealthy()
+                    }
                     if let viewState = viewState {
                         self.consumeRemoteViewState(viewState)
                     }
@@ -1565,6 +1653,9 @@ public final class OnlineGalleryClient {
             NSLog("%@", message)
 
             guard shouldRetry else {
+                if Self.isLoopback(url.absoluteString) {
+                    self.markLoopbackFailed()
+                }
                 // 缩略图/原图在「中继失败 + 当前地址全部试完」后仍可能白屏：
                 // 根因是电脑换网段后本机缓存的 baseUrl 过期，重试用的一直是同一个失效 host。
                 // 放弃前做一次信标重发现（UDP 45832，电脑秒回当前地址），拿到不同 host 就换 host 再试一轮。

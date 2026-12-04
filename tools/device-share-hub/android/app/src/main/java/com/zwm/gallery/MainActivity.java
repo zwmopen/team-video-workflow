@@ -5503,9 +5503,10 @@ public final class MainActivity extends Activity {
             card.setElevation(0);
         }
 
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout badgeRow = new LinearLayout(this);
+        badgeRow.setOrientation(LinearLayout.HORIZONTAL);
+        badgeRow.setGravity(Gravity.CENTER_VERTICAL);
+        boolean hasBadge = false;
 
         // Destination badge
         if (work.destination != null && !work.destination.isEmpty() && !"其他".equals(work.destination)) {
@@ -5515,7 +5516,8 @@ public final class MainActivity extends Activity {
             destBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
             LinearLayout.LayoutParams destParams = new LinearLayout.LayoutParams(-2, -2);
             destParams.setMargins(0, 0, dp(6), 0);
-            titleRow.addView(destBadge, destParams);
+            badgeRow.addView(destBadge, destParams);
+            hasBadge = true;
         }
 
         // Usage protection status badge; online share has no automatic expiration.
@@ -5527,15 +5529,19 @@ public final class MainActivity extends Activity {
             useBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
             LinearLayout.LayoutParams useBadgeParams = new LinearLayout.LayoutParams(-2, -2);
             useBadgeParams.setMargins(0, 0, dp(6), 0);
-            titleRow.addView(useBadge, useBadgeParams);
+            badgeRow.addView(useBadge, useBadgeParams);
+            hasBadge = true;
+        }
+
+        if (hasBadge) {
+            card.addView(badgeRow, margins(0, 0, 0, dp(4)));
         }
 
         String displayTitle = formatDisplayTitle(work.title);
-        TextView name = text(displayTitle, 14, true);
-        name.setMaxLines(1);
+        TextView name = text(displayTitle, 15, true);
+        name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleRow.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        card.addView(titleRow);
+        card.addView(name, margins(0, 0, 0, dp(2)));
 
         if (work.images != null && !work.images.isEmpty()) {
             if ("compare".equals(currentViewMode)) {
