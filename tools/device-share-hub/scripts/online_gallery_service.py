@@ -10638,6 +10638,17 @@ def _acquire_service_instance_mutex():
         except Exception:
             pass
 
+def _ensure_normal_process_priority():
+    """Avoid BelowNormal I/O & CPU throttling when started under Task Scheduler."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            NORMAL_PRIORITY_CLASS = 0x00000020
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), NORMAL_PRIORITY_CLASS)
+        except Exception:
+            pass
+
 def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_ROOT,
                 enable_adb: bool = False, *, library_profile: str = "legacy", managed=None, local_preview=False):
     if managed and managed["profile"] == "folders":
@@ -10647,6 +10658,7 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
         raise ValueError("请在设置中选择已有的相册目录，或传入 --root")
     if not local_preview:
         _acquire_service_instance_mutex()
+    _ensure_normal_process_priority()
 
     legacy_writes_enabled = (library_profile == "legacy") or bool(managed and managed.get("legacy_writes"))
     scanner = WorkScanner(

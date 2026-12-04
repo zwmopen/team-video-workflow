@@ -79,6 +79,12 @@ def supervision_paused() -> bool:
 # 确保日志目录存在
 os.makedirs(LOG_DIR, exist_ok=True)
 
+if os.name == "nt":
+    try:
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00000020)
+    except Exception:
+        pass
+
 # 寻找 pythonw.exe
 candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
 PYTHONW = candidate if os.path.isfile(candidate) else sys.executable
@@ -360,11 +366,12 @@ def start_service() -> bool:
     else:
         cmd = [PYTHONW, SERVICE_SCRIPT, str(PORT), LIBRARY_ROOT]
     CREATE_NO_WINDOW = 0x08000000
+    NORMAL_PRIORITY_CLASS = 0x00000020
     try:
         proc = subprocess.Popen(
             cmd,
             cwd=SCRIPT_DIR,
-            creationflags=CREATE_NO_WINDOW,
+            creationflags=CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
             close_fds=True
         )
         _last_child_proc = proc
