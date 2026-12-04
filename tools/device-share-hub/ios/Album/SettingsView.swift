@@ -18,6 +18,8 @@ final class SettingsViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "Cell")
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 56
         refreshLiveEngineStatus(force: false)
         refreshPcTransferStats()
     }
@@ -74,9 +76,14 @@ final class SettingsViewController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item = row(at: indexPath)
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+        let useSubtitleStyle = item == .clipboard || item == .autoLive || item == .processing
+            || item == .sound || item == .vibration || item == .usage || item == .engine
+        let cell = UITableViewCell(style: useSubtitleStyle ? .subtitle : .value1, reuseIdentifier: nil)
         cell.textLabel?.numberOfLines = 0
+        cell.textLabel?.lineBreakMode = .byWordWrapping
+        cell.textLabel?.setContentCompressionResistancePriority(.required, for: .horizontal)
         cell.detailTextLabel?.numberOfLines = 0
+        cell.detailTextLabel?.lineBreakMode = .byWordWrapping
         cell.detailTextLabel?.font = .systemFont(ofSize: 12)
         cell.detailTextLabel?.textColor = AppColors.secondaryText
         cell.selectionStyle = .none

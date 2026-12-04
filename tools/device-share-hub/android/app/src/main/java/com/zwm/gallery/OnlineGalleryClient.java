@@ -74,6 +74,7 @@ public final class OnlineGalleryClient {
     private volatile long lastObservedServerScanRevision = -1L;
     private volatile boolean remoteCatalogActive = false;
     private volatile CategoriesResult lastRemoteCategoriesResult = null;
+    private volatile String lastEnrollMismatchError = "";
 
     public boolean isRemoteCatalogActive() {
         return remoteCatalogActive;
@@ -359,38 +360,55 @@ public final class OnlineGalleryClient {
      * Server 端行为：新设备直接白名单 + 返回 ok；已知设备只更新 last_seen，无任何 UI/弹框。
      */
     private void ensureDeviceRegistered(String baseUrl) {
-        executor.execute(() -> {
-            try {
-                SharedPreferences sharePrefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
-                String shareDevId = sharePrefs.getString("deviceId", "").trim();
-                String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-                if (shareDevId.isEmpty()) {
-                    shareDevId = "android-" + (androidId == null || androidId.isEmpty() ? UUID.randomUUID().toString() : androidId);
-                }
-                String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.isEmpty()
-                        ? android.os.Build.MODEL : "Android 设备";
-                // 1) 向 managed 服务同步公钥指纹（不传 requestId，不增加待审批计数），确保已批准 rw 设备可直接签名写操作
-                try {
-                    RemoteIdentity identity = RemoteIdentity.loadOrCreate(context);
-                    JSONObject enroll = new JSONObject();
-                    enroll.put("deviceId", shareDevId);
-                    enroll.put("deviceName", deviceName);
-                    enroll.put("signingPublicKey", identity.signingPublicJwk);
-                    enroll.put("agreementPublicKey", identity.signingPublicJwk);
-                    rawHttpPost(new URL(baseUrl + "/api/online/remote-enroll"), enroll.toString());
-                } catch (Exception ignored) {
-                }
-                // 2) 兼容旧版 /api/online/device-register
-                String legacyId = (androidId != null && !androidId.isEmpty()) ? androidId : shareDevId;
-                JSONObject body = new JSONObject();
-                body.put("device_id", legacyId);
-                body.put("device_name", deviceName);
-                URL url = new URL(baseUrl + "/api/online/device-register");
-                rawHttpPost(url, body.toString());
-            } catch (Exception ignored) {
-                // 注册失败不影响主流程：白名单是辅助能力，断网/PC未启动时跳过即可。
+        executor.execute(() -> ensureDeviceRegisteredSync(baseUrl));
+    }
+
+    private boolean ensureDeviceRegisteredSync(String baseUrl) {
+        boolean localApproved = false;
+        Exception mismatchDenied = null;
+        try {
+            SharedPreferences sharePrefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+            String shareDevId = sharePrefs.getString("deviceId", "").trim();
+            String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (shareDevId.isEmpty()) {
+                shareDevId = "android-" + (androidId == null || androidId.isEmpty() ? UUID.randomUUID().toString() : androidId);
+                sharePrefs.edit().putString("deviceId", shareDevId).apply();
             }
-        });
+            String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.isEmpty()
+                    ? android.os.Build.MODEL : "Android 设备";
+            // 1) 向 managed 服务同步公钥指纹（不传 requestId，不增加待审批计数），确保已批准 rw 设备可直接签名写操作
+            try {
+                RemoteIdentity identity = RemoteIdentity.loadOrCreate(context);
+                JSONObject enroll = new JSONObject();
+                enroll.put("deviceId", shareDevId);
+                enroll.put("deviceName", deviceName);
+                enroll.put("signingPublicKey", identity.signingPublicJwk);
+                enroll.put("agreementPublicKey", identity.signingPublicJwk);
+                String resp = rawHttpPost(new URL(baseUrl + "/api/online/remote-enroll"), enroll.toString());
+                JSONObject json = new JSONObject(resp);
+                localApproved = json.optBoolean("localApproved", false) || json.optBoolean("ok", false);
+            } catch (RemoteRelayClient.HttpStatusException hse) {
+                if (hse.statusCode == 403 && "device_key_mismatch".equals(hse.errorCode)) {
+                    mismatchDenied = hse;
+                }
+            } catch (Exception ignored) {
+            }
+            if (mismatchDenied != null) {
+                DiagnosticLog.write(context, "enroll_key_mismatch", mismatchDenied.getMessage());
+                lastEnrollMismatchError = mismatchDenied.getMessage();
+                return false;
+            }
+            lastEnrollMismatchError = "";
+            // 2) 兼容旧版 /api/online/device-register
+            String legacyId = (androidId != null && !androidId.isEmpty()) ? androidId : shareDevId;
+            JSONObject body = new JSONObject();
+            body.put("device_id", legacyId);
+            body.put("device_name", deviceName);
+            URL url = new URL(baseUrl + "/api/online/device-register");
+            rawHttpPost(url, body.toString());
+        } catch (Exception ignored) {
+        }
+        return localApproved;
     }
 
     /** 当前地址已失效：清空内存缓存，强制下一次重新选路 */
@@ -1643,10 +1661,10 @@ public final class OnlineGalleryClient {
                 );
                 mainHandler.post(() -> callback.onSuccess(res));
             } catch (Exception e) {
-                boolean isPermissionDenied = (e instanceof RemoteRelayClient.HttpStatusException
-                        && ((RemoteRelayClient.HttpStatusException) e).statusCode == 403)
-                        || (e.getMessage() != null && (e.getMessage().contains("只读权限") || e.getMessage().contains("请在电脑相册批准") || e.getMessage().contains("已获电脑相册授权")));
-                if (!isPermissionDenied && RemoteRelayProfile.isEnrolled(context)) {
+                boolean isHttpRejection = e instanceof RemoteRelayClient.HttpStatusException;
+                boolean isPermissionDenied = isHttpRejection
+                        && ((RemoteRelayClient.HttpStatusException) e).statusCode == 403;
+                if (!isHttpRejection && !isPermissionDenied && RemoteRelayProfile.isEnrolled(context)) {
                     try {
                         RemoteRelayClient.Session session = RemoteRelayClient.ensureSession(context);
                         RemoteRelayClient.recordCatalogWorkUsed(session, workId);
@@ -1669,7 +1687,7 @@ public final class OnlineGalleryClient {
                 URL url = new URL(baseUrl + "/api/online/reset-work");
                 JSONObject body = new JSONObject();
                 body.put("workId", workId);
-                String resp = rawHttpPost(url, body.toString());
+                String resp = httpPost(url, body.toString());
                 JSONObject json = new JSONObject(resp);
                 boolean ok = json.optBoolean("ok", false);
                 String msg = json.optString("message", ok ? "已重置为待首发状态" : "重置失败");
@@ -2488,6 +2506,20 @@ public final class OnlineGalleryClient {
     private String httpPost(URL url, String jsonBody) throws Exception {
         try {
             return rawHttpPost(url, jsonBody);
+        } catch (RemoteRelayClient.HttpStatusException firstDenied) {
+            if (firstDenied.statusCode == 403
+                    && "device_approval_required".equals(firstDenied.errorCode)
+                    && url.getPath().startsWith("/api/online/")
+                    && !"/api/online/remote-enroll".equals(url.getPath())) {
+                String baseUrl = url.getProtocol() + "://" + url.getAuthority();
+                if (ensureDeviceRegisteredSync(baseUrl)) {
+                    return rawHttpPost(url, jsonBody);
+                }
+                if (!lastEnrollMismatchError.isEmpty()) {
+                    throw new RemoteRelayClient.HttpStatusException(403, "device_key_mismatch", lastEnrollMismatchError);
+                }
+            }
+            throw firstDenied;
         } catch (Exception e) {
             String uStr = url.toString();
             String loopback = "http://127.0.0.1:" + DEFAULT_PC_PORT;
@@ -2510,6 +2542,22 @@ public final class OnlineGalleryClient {
                 }
             }
             throw e;
+        }
+    }
+
+    public void invalidateImageDiskCache(String workId, String fileName) {
+        if (workId == null || fileName == null || fileName.isEmpty()) return;
+        java.io.File targetDir = new java.io.File(context.getFilesDir(), "work-library/online/" + workId);
+        if (!targetDir.isDirectory()) return;
+        java.io.File plain = new java.io.File(targetDir, fileName);
+        if (plain.isFile()) {
+            //noinspection ResultOfMethodCallIgnored
+            plain.delete();
+        }
+        java.io.File live = resolveLocalImageCacheFile(targetDir, fileName, true, false, null);
+        if (live.isFile()) {
+            //noinspection ResultOfMethodCallIgnored
+            live.delete();
         }
     }
 
@@ -2930,7 +2978,7 @@ public final class OnlineGalleryClient {
                 body.put("filename", filename != null && !filename.isEmpty() ? filename : "local.jpg");
                 body.put("title", title != null && !title.isEmpty() ? title : "本地照片");
                 body.put("device", deviceName != null ? deviceName : "Android");
-                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/import-local"), body.toString());
+                String resp = httpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/import-local"), body.toString());
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {
@@ -2954,7 +3002,7 @@ public final class OnlineGalleryClient {
     public void saveAiEditPresets(JSONObject payload, Callback<JSONObject> callback) {
         executor.execute(() -> {
             try {
-                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/presets"), payload.toString());
+                String resp = httpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/presets"), payload.toString());
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {
@@ -2985,7 +3033,7 @@ public final class OnlineGalleryClient {
                 body.put("prompt", prompt);
                 if (baseCandidateId != null && !baseCandidateId.isEmpty()) body.put("baseCandidateId", baseCandidateId);
                 body.put("device", deviceName != null ? deviceName : "Android");
-                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/generate"), body.toString());
+                String resp = httpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/generate"), body.toString());
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {
@@ -3016,7 +3064,7 @@ public final class OnlineGalleryClient {
                 body.put("candidateId", candidateId);
                 if (expectedBaseFile != null) body.put("expectedBaseFile", expectedBaseFile);
                 body.put("device", deviceName != null ? deviceName : "Android");
-                String resp = rawHttpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/confirm"), body.toString());
+                String resp = httpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/confirm"), body.toString());
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {

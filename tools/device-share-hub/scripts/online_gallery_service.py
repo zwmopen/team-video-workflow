@@ -838,61 +838,83 @@ def _probe_live_engines(force: bool = False) -> Dict[str, Any]:
     }
 
     gflow_cmd = _find_gflow_executable()
-    flow_info: Dict[str, Any] = {
+    prev_flow = (cached or {}).get("google_flow") if isinstance(cached, dict) else None
+    flow_info: Dict[str, Any] = dict(prev_flow) if isinstance(prev_flow, dict) else {
         "ready": False,
         "installed": bool(gflow_cmd),
         "command": gflow_cmd or "",
         "credits": None,
-        "reason": "未安装 gflow CLI" if not gflow_cmd else "",
+        "reason": "未安装 gflow CLI" if not gflow_cmd else "后台检测中",
     }
-    if gflow_cmd:
-        try:
-            proc = subprocess.run(
-                [gflow_cmd, "credits", "list"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=_gflow_subprocess_env(),
-                timeout=30,
-                check=False,
-            )
-            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-            m = re.search(r"Total credits:\s*(\d+)", combined)
-            if proc.returncode == 0 and m:
-                credits = int(m.group(1))
-                flow_info["credits"] = credits
-                flow_info["ready"] = credits > 0
-                flow_info["reason"] = "" if credits > 0 else "Google Flow 积分为 0"
-            else:
-                auth_proc = subprocess.run(
-                    [gflow_cmd, "auth", "status"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    env=_gflow_subprocess_env(),
-                    timeout=30,
-                    check=False,
-                )
-                auth_out = ((auth_proc.stdout or "") + " " + (auth_proc.stderr or "")).lower()
-                if auth_proc.returncode == 0 and "not" not in auth_out and "expired" not in auth_out:
-                    flow_info["ready"] = True
-                    flow_info["reason"] = ""
-                else:
-                    flow_info["reason"] = (combined or auth_out or "Google Flow 未登录或网络不可达")[:160]
-        except Exception as exc:
-            flow_info["reason"] = str(exc)[:160]
 
-    result = {
+    immediate = {
         "local": {"ready": True},
         "zhipu": zhipu_info,
         "google_flow": flow_info,
     }
     with _LIVE_ENGINE_CACHE_LOCK:
         _LIVE_ENGINE_CACHE["ts"] = now
-        _LIVE_ENGINE_CACHE["data"] = result
-    return dict(result)
+        _LIVE_ENGINE_CACHE["data"] = immediate
+        if _LIVE_ENGINE_CACHE.get("probing"):
+            return dict(immediate)
+        _LIVE_ENGINE_CACHE["probing"] = bool(gflow_cmd)
+
+    if gflow_cmd:
+        def _bg_probe() -> None:
+            new_flow = {
+                "ready": False,
+                "installed": True,
+                "command": gflow_cmd,
+                "credits": None,
+                "reason": "",
+            }
+            try:
+                proc = subprocess.run(
+                    [gflow_cmd, "credits", "list"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=_gflow_subprocess_env(),
+                    timeout=5,
+                    check=False,
+                )
+                combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                m = re.search(r"Total credits:\s*(\d+)", combined)
+                if proc.returncode == 0 and m:
+                    credits = int(m.group(1))
+                    new_flow["credits"] = credits
+                    new_flow["ready"] = credits > 0
+                    new_flow["reason"] = "" if credits > 0 else "Google Flow 积分为 0"
+                else:
+                    auth_proc = subprocess.run(
+                        [gflow_cmd, "auth", "status"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=_gflow_subprocess_env(),
+                        timeout=5,
+                        check=False,
+                    )
+                    auth_out = ((auth_proc.stdout or "") + " " + (auth_proc.stderr or "")).lower()
+                    if auth_proc.returncode == 0 and "not" not in auth_out and "expired" not in auth_out:
+                        new_flow["ready"] = True
+                    else:
+                        new_flow["reason"] = (combined or auth_out or "Google Flow 未登录或网络不可达")[:160]
+            except Exception as exc:
+                new_flow["reason"] = str(exc)[:160]
+            finally:
+                with _LIVE_ENGINE_CACHE_LOCK:
+                    cur = dict(_LIVE_ENGINE_CACHE.get("data") or immediate)
+                    cur["google_flow"] = new_flow
+                    _LIVE_ENGINE_CACHE["data"] = cur
+                    _LIVE_ENGINE_CACHE["ts"] = time.monotonic()
+                    _LIVE_ENGINE_CACHE["probing"] = False
+
+        threading.Thread(target=_bg_probe, daemon=True).start()
+
+    return dict(immediate)
 
 
 class _UrllibZhipuVideos:
@@ -5458,6 +5480,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         "/api/online/categories", "/api/online/works", "/api/online/filter-options",
         "/api/online/image", "/api/online/video", "/api/online/live-video",
         "/api/online/recycle", "/api/online/live-config", "/api/online/live-engine-status",
+        "/api/online/view-state", "/api/online/phones", "/api/online/clipboard",
         "/api/online/changes", "/api/online/work-assets",
         "/api/online/compare-similarity", "/api/online/ai-edit/presets",
         "/api/online/ai-edit/session", "/api/online/ai-edit/task", "/api/online/ai-edit/candidate",
@@ -5467,6 +5490,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         "/api/online/remark-garbage", "/api/online/update-copy",
         "/api/online/delete-work", "/api/online/delete",
         "/api/online/delete-image", "/api/online/delete-single-image",
+        "/api/online/view-state", "/api/online/live-generate", "/api/online/live-engine-config",
         "/api/online/ai-edit/presets", "/api/online/ai-edit/generate",
         "/api/online/ai-edit/confirm", "/api/online/ai-edit/import-local",
     })
@@ -5496,7 +5520,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                      "features": features,
                                      "approvalRequired": cfg["access"] == "approval"})
                 return False
-            if (method == "GET" and cfg["profile"] == "legacy"
+            if (method == "GET" and (cfg["profile"] == "legacy" or cfg.get("legacy_writes"))
                     and (path in ("/latest.json", "/altstore.json") or path.startswith("/download/"))):
                 if cfg["access"] == "direct" or self._approved_lan_request("GET"):
                     return True
@@ -5688,6 +5712,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 device["approved_at"] = int(time.time()) if action == "approve" else 0
                 device["permission"] = "rw" if action == "approve" else "banned"
                 device["pending_count"] = 0
+                if action == "approve" and device.get("pending_signing_public_key") and device.get("pending_key_candidate"):
+                    device["signing_public_key"] = device.pop("pending_signing_public_key")
+                    device["approval_key"] = device.pop("pending_key_candidate")
+                else:
+                    device.pop("pending_signing_public_key", None)
+                    device.pop("pending_key_candidate", None)
                 save_authorized_devices(devices)
                 self._admin_event_log().record(
                     "device",
@@ -6560,8 +6590,19 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         continue
                 elif category and category != "全部" and category not in ("已发送", "_已发送", "已使用", "回收站") and not is_path_search:
                     clean_cat = category.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").strip()
-                    if clean_cat in ("游戏", "团建游戏"):
-                        if w.get("destination") not in ("游戏", "团建游戏") and w.get("shelf") not in ("游戏", "团建游戏"):
+                    # 游戏专题：客户端可能传「团建游戏」或「团建游戏成品」，
+                    # 作品 shelf/destination 也可能是「团建游戏」或「团建游戏成品」，
+                    # 双向前缀匹配，避免命名差异把整批作品过滤掉。
+                    if clean_cat in ("游戏", "团建游戏") or clean_cat.startswith("团建游戏"):
+                        _w_dest = w.get("destination") or ""
+                        _w_shelf = w.get("shelf") or ""
+                        _is_game = (
+                            _w_dest in ("游戏", "团建游戏")
+                            or _w_shelf in ("游戏", "团建游戏")
+                            or _w_dest.startswith("团建游戏")
+                            or _w_shelf.startswith("团建游戏")
+                        )
+                        if not _is_game:
                             continue
                     elif clean_cat == "待首发":
                         if w.get("useCount", 0) != 0:
@@ -7359,19 +7400,33 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         src_path = target_work["path"]
         real_dir = os.path.realpath(src_path)
         work_id = target_work.get("id", "")
-        img_name = os.path.basename(image_name).strip()
+        raw_rel = str(image_name or "").strip().replace("\\", "/")
+        img_name = os.path.basename(raw_rel).strip()
 
-        file_path = os.path.join(real_dir, img_name)
-        if not os.path.exists(file_path):
-            matched = False
-            for f in os.listdir(real_dir):
-                if f.lower() == img_name.lower():
-                    file_path = os.path.join(real_dir, f)
-                    img_name = f
-                    matched = True
-                    break
-            if not matched:
-                return False, f"图片文件 {img_name} 不存在", target_work.get("images", [])
+        file_path = None
+        resolved_cand = self.scanner.resolve_image_for_work(target_work, raw_rel)
+        if resolved_cand and os.path.isfile(resolved_cand):
+            cand_real = os.path.realpath(resolved_cand)
+            if os.path.commonpath([real_dir, cand_real]) == real_dir:
+                file_path = cand_real
+                img_name = os.path.basename(cand_real)
+
+        if not file_path:
+            direct_cand = os.path.join(real_dir, img_name)
+            if os.path.isfile(direct_cand):
+                file_path = os.path.realpath(direct_cand)
+            else:
+                for f in os.listdir(real_dir):
+                    if f.lower() == img_name.lower() and os.path.isfile(os.path.join(real_dir, f)):
+                        file_path = os.path.realpath(os.path.join(real_dir, f))
+                        img_name = f
+                        break
+
+        if not file_path or not os.path.isfile(file_path):
+            self.scanner.scan(force=True)
+            refreshed = self.scanner.get_work(work_id)
+            actual_images = refreshed.get("images", []) if refreshed else target_work.get("images", [])
+            return False, f"图片文件 {img_name or raw_rel} 不存在（已同步最新列表）", actual_images
 
         current_images = [img for img in target_work.get("images", [])]
         if len(current_images) <= 1:
@@ -7915,42 +7970,76 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     devices = load_authorized_devices()
                     item = devices.get(device_id, {})
                     if item.get("approval_key") and item["approval_key"] != key:
-                        return self.send_json(403, {"ok": False, "error": "设备公钥与申请不匹配"})
+                        clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
+                        item_upd = dict(item)
+                        item_upd["pending_key_candidate"] = key
+                        item_upd["pending_signing_public_key"] = signing_key
+                        item_upd["pending_count"] = int(item_upd.get("pending_count") or 0) + 1
+                        item_upd["last_seen_ip"] = client_ip
+                        item_upd["requested_at"] = int(time.time())
+                        devices[device_id] = item_upd
+                        save_authorized_devices(devices)
+                        self._admin_event_log().record(
+                            "device",
+                            f"{clean_name} 公钥指纹与旧登记不一致（可能重装过 App），已拦截并等待电脑重新批准",
+                            status="待确认",
+                            device_id=device_id,
+                        )
+                        return self.send_json(403, {
+                            "ok": False,
+                            "code": "device_key_mismatch",
+                            "error": "设备签名密钥已变更（可能因重装升级），请在电脑「设备权限」页重新批准该设备",
+                            "message": "设备签名密钥已变更（可能因重装升级），请在电脑「设备权限」页重新批准该设备",
+                        })
                     perm = admin_console.normalize_permission(item)
                     if item.get("approval_key") and perm == "banned" and (item.get("banned_at") or not request_id):
                         return self.send_json(403, {"ok": False, "code": "device_banned",
                                                     "message": "该设备已被禁止访问电脑成品库"})
                     if not item.get("approval_key"):
-                        cutoff = int(time.time()) - 24 * 60 * 60
-                        devices = {did: device for did, device in devices.items()
-                                   if not device.get("approval_key") or device.get("approved_at")
-                                   or device.get("requested_at", 0) >= cutoff}
-                        if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
-                            return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
-                        pending_init = 1 if (request_id or is_access_req) else 0
-                        req_ids = [request_id] if request_id else []
-                        clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
-                        devices[device_id] = {
-                            "device_name": clean_name,
-                            "approval_key": key,
-                            "approved_at": 0,
-                            "permission": "banned",
-                            "pending_count": pending_init,
-                            "request_ids": req_ids,
-                            "signing_public_key": signing_key,
-                            "requested_at": int(time.time()),
-                            "last_seen_ip": client_ip,
-                            "user_agent": str(self.headers.get("User-Agent") or ""),
-                            "host_id": gallery_settings.get_host_id(),
-                        }
-                        item = devices[device_id]
-                        save_authorized_devices(devices)
-                        self._admin_event_log().record(
-                            "device",
-                            f"{clean_name} 申请访问权限（默认禁止）",
-                            status="已拦截",
-                            device_id=device_id,
-                        )
+                        if item and perm in ("rw", "ro"):
+                            # Migrate legacy pre-approved device entry without revoking its existing permission.
+                            clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
+                            item["approval_key"] = key
+                            item["signing_public_key"] = signing_key
+                            if clean_name:
+                                item["device_name"] = clean_name
+                            item["last_seen_ip"] = client_ip
+                            item["host_id"] = gallery_settings.get_host_id()
+                            if not item.get("approved_at"):
+                                item["approved_at"] = int(time.time())
+                            devices[device_id] = item
+                            save_authorized_devices(devices)
+                        else:
+                            cutoff = int(time.time()) - 24 * 60 * 60
+                            devices = {did: device for did, device in devices.items()
+                                       if not device.get("approval_key") or device.get("approved_at")
+                                       or device.get("requested_at", 0) >= cutoff}
+                            if sum(bool(device.get("approval_key")) for device in devices.values()) >= 128:
+                                return self.send_json(429, {"ok": False, "error": "待审批设备已达上限"})
+                            pending_init = 1 if (request_id or is_access_req) else 0
+                            req_ids = [request_id] if request_id else []
+                            clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
+                            devices[device_id] = {
+                                "device_name": clean_name,
+                                "approval_key": key,
+                                "approved_at": 0,
+                                "permission": "banned",
+                                "pending_count": pending_init,
+                                "request_ids": req_ids,
+                                "signing_public_key": signing_key,
+                                "requested_at": int(time.time()),
+                                "last_seen_ip": client_ip,
+                                "user_agent": str(self.headers.get("User-Agent") or ""),
+                                "host_id": gallery_settings.get_host_id(),
+                            }
+                            item = devices[device_id]
+                            save_authorized_devices(devices)
+                            self._admin_event_log().record(
+                                "device",
+                                f"{clean_name} 申请访问权限（默认禁止）",
+                                status="已拦截",
+                                device_id=device_id,
+                            )
                     else:
                         changed = False
                         clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
@@ -8361,6 +8450,20 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             encoding="utf-8",
                         )
                 self.scanner.invalidate_stage_cache()
+                if not str(work.get("id") or "").startswith("__local_ai__:"):
+                    self.scanner.scan(force=True)
+                try:
+                    thumb_cache_dir = os.path.join(tempfile.gettempdir(), "gallery_thumb_cache")
+                    wid_str = str(work.get("id") or work_id)
+                    if os.path.isdir(thumb_cache_dir):
+                        for cf in os.listdir(thumb_cache_dir):
+                            if wid_str in cf or res["oldFile"] in cf or res["newFile"] in cf:
+                                try:
+                                    os.remove(os.path.join(thumb_cache_dir, cf))
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
                 cache = getattr(type(self), "_t15_sim_cache", None)
                 if isinstance(cache, dict):
                     cache.clear()
@@ -9504,6 +9607,11 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 item["approved_at"] = int(time.time()) if perm in ("rw", "ro") else 0
                 if perm == "banned":
                     item["banned_at"] = int(time.time())
+                    item.pop("pending_signing_public_key", None)
+                    item.pop("pending_key_candidate", None)
+                elif item.get("pending_signing_public_key") and item.get("pending_key_candidate"):
+                    item["signing_public_key"] = item.pop("pending_signing_public_key")
+                    item["approval_key"] = item.pop("pending_key_candidate")
                 item["pending_count"] = 0
                 item["host_id"] = gallery_settings.get_host_id()
                 devices[device_id] = item

@@ -316,10 +316,162 @@ def gui():
     cancel.set()
 
 
+def fetch_online_send_targets(port, refresh=True):
+    suffix = "?refresh=1" if refresh else ""
+    with LOOPBACK_HTTP.open(f"http://127.0.0.1:{port}/api/admin/devices{suffix}", timeout=8) as response:
+        payload = json.load(response)
+    devices = payload.get("devices") or []
+    return [d for d in devices if d.get("online")]
+
+
+def fetch_admin_csrf(port):
+    import re
+    for route in ("/admin", "/device-permissions"):
+        try:
+            with LOOPBACK_HTTP.open(f"http://127.0.0.1:{port}{route}", timeout=6) as response:
+                html = response.read().decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        m = re.search(r'CSRF_TOKEN\s*=\s*"([^"]+)"', html) or re.search(r'name="csrf"\s+value="([^"]+)"', html)
+        if m:
+            return m.group(1)
+    raise RuntimeError("未能获取本机管理会话令牌")
+
+
+def dispatch_send_to_transfer(port, target_ids, paths):
+    csrf_token = fetch_admin_csrf(port)
+    body = json.dumps({
+        "targetIds": list(target_ids),
+        "paths": [str(p) for p in paths],
+        "channel": "LAN",
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/admin/transfers/send",
+        data=body,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "X-CSRF-Token": csrf_token,
+        },
+        method="POST",
+    )
+    with LOOPBACK_HTTP.open(req, timeout=12) as response:
+        return json.load(response)
+
+
+def send_to_picker(raw_paths):
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    resolved_paths = [str(Path(p).expanduser().resolve()) for p in (raw_paths or []) if p and Path(p).expanduser().exists()]
+    if not resolved_paths:
+        root_tmp = tk.Tk()
+        root_tmp.withdraw()
+        messagebox.showwarning("发送到工作相册", "未找到可发送的有效文件或文件夹。", parent=root_tmp)
+        root_tmp.destroy()
+        return 1
+
+    config = load_settings()
+    port = int(config["port"])
+    current, occupied = service_state(port)
+    if current is None and not occupied and config.get("root") and Path(config["root"]).is_dir():
+        proc = start_background()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            cur, _ = service_state(port)
+            if cur:
+                current = cur
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.25)
+
+    app = tk.Tk()
+    app.title("发送到工作相册 · 选择在线手机")
+    app.geometry("500x400")
+    app.resizable(True, True)
+    frame = ttk.Frame(app, padding=14)
+    frame.pack(fill="both", expand=True)
+
+    summary = f"准备发送 {len(resolved_paths)} 项：{Path(resolved_paths[0]).name}"
+    if len(resolved_paths) > 1:
+        summary += f" 等 {len(resolved_paths)} 项"
+    ttk.Label(frame, text=summary).pack(anchor="w")
+    status_var = tk.StringVar(value="正在探测同一局域网在线设备…")
+    ttk.Label(frame, textvariable=status_var).pack(anchor="w", pady=(6, 8))
+
+    list_frame = ttk.Frame(frame)
+    list_frame.pack(fill="both", expand=True)
+    canvas = tk.Canvas(list_frame, highlightthickness=0)
+    scroll = ttk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
+    dev_box = ttk.Frame(canvas)
+    dev_box.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.create_window((0, 0), window=dev_box, anchor="nw")
+    canvas.configure(yscrollcommand=scroll.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    scroll.pack(side="right", fill="y")
+
+    selected_vars = {}
+
+    def reload_devices(refresh=True):
+        for child in dev_box.winfo_children():
+            child.destroy()
+        selected_vars.clear()
+        try:
+            devices = fetch_online_send_targets(port, refresh=refresh)
+        except Exception as exc:
+            status_var.set(f"连接本机工作相册服务失败：{exc}")
+            return
+        if not devices:
+            status_var.set("暂未发现同一局域网在线设备，请确认手机已打开工作相册并处于同一 Wi-Fi。")
+            return
+        status_var.set(f"发现 {len(devices)} 台在线设备，请勾选接收设备：")
+        for d in devices:
+            did = str(d.get("deviceId") or "")
+            perm = str(d.get("permission") or "banned")
+            label = f"{d.get('displayName') or did}  ({d.get('ip')}:{d.get('port', 45833)})"
+            if perm == "banned":
+                label += "  [未批准]"
+            var = tk.BooleanVar(value=(perm != "banned" and len(devices) == 1))
+            cb = ttk.Checkbutton(dev_box, text=label, variable=var, state=("disabled" if perm == "banned" else "normal"))
+            cb.pack(anchor="w", pady=3)
+            if perm != "banned":
+                selected_vars[did] = var
+
+    def submit():
+        picked = [did for did, var in selected_vars.items() if var.get()]
+        if not picked:
+            messagebox.showinfo("发送到工作相册", "请至少勾选一台已批准的在线设备。", parent=app)
+            return
+        try:
+            res = dispatch_send_to_transfer(port, picked, resolved_paths)
+            if not res.get("ok"):
+                raise RuntimeError(res.get("error") or "发送排队失败")
+            task = res.get("task") or {}
+            messagebox.showinfo(
+                "已开始发送",
+                f"已通过工作相册投送 {len(resolved_paths)} 项到 {len(picked)} 台设备（任务 {task.get('taskId', '')}）。",
+                parent=app,
+            )
+            app.destroy()
+        except Exception as exc:
+            messagebox.showerror("发送失败", str(exc), parent=app)
+
+    btn_row = ttk.Frame(frame)
+    btn_row.pack(fill="x", pady=(10, 0))
+    ttk.Button(btn_row, text="刷新在线设备", command=lambda: reload_devices(True)).pack(side="left")
+    ttk.Button(btn_row, text="取消", command=app.destroy).pack(side="right")
+    ttk.Button(btn_row, text="发送到选中设备", command=submit).pack(side="right", padx=6)
+
+    app.after(80, lambda: reload_devices(True))
+    app.mainloop()
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="电脑在线相册")
     parser.add_argument("--stop", action="store_true", help="停止当前本机相册服务")
     parser.add_argument("--serve", action="store_true", help="从本机设置启动后台服务")
+    parser.add_argument("--send-to", nargs="+", metavar="PATH", help="发送到工作相册在线设备")
     parser.add_argument("--root", help="指定相册目录，保存到本机设置")
     parser.add_argument("--access", choices=("direct", "approval"))
     parser.add_argument("--port", type=int, help="指定服务监听端口")
@@ -327,6 +479,8 @@ def main():
     args = parser.parse_args()
     if args.stop:
         stop_background(load_settings()["port"])
+    elif args.send_to:
+        sys.exit(send_to_picker(args.send_to))
     elif args.serve or args.local_preview:
         config = load_settings()
         if args.root:

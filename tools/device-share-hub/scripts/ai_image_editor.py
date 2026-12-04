@@ -582,6 +582,16 @@ class AiImageEditorManager:
                         for row in pm:
                             if isinstance(row, dict) and Path(str(row.get("outputImage") or "")).name == active_image_path.name:
                                 row["outputImage"] = new_name
+                    imgs_list = mdata.get("images")
+                    if isinstance(imgs_list, list):
+                        for idx_im, item_im in enumerate(imgs_list):
+                            if isinstance(item_im, dict):
+                                if Path(str(item_im.get("filename") or "")).name == active_image_path.name:
+                                    item_im["filename"] = new_name
+                            elif isinstance(item_im, str):
+                                if Path(item_im).name == active_image_path.name:
+                                    parent_rel = item_im.rsplit("/", 1)[0] if "/" in item_im else ""
+                                    imgs_list[idx_im] = f"{parent_rel}/{new_name}" if parent_rel else new_name
                     can_out = (mdata.get("canonical") or {}).get("outputs") if isinstance(mdata.get("canonical"), dict) else None
                     if isinstance(can_out, list):
                         for row in can_out:

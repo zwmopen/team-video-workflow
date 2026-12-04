@@ -662,10 +662,13 @@ public final class OnlineGalleryClient {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        let remoteDevice = (RemoteRelayProfile.load()?.certificate["deviceId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let device = (remoteDevice?.isEmpty == false ? remoteDevice! : DeviceIdentity.id)
         guard let host = url.host, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               host.range(of: #"^(10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+)$"#,
                          options: .regularExpression) != nil,
-              let device = RemoteRelayProfile.load()?.certificate["deviceId"] as? String else { return request }
+              !device.isEmpty else { return request }
         let time = Int64(Date().timeIntervalSince1970 * 1000)
         let nonce = UUID().uuidString
         let target = components.percentEncodedPath + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
@@ -726,12 +729,73 @@ public final class OnlineGalleryClient {
         cachedBaseUrl = trimmed
     }
 
-    /// 用户在设置里手工指定的地址：视为明确意图，不被自动发现覆盖
+    /// 用户在设置里手工指定的地址：视为明确意图，不被自动发现覆盖；传空则恢复自动发现。
     public func setManualBaseUrl(_ urlString: String) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespaces)
+        let trimmed = Self.normalizeServerUrlInput(urlString)
+        if trimmed.isEmpty {
+            prefs.removeObject(forKey: Self.prefManualUrlKey)
+            prefs.removeObject(forKey: prefCustomUrlKey)
+            cachedBaseUrl = nil
+            return
+        }
         prefs.set(trimmed, forKey: Self.prefManualUrlKey)
         prefs.set(trimmed, forKey: prefCustomUrlKey)
-        cachedBaseUrl = trimmed.isEmpty ? nil : trimmed
+        cachedBaseUrl = trimmed
+    }
+
+    public func clearManualBaseUrl() {
+        prefs.removeObject(forKey: Self.prefManualUrlKey)
+        prefs.removeObject(forKey: prefCustomUrlKey)
+        cachedBaseUrl = nil
+    }
+
+    public static func normalizeServerUrlInput(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if !s.contains("://") {
+            s = "http://\(s)"
+        }
+        guard var comps = URLComponents(string: s),
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty else {
+            return ""
+        }
+        comps.scheme = (comps.scheme?.lowercased() == "https") ? "https" : "http"
+        comps.host = host
+        if comps.port == nil {
+            comps.port = defaultPort
+        }
+        comps.path = ""
+        comps.query = nil
+        comps.fragment = nil
+        return comps.url?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+    }
+
+    public func probeSpecificBaseUrl(_ rawUrl: String, completion: @escaping (Bool, String) -> Void) {
+        let normalized = Self.normalizeServerUrlInput(rawUrl)
+        guard !normalized.isEmpty, let url = URL(string: "\(normalized)/api/online/status") else {
+            DispatchQueue.main.async { completion(false, "地址格式无效，请输入如 192.168.1.2:45835") }
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3.5
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let startedAt = Date()
+        session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, response, err in
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["server"] as? String) == "DeviceShareHub-OnlineGallery" else {
+                let reason = err?.localizedDescription ?? "未检测到工作相册电脑服务（端口 \(url.port ?? Self.defaultPort)）"
+                DispatchQueue.main.async { completion(false, reason) }
+                return
+            }
+            self?.cachedBaseUrl = normalized
+            self?.markBaseUrlGood(normalized)
+            let works = (json["totalWorks"] as? Int) ?? 0
+            DispatchQueue.main.async { completion(true, "已连通（\(ms)ms · 共 \(works) 套作品）") }
+        }.resumeGalleryDirect()
     }
 
     /// 任意一次请求成功后调用：记住「最近可用地址」，下次直接复用
@@ -1536,7 +1600,8 @@ public final class OnlineGalleryClient {
                     }
                     return
                 }
-                if RemoteRelayProfile.load() != nil,
+                if TransferChannelPreferences.isEnabled(.r2),
+                   RemoteRelayProfile.load() != nil,
                    let wid = Self.queryParam("id", from: url),
                    let file = Self.queryParam("file", from: url) {
                     self.imageIOQueue.async { [weak self] in
@@ -1696,14 +1761,19 @@ public final class OnlineGalleryClient {
         return urls
     }
 
-    /// DSH-170: 并发流式下载原图直接落盘，跳过 UIImage decode 与 jpegData 重编码（速度提升 10 倍）
     private func downloadSingleImageAttempt(
         url: URL,
         diskURL: URL,
         attempt: Int,
         maxAttempts: Int,
+        cancellationToken: ImageLoadRequest? = nil,
+        didRecoverBase: Bool = false,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
+        if cancellationToken?.isCancelled == true {
+            completion(.failure(URLError(.cancelled)))
+            return
+        }
         if attempt == 1 && shouldTryRemoteFirst(),
            let wid = Self.queryParam("id", from: url),
            let file = Self.queryParam("file", from: url) {
@@ -1713,11 +1783,44 @@ public final class OnlineGalleryClient {
                     completion(.success(()))
                     return
                 }
-                self?.performSingleImageLanTask(url: url, diskURL: diskURL, attempt: attempt, maxAttempts: maxAttempts, completion: completion)
+                self?.performSingleImageLanTask(url: url, diskURL: diskURL, attempt: attempt, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: didRecoverBase, completion: completion)
             }
             return
         }
-        performSingleImageLanTask(url: url, diskURL: diskURL, attempt: attempt, maxAttempts: maxAttempts, completion: completion)
+        performSingleImageLanTask(url: url, diskURL: diskURL, attempt: attempt, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: didRecoverBase, completion: completion)
+    }
+
+    private func recoverDirectBaseUrl(excluding failedBase: String?, completion: @escaping (String?) -> Void) {
+        let candidates = orderedDirectCandidates().filter { $0 != failedBase }
+        func tryNext(_ idx: Int) {
+            if idx >= candidates.count {
+                LanDiscovery.shared.probeBeacon(timeout: 2.5) { found in
+                    completion(found != failedBase ? found : nil)
+                }
+                return
+            }
+            let cand = candidates[idx]
+            guard let pingUrl = URL(string: "\(cand)/api/online/ping") else {
+                tryNext(idx + 1)
+                return
+            }
+            var req = URLRequest(url: pingUrl)
+            req.timeoutInterval = 1.8
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            session.dataTask(with: req) { [weak self] _, resp, err in
+                if err == nil, (resp as? HTTPURLResponse)?.statusCode == 200 {
+                    if !Self.isLoopback(cand) {
+                        self?.applyDiscoveredBaseUrl(cand)
+                    } else {
+                        self?.cachedBaseUrl = cand
+                    }
+                    completion(cand)
+                } else {
+                    tryNext(idx + 1)
+                }
+            }.resumeGalleryDirect()
+        }
+        tryNext(0)
     }
 
     private func performSingleImageLanTask(
@@ -1725,22 +1828,53 @@ public final class OnlineGalleryClient {
         diskURL: URL,
         attempt: Int,
         maxAttempts: Int,
+        cancellationToken: ImageLoadRequest? = nil,
+        didRecoverBase: Bool = false,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
-        // DSH-201：原图走 fullImageSession（180 秒资源超时 / 3 条并发）。
-        let task = fullImageSession.dataTask(with: galleryTimedRequest(galleryRead(url))) { [weak self] data, response, error in
+        if cancellationToken?.isCancelled == true {
+            completion(.failure(URLError(.cancelled)))
+            return
+        }
+        // DSH-201：原图走 fullImageSession（180 秒资源超时 / 3 条并发）；单次连接/首包限 15s 避免死 IP 长时间卡 0%。
+        var req = galleryRead(url)
+        req.timeoutInterval = 15
+        let task = fullImageSession.dataTask(with: galleryTimedRequest(req)) { [weak self] data, response, error in
             guard let self = self else { return }
+            if cancellationToken?.isCancelled == true {
+                completion(.failure(URLError(.cancelled)))
+                return
+            }
             let statusCode = (response as? HTTPURLResponse)?.statusCode
             let isRetryable = error != nil || statusCode == nil || statusCode == 408 || statusCode == 429 || (statusCode.map { $0 >= 500 } ?? false) || (data != nil && (data?.count ?? 0) <= 1024)
             if let error = error {
-                if attempt < maxAttempts && isRetryable {
-                    let delay = self.originalRetryDelay * Double(attempt)
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
-                        self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, completion: completion)
+                if !didRecoverBase {
+                    let failedBase = url.scheme.flatMap { sch in url.host.map { h in "\(sch)://\(h):\(url.port ?? Self.defaultPort)" } }
+                    self.recoverDirectBaseUrl(excluding: failedBase) { [weak self] newBase in
+                        guard let self = self else { return }
+                        if let newBase = newBase, let rebased = Self.rebaseImageURL(url, newBase: newBase) ?? URL(string: newBase + url.path + (url.query.map { "?" + $0 } ?? "")) {
+                            self.downloadSingleImageAttempt(url: rebased, diskURL: diskURL, attempt: 1, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: true, completion: completion)
+                            return
+                        }
+                        if attempt < maxAttempts && isRetryable {
+                            let delay = self.originalRetryDelay * Double(attempt)
+                            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+                                self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: true, completion: completion)
+                            }
+                            return
+                        }
+                        completion(.failure(error))
                     }
                     return
                 }
-                if RemoteRelayProfile.load() != nil,
+                if attempt < maxAttempts && isRetryable {
+                    let delay = self.originalRetryDelay * Double(attempt)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+                        self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: didRecoverBase, completion: completion)
+                    }
+                    return
+                }
+                if TransferChannelPreferences.isEnabled(.r2), RemoteRelayProfile.load() != nil,
                    let wid = Self.queryParam("id", from: url),
                    let file = Self.queryParam("file", from: url) {
                     DispatchQueue.global(qos: .userInitiated).async {
@@ -1760,18 +1894,23 @@ public final class OnlineGalleryClient {
                 if attempt < maxAttempts && isRetryable {
                     let delay = self.originalRetryDelay * Double(attempt)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
-                        self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, completion: completion)
+                        self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: didRecoverBase, completion: completion)
                     }
                     return
                 }
-                completion(.failure(NSError(domain: "OnlineGalleryClient", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])))
+                let serverMsg = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    .flatMap { ($0["message"] as? String) ?? ($0["error"] as? String) }
+                let msg = (http.statusCode == 403)
+                    ? (serverMsg ?? "请先在电脑相册批准此设备后再下载原图")
+                    : (serverMsg ?? "HTTP \(http.statusCode)")
+                completion(.failure(NSError(domain: "OnlineGalleryClient", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg])))
                 return
             }
             guard let data = data, data.count > 1024 else {
                 if attempt < maxAttempts {
                     let delay = self.originalRetryDelay * Double(attempt)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
-                        self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, completion: completion)
+                        self?.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: attempt + 1, maxAttempts: maxAttempts, cancellationToken: cancellationToken, didRecoverBase: didRecoverBase, completion: completion)
                     }
                     return
                 }
@@ -1789,6 +1928,7 @@ public final class OnlineGalleryClient {
                 completion(.failure(error))
             }
         }
+        cancellationToken?.attach(task)
         task.resumeGalleryDirect()
     }
 
@@ -2046,6 +2186,7 @@ public final class OnlineGalleryClient {
 
     public func downloadWorkImages(
         entry: OnlineWorkEntry,
+        cancellationToken: ImageLoadRequest? = nil,
         onProgress: @escaping (Int, Int, String) -> Void,
         completion: @escaping (Result<[URL], Error>) -> Void
     ) {
@@ -2054,90 +2195,112 @@ public final class OnlineGalleryClient {
             completion(.success([]))
             return
         }
-        let total = images.count
-        var collected = [URL?](repeating: nil, count: total)
-        let group = DispatchGroup()
-        let lock = NSLock()
-        // DSH-201：并发闸门（值 = fullImageConcurrency），避免一次把整组原图全推出去。
-        let fullGate = DispatchSemaphore(value: Self.fullImageConcurrency)
-        var firstError: Error?
-        var completedCount = 0
+        let startWithBase: (String) -> Void = { [weak self] baseUrl in
+            guard let self = self else { return }
+            if cancellationToken?.isCancelled == true {
+                DispatchQueue.main.async { completion(.failure(URLError(.cancelled))) }
+                return
+            }
+            let total = images.count
+            var collected = [URL?](repeating: nil, count: total)
+            let group = DispatchGroup()
+            let lock = NSLock()
+            let fullGate = DispatchSemaphore(value: Self.fullImageConcurrency)
+            var firstError: Error?
+            var completedCount = 0
 
-        let baseUrl = resolveBaseUrl()
+            for (index, imgPath) in images.enumerated() {
+                let prefix = entry.id.isEmpty ? "" : "\(entry.id)_"
+                let cacheKey = "\(prefix)\(imgPath)_full" as NSString
+                let safeFileName = cacheKey
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "\\", with: "_")
+                    .replacingOccurrences(of: ":", with: "_")
+                let diskURL = self.diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
 
-        for (index, imgPath) in images.enumerated() {
-            let prefix = entry.id.isEmpty ? "" : "\(entry.id)_"
-            let cacheKey = "\(prefix)\(imgPath)_full" as NSString
-            let safeFileName = cacheKey
-                .replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "\\", with: "_")
-                .replacingOccurrences(of: ":", with: "_")
-            let diskURL = diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
-
-            if fileManager.fileExists(atPath: diskURL.path),
-               let size = try? diskURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 1024 {
-                lock.lock()
-                collected[index] = diskURL
-                completedCount += 1
-                let c = completedCount
-                lock.unlock()
-                DispatchQueue.main.async {
-                    onProgress(c, total, (imgPath as NSString).lastPathComponent)
+                if self.fileManager.fileExists(atPath: diskURL.path),
+                   let size = try? diskURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 1024 {
+                    lock.lock()
+                    collected[index] = diskURL
+                    completedCount += 1
+                    let c = completedCount
+                    lock.unlock()
+                    DispatchQueue.main.async {
+                        onProgress(c, total, (imgPath as NSString).lastPathComponent)
+                    }
+                    continue
                 }
-                continue
+
+                var components = URLComponents(string: "\(baseUrl)/api/online/image")
+                components?.queryItems = [
+                    URLQueryItem(name: "path", value: imgPath),
+                    URLQueryItem(name: "id", value: entry.id),
+                    URLQueryItem(name: "file", value: (imgPath as NSString).lastPathComponent),
+                    URLQueryItem(name: "thumb", value: "0")
+                ]
+                guard let url = components?.url else { continue }
+
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    fullGate.wait()
+                    if cancellationToken?.isCancelled == true {
+                        fullGate.signal()
+                        group.leave()
+                        return
+                    }
+                    self.downloadSingleImageAttempt(
+                        url: url,
+                        diskURL: diskURL,
+                        attempt: 1,
+                        maxAttempts: self.originalMaxAttempts,
+                        cancellationToken: cancellationToken
+                    ) { res in
+                        fullGate.signal()
+                        defer { group.leave() }
+                        switch res {
+                        case .success:
+                            lock.lock()
+                            collected[index] = diskURL
+                            completedCount += 1
+                            let c = completedCount
+                            lock.unlock()
+                            DispatchQueue.main.async {
+                                onProgress(c, total, (imgPath as NSString).lastPathComponent)
+                            }
+                        case .failure(let err):
+                            lock.lock()
+                            if firstError == nil { firstError = err }
+                            lock.unlock()
+                        }
+                    }
+                }
             }
 
-            var components = URLComponents(string: "\(baseUrl)/api/online/image")
-            components?.queryItems = [
-                URLQueryItem(name: "path", value: imgPath),
-                URLQueryItem(name: "id", value: entry.id),
-                URLQueryItem(name: "file", value: (imgPath as NSString).lastPathComponent),
-                URLQueryItem(name: "thumb", value: "0")
-            ]
-            guard let url = components?.url else { continue }
-
-            group.enter()
-            // DSH-201：同时最多 3 张在飞（原来是有几张就并发几张）。
-            // 10 张 3MB 一起挤弱网 ⇒ 每条流只剩十几 KB/s ⇒ 60 秒资源超时判死 ⇒
-            // 重试又从头下（服务端无 Range），越重试越卡，最后整单报失败。
-            DispatchQueue.global(qos: .userInitiated).async {
-                fullGate.wait()
-                self.downloadSingleImageAttempt(url: url, diskURL: diskURL, attempt: 1,
-                                                maxAttempts: self.originalMaxAttempts) { res in
-                    fullGate.signal()
-                    defer { group.leave() }
-                    switch res {
-                    case .success:
-                        lock.lock()
-                        collected[index] = diskURL
-                        completedCount += 1
-                        let c = completedCount
-                        lock.unlock()
-                        DispatchQueue.main.async {
-                            onProgress(c, total, (imgPath as NSString).lastPathComponent)
-                        }
-                    case .failure(let err):
-                        lock.lock()
-                        if firstError == nil { firstError = err }
-                        lock.unlock()
-                    }
+            group.notify(queue: .main) {
+                if cancellationToken?.isCancelled == true {
+                    completion(.failure(URLError(.cancelled)))
+                    return
+                }
+                let valid = collected.compactMap { $0 }
+                if !valid.isEmpty {
+                    completion(.success(valid))
+                } else if let err = firstError {
+                    completion(.failure(err))
+                } else {
+                    completion(.failure(NSError(domain: "OnlineGalleryClient", code: -3,
+                                                userInfo: [NSLocalizedDescriptionKey: "未拉取到原图，请确认手机和电脑在同一 Wi-Fi 并已授权"])))
                 }
             }
         }
 
-        group.notify(queue: .main) {
-            let valid = collected.compactMap { $0 }
-            // DSH-201：只要拿到至少一张就继续分享，缺的那几张单独告警。
-            // 过去是「少一张就整单 failure」——9 张都下好了因为第 10 张超时，
-            // 用户看到的就是「下载图片失败」，明明可以发。
-            if !valid.isEmpty {
-                completion(.success(valid))
-            } else if let err = firstError {
-                completion(.failure(err))
-            } else {
-                completion(.failure(NSError(domain: "OnlineGalleryClient", code: -3,
-                                            userInfo: [NSLocalizedDescriptionKey: "一张都没取到，请确认手机和电脑在同一个 Wi-Fi"])))
+        let initialBase = resolveBaseUrl()
+        if (initialBase.isEmpty || Self.isLoopback(initialBase)) && TransferChannelPreferences.isEnabled(.lan) {
+            recoverDirectBaseUrl(excluding: nil) { recovered in
+                let chosen = (recovered?.isEmpty == false) ? recovered! : initialBase
+                startWithBase(chosen)
             }
+        } else {
+            startWithBase(initialBase)
         }
     }
 
@@ -2366,18 +2529,27 @@ public final class OnlineGalleryClient {
             completion?(false, "重置请求格式无效")
             return
         }
-        session.dataTask(with: galleryTimedRequest(galleryRead(url, body: body))) { data, response, _ in
-            if (response as? HTTPURLResponse)?.statusCode == 403 {
-                DispatchQueue.main.async { completion?(false, "请确认这台手机已获电脑相册授权，并连接电脑所在的 Wi-Fi") }
+        session.dataTask(with: galleryTimedRequest(galleryRead(url, body: body))) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if code == 403 {
+                let errCode = (json?["code"] as? String) ?? ""
+                let serverMsg = (json?["message"] as? String) ?? (json?["error"] as? String) ?? ""
+                let friendly: String
+                if errCode == "device_readonly" {
+                    friendly = serverMsg.isEmpty ? "当前设备为只读权限，请在电脑相册改为可读可写" : serverMsg
+                } else {
+                    friendly = serverMsg.isEmpty ? "请在电脑相册的「设备权限」中批准这台手机，再重试重置" : serverMsg
+                }
+                DispatchQueue.main.async { completion?(false, friendly) }
                 return
             }
-            guard let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DispatchQueue.main.async { completion?(false, "请求失败") }
+            guard let json = json else {
+                DispatchQueue.main.async { completion?(false, err?.localizedDescription ?? "请求失败") }
                 return
             }
-            let ok = (json["ok"] as? Bool) ?? false
-            let msg = (json["message"] as? String) ?? ""
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? (ok ? "已重置为待首发状态" : "重置失败")
             DispatchQueue.main.async { completion?(ok, msg) }
         }.resumeGalleryDirect()
     }
@@ -2739,21 +2911,36 @@ public final class OnlineGalleryClient {
     }
 
     public func fetchAiEditPresets(completion: @escaping ([String: Any]?) -> Void) {
+        fetchAiEditPresetsAttempt(allowRecover: true, completion: completion)
+    }
+
+    private func fetchAiEditPresetsAttempt(allowRecover: Bool, completion: @escaping ([String: Any]?) -> Void) {
         let baseUrl = resolveBaseUrl()
         guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/presets") else {
             DispatchQueue.main.async { completion(nil) }
             return
         }
         var req = galleryRead(url)
-        req.timeoutInterval = 12
-        session.dataTask(with: galleryTimedRequest(req)) { data, response, _ in
-            guard let data = data,
-                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DispatchQueue.main.async { completion(nil) }
+        req.timeoutInterval = 8
+        session.dataTask(with: galleryTimedRequest(req)) { [weak self] data, response, _ in
+            guard let self = self else { return }
+            if let data = data,
+               let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                DispatchQueue.main.async { completion(obj) }
                 return
             }
-            DispatchQueue.main.async { completion(obj) }
+            if allowRecover {
+                self.recoverDirectBaseUrl(excluding: baseUrl) { [weak self] newBase in
+                    if newBase != nil {
+                        self?.fetchAiEditPresetsAttempt(allowRecover: false, completion: completion)
+                    } else {
+                        DispatchQueue.main.async { completion(nil) }
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async { completion(nil) }
         }.resumeGalleryDirect()
     }
 
@@ -2929,6 +3116,20 @@ public final class OnlineGalleryClient {
 
     public func clearMemoryImageCache() {
         imageCache.removeAllObjects()
+    }
+
+    public func invalidateImageCache(workId: String, imagePath: String) {
+        let prefix = workId.isEmpty ? "" : "\(workId)_"
+        for suffix in ["thumb", "full"] {
+            let cacheKey = "\(prefix)\(imagePath)_\(suffix)" as NSString
+            imageCache.removeObject(forKey: cacheKey)
+            let safeFileName = cacheKey
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "\\", with: "_")
+                .replacingOccurrences(of: ":", with: "_")
+            let diskURL = diskCacheURL.appendingPathComponent("\(safeFileName).jpg")
+            try? fileManager.removeItem(at: diskURL)
+        }
     }
 }
 

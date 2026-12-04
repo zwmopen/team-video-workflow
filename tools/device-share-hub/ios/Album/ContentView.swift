@@ -46,7 +46,9 @@ enum LocalDispatchedStore {
 final class LibraryViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate {
     private let library: WorkLibrary
     private let emptyStack = UIStackView()
+    private let emptyHeading = UILabel()
     private let emptyDetail = UILabel()
+    private let emptyActionButton = UIButton(type: .system)
     private var collectionView: UICollectionView!
     private var toastView: UILabel?
     private var initialFolderPromptShown = false
@@ -679,32 +681,14 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func configureServerUrl() {
-        let currentUrl = OnlineGalleryClient.shared.resolveBaseUrl()
-        let alert = UIAlertController(title: "电脑在线相册服务设置",
-                                      message: "当前连接服务器：\n\(currentUrl)\n默认端口 45835",
-                                      preferredStyle: .alert)
-        alert.addTextField { tf in
-            tf.placeholder = "如: http://192.168.1.27:45835"
-            tf.text = currentUrl
-            tf.clearButtonMode = .whileEditing
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "探测测试", style: .default) { [weak self] _ in
+        let vc = ServerAddressSettingsViewController()
+        vc.onSavedAndRefresh = { [weak self] in
             guard let self = self else { return }
-            let url = alert.textFields?.first?.text ?? ""
-            OnlineGalleryClient.shared.setManualBaseUrl(url)
-            OnlineGalleryClient.shared.checkConnection { ok in
-                self.showToast(ok ? "✅ 连接电脑相册服务成功" : "❌ 无法连接，请确认电脑端口 45835 是否开启")
-            }
-        })
-        alert.addAction(UIAlertAction(title: "保存并刷新", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            let url = alert.textFields?.first?.text ?? ""
-            // 手工指定通道：不会被后续的自动发现悄悄改掉
-            OnlineGalleryClient.shared.setManualBaseUrl(url)
             if self.isOnlineMode { self.loadOnlineData() }
-        })
-        present(alert, animated: true)
+        }
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
     }
 
     private func toolbarItem(_ symbol: AlbumToolbarSymbol, label: String, action: Selector) -> UIBarButtonItem {
@@ -1468,25 +1452,24 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         icon.text = "▣"
         icon.font = .systemFont(ofSize: 52, weight: .medium)
         icon.textColor = view.tintColor
-        let heading = UILabel()
-        heading.text = library.supportsExternalFolderSelection ? "选择作品总文件夹" : "导入作品素材"
-        heading.font = .boldSystemFont(ofSize: 22)
-        heading.textAlignment = .center
+        emptyHeading.text = library.supportsExternalFolderSelection ? "选择作品总文件夹" : "导入作品素材"
+        emptyHeading.font = .boldSystemFont(ofSize: 22)
+        emptyHeading.textAlignment = .center
+        emptyHeading.numberOfLines = 0
         emptyDetail.numberOfLines = 0
         emptyDetail.textAlignment = .center
         emptyDetail.textColor = AppColors.secondaryText
-        let button = UIButton(type: .system)
-        button.setTitle(library.supportsExternalFolderSelection ? "选择文件夹" : "导入文件或 ZIP", for: .normal)
-        button.titleLabel?.font = .boldSystemFont(ofSize: 17)
-        button.backgroundColor = view.tintColor
-        button.setTitleColor(.white, for: .normal)
-        button.layer.cornerRadius = 12
-        button.contentEdgeInsets = UIEdgeInsets(top: 12, left: 24, bottom: 12, right: 24)
-        button.addTarget(self, action: #selector(emptyAction), for: .touchUpInside)
+        emptyActionButton.setTitle(library.supportsExternalFolderSelection ? "选择文件夹" : "导入文件或 ZIP", for: .normal)
+        emptyActionButton.titleLabel?.font = .boldSystemFont(ofSize: 17)
+        emptyActionButton.backgroundColor = view.tintColor
+        emptyActionButton.setTitleColor(.white, for: .normal)
+        emptyActionButton.layer.cornerRadius = 12
+        emptyActionButton.contentEdgeInsets = UIEdgeInsets(top: 12, left: 24, bottom: 12, right: 24)
+        emptyActionButton.addTarget(self, action: #selector(emptyAction), for: .touchUpInside)
         emptyStack.axis = .vertical
         emptyStack.spacing = 16
         emptyStack.alignment = .center
-        [icon, heading, emptyDetail, button].forEach(emptyStack.addArrangedSubview)
+        [icon, emptyHeading, emptyDetail, emptyActionButton].forEach(emptyStack.addArrangedSubview)
         emptyStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(emptyStack)
         NSLayoutConstraint.activate([
@@ -1747,7 +1730,25 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         emptyStack.isHidden = !items.isEmpty
         collectionView.isHidden = items.isEmpty
         if items.isEmpty {
-            emptyDetail.text = "电脑在线相册没有匹配作品。\n可下拉刷新或长按左上角电脑图标检查连接。"
+            let hasFilter = !selectedSeasons.isEmpty || !selectedFlowTypes.isEmpty || !searchQuery.isEmpty
+            let activeWorks = OnlineWorkLifecycle.filterActiveOnlineWorks(works: onlineWorks)
+            let catTotal: Int
+            if selectedOnlineCategory == "全部" {
+                catTotal = activeWorks.count
+            } else {
+                catTotal = activeWorks.filter { matchesOnlineCategory(work: $0, catKey: selectedOnlineCategory) }.count
+            }
+            if hasFilter {
+                emptyHeading.text = "当前筛选条件下暂无作品"
+                emptyDetail.text = catTotal > 0
+                    ? "当前分类共有 \(catTotal) 套作品，已启用的筛选/搜索条件命中 0 套。"
+                    : "当前筛选/搜索条件命中 0 套作品。"
+                emptyActionButton.setTitle("清空筛选", for: .normal)
+            } else {
+                emptyHeading.text = "当前电脑分类暂无作品"
+                emptyDetail.text = "电脑在线相册没有匹配作品。\n可下拉刷新或长按左上角电脑图标检查连接。"
+                emptyActionButton.setTitle("刷新电脑相册", for: .normal)
+            }
         }
     }
 
@@ -1832,6 +1833,8 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let hasFiltered = !filteredWorks.isEmpty
         emptyStack.isHidden = hasFiltered || (!noFolder && library.scanSummary == nil)
         collectionView.isHidden = !hasFiltered
+        emptyHeading.text = library.supportsExternalFolderSelection ? "选择作品总文件夹" : "导入作品素材"
+        emptyActionButton.setTitle(library.supportsExternalFolderSelection ? "选择文件夹" : "导入文件或 ZIP", for: .normal)
         if noFolder {
             emptyDetail.text = "只需选择一次。点击作品卡片上的平台按钮，会复制对应文案并把全部图片交给系统分享。"
         } else if selectedCategory != WorkCategory.all && !library.works.isEmpty {
@@ -2062,6 +2065,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             hasCopyText: old.hasCopyText, dispatchedTo: newDispatched,
             updatedAt: now, garbage: old.garbage, garbageRemark: old.garbageRemark,
             path: old.path, firstSharedAtMs: firstShared, expireAtMs: expireAt,
+            lastUsedAtMs: now,
             originDevice: old.originDevice.isEmpty ? UIDevice.current.name : old.originDevice,
             dispatchedVersions: newVers,
             season: old.season, flowType: old.flowType, tags: old.tags, workLabels: old.workLabels,
@@ -2113,6 +2117,8 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             DispatchQueue.main.async {
                 if result.ok {
                     self?.loadOnlineData(silent: true)
+                } else if !result.message.isEmpty {
+                    self?.showToast("同步使用状态失败：\(result.message)")
                 }
             }
         }
@@ -2159,6 +2165,11 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         // DSH-202：与安卓端对齐的进度面板 —— 标题 / 状态行（当前文件名）/ 横向进度条 / 右侧计数。
         // 之前是 UIAlertController 里一行每秒更换的文字，看不到进度条，也说不出第几张。
         let progressVC = PullProgressViewController(total: total)
+        let cancelToken = ImageLoadRequest()
+        progressVC.onCancel = { [weak self] in
+            cancelToken.cancel()
+            self?.showToast("已取消同步原图，文案已在剪贴板")
+        }
         present(progressVC, animated: true)
 
         let ticker = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak progressVC] _ in
@@ -2167,7 +2178,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         }
         RunLoop.main.add(ticker, forMode: .common)
 
-        OnlineGalleryClient.shared.downloadWorkImages(entry: entry, onProgress: { done, count, name in
+        OnlineGalleryClient.shared.downloadWorkImages(entry: entry, cancellationToken: cancelToken, onProgress: { done, count, name in
             progressVC.note(done: done, total: count, name: name)
         }, completion: { [weak self, weak progressVC] result in
             ticker.invalidate()
@@ -2356,13 +2367,18 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         }
 
         let progressVC = PullProgressViewController(total: total)
+        let cancelToken = ImageLoadRequest()
+        progressVC.onCancel = { [weak self] in
+            cancelToken.cancel()
+            self?.showToast("已取消同步原图，文案已在剪贴板")
+        }
         present(progressVC, animated: true)
         let ticker = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak progressVC] _ in
             progressVC?.tick()
         }
         RunLoop.main.add(ticker, forMode: .common)
 
-        OnlineGalleryClient.shared.downloadWorkImages(entry: entry, onProgress: { done, count, name in
+        OnlineGalleryClient.shared.downloadWorkImages(entry: entry, cancellationToken: cancelToken, onProgress: { done, count, name in
             progressVC.note(done: done, total: count, name: name)
         }, completion: { [weak self, weak progressVC] result in
             ticker.invalidate()
@@ -2601,7 +2617,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "重置", style: .default) { [weak self] _ in
-            OnlineGalleryClient.shared.resetWork(workId: entry.id) { ok, _ in
+            OnlineGalleryClient.shared.resetWork(workId: entry.id) { ok, msg in
                 DispatchQueue.main.async {
                     if ok {
                         LocalDispatchedStore.clear(workId: entry.id)
@@ -2610,10 +2626,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                             let baseId = entry.id.components(separatedBy: "__link_").first ?? entry.id
                             OnlineWorkLifecycle.deletePermanently(id: baseId)
                         }
-                        self?.showToast("已重置为待首发状态")
+                        self?.showToast(msg.isEmpty ? "已重置为待首发状态" : msg)
                         self?.loadOnlineData(silent: true)
                     } else {
-                        self?.showToast("重置失败，请稍后重试")
+                        self?.showToast(msg.isEmpty ? "重置失败，请稍后重试" : "重置失败：\(msg)")
                     }
                 }
             }
@@ -2986,7 +3002,21 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func emptyAction() {
         if isOnlineMode {
-            loadOnlineData()
+            let hasFilter = !selectedSeasons.isEmpty || !selectedFlowTypes.isEmpty || !searchQuery.isEmpty
+            if hasFilter {
+                selectedSeasons.removeAll()
+                selectedFlowTypes.removeAll()
+                searchQuery = ""
+                searchBar.text = ""
+                UserDefaults.standard.set([], forKey: Self.filterSeasonsDefaultsKey)
+                UserDefaults.standard.set([], forKey: Self.filterFlowTypesDefaultsKey)
+                updateFilterButtonStyle()
+                resetOnlinePaging()
+                renderOnlineUI()
+                showToast("已清空筛选条件")
+            } else {
+                loadOnlineData()
+            }
         } else {
             library.supportsExternalFolderSelection ? presentFolderPicker() : presentImportPicker()
         }
@@ -4979,6 +5009,30 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
                     self.loadCurrent(isInitial: false)
                 }
             } else {
+                if !remaining.isEmpty && remaining != self.entry.images {
+                    self.entry = OnlineWorkEntry(
+                        id: self.entry.id, title: self.entry.title, destination: self.entry.destination,
+                        stage: self.entry.stage, useCount: self.entry.useCount, maxUses: self.entry.maxUses,
+                        used: self.entry.used, remainingUses: self.entry.remainingUses,
+                        statusLabel: self.entry.statusLabel, images: remaining, imageCount: remaining.count,
+                        copyText: self.entry.copyText, hasCopyText: self.entry.hasCopyText,
+                        dispatchedTo: self.entry.dispatchedTo, updatedAt: self.entry.updatedAt,
+                        garbage: self.entry.garbage, garbageRemark: self.entry.garbageRemark,
+                        path: self.entry.path, firstSharedAtMs: self.entry.firstSharedAtMs,
+                        expireAtMs: self.entry.expireAtMs, lastUsedAtMs: self.entry.lastUsedAtMs,
+                        originDevice: self.entry.originDevice, dispatchedVersions: self.entry.dispatchedVersions,
+                        season: self.entry.season, flowType: self.entry.flowType, tags: self.entry.tags,
+                        workLabels: self.entry.workLabels, sourceImages: self.entry.sourceImages,
+                        sourceNames: self.entry.sourceNames, hasSourceCompare: self.entry.hasSourceCompare,
+                        maxSimilarity: self.entry.maxSimilarity, similarityTag: self.entry.similarityTag,
+                        videoFilename: self.entry.videoFilename, livePhotos: self.entry.livePhotos
+                    )
+                    self.onImageDeleted?(wid, remaining)
+                    if self.currentIndex >= self.entry.images.count {
+                        self.currentIndex = max(0, self.entry.images.count - 1)
+                    }
+                    self.loadCurrent(isInitial: false)
+                }
                 let errAlert = UIAlertController(title: "删除失败", message: msg.isEmpty ? "网络错误" : msg, preferredStyle: .alert)
                 errAlert.addAction(UIAlertAction(title: "确定", style: .default, handler: nil))
                 self.present(errAlert, animated: true, completion: nil)
@@ -6082,11 +6136,13 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
     private let previewView = UIImageView()
     private let sheetCard = UIView()
     private let routeLabel = UILabel()
+    private let retryConnectButton = UIButton(type: .system)
     private let chipsStack = UIStackView()
     private let promptTextView = UITextView()
     private let placeholderLabel = UILabel()
     private let instantButton = UIButton(type: .system)
     private let sendButton = UIButton(type: .system)
+    private var sheetBottomConstraint: NSLayoutConstraint?
 
     private var presets: [[String: Any]] = []
     private var selectedPrompts: [String] = []
@@ -6103,11 +6159,42 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor.black.withAlphaComponent(0.75)
         setupLayout()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+        loadPreviewFallbackIfNeeded()
         loadPresets()
+    }
+
+    private func loadPreviewFallbackIfNeeded() {
+        guard previewImage == nil, !activeImageToken.isEmpty else { return }
+        if let fast = OnlineGalleryClient.shared.getFastCachedImage(path: activeImageToken, workId: workId, isThumbnail: true) {
+            previewView.image = fast
+        }
+        OnlineGalleryClient.shared.loadImage(path: activeImageToken, workId: workId, isThumbnail: false) { [weak self] img in
+            if let img = img { self?.previewView.image = img }
+        }
+    }
+
+    @objc private func handleKeyboardFrame(_ note: Notification) {
+        guard let info = note.userInfo,
+              let endFrame = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let overlap = max(0, view.bounds.maxY - endFrame.origin.y)
+        sheetBottomConstraint?.constant = -overlap
+        UIView.animate(withDuration: 0.22) { [weak self] in
+            self?.view.layoutIfNeeded()
+        }
     }
 
     private func setupLayout() {
@@ -6160,6 +6247,17 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         routeLabel.translatesAutoresizingMaskIntoConstraints = false
         sheetCard.addSubview(routeLabel)
 
+        retryConnectButton.setTitle("重试连接", for: .normal)
+        retryConnectButton.setTitleColor(UIColor(red: 141/255, green: 186/255, blue: 255/255, alpha: 1.0), for: .normal)
+        retryConnectButton.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+        retryConnectButton.backgroundColor = UIColor(red: 44/255, green: 44/255, blue: 48/255, alpha: 1.0)
+        retryConnectButton.layer.cornerRadius = 8
+        retryConnectButton.contentEdgeInsets = UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8)
+        retryConnectButton.isHidden = true
+        retryConnectButton.translatesAutoresizingMaskIntoConstraints = false
+        retryConnectButton.addTarget(self, action: #selector(retryConnectTapped), for: .touchUpInside)
+        sheetCard.addSubview(retryConnectButton)
+
         let chipScroll = UIScrollView()
         chipScroll.showsHorizontalScrollIndicator = false
         chipScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -6174,10 +6272,15 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         promptTextView.backgroundColor = UIColor(red: 42/255, green: 42/255, blue: 46/255, alpha: 1.0)
         promptTextView.textColor = .white
         promptTextView.font = .systemFont(ofSize: 14)
+        promptTextView.isEditable = true
+        promptTextView.isSelectable = true
         promptTextView.layer.cornerRadius = 12
         promptTextView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         promptTextView.delegate = self
         promptTextView.translatesAutoresizingMaskIntoConstraints = false
+        let focusTap = UITapGestureRecognizer(target: self, action: #selector(focusPromptInput))
+        focusTap.cancelsTouchesInView = false
+        promptTextView.addGestureRecognizer(focusTap)
         sheetCard.addSubview(promptTextView)
 
         placeholderLabel.text = "输入修改要求，或点选上方预设…"
@@ -6205,20 +6308,24 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
         sheetCard.addSubview(sendButton)
 
+        let sheetBottom = sheetCard.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        self.sheetBottomConstraint = sheetBottom
+
         NSLayoutConstraint.activate([
             dimArea.topAnchor.constraint(equalTo: view.topAnchor),
             dimArea.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             dimArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             dimArea.bottomAnchor.constraint(equalTo: sheetCard.topAnchor),
 
-            previewView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            previewView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
             previewView.leadingAnchor.constraint(equalTo: dimArea.leadingAnchor, constant: 20),
             previewView.trailingAnchor.constraint(equalTo: dimArea.trailingAnchor, constant: -20),
-            previewView.bottomAnchor.constraint(equalTo: dimArea.bottomAnchor, constant: -12),
+            previewView.bottomAnchor.constraint(equalTo: dimArea.bottomAnchor, constant: -10),
+            previewView.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
 
             sheetCard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             sheetCard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            sheetCard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            sheetBottom,
 
             handle.topAnchor.constraint(equalTo: sheetCard.topAnchor, constant: 10),
             handle.centerXAnchor.constraint(equalTo: sheetCard.centerXAnchor),
@@ -6234,7 +6341,11 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
 
             routeLabel.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 6),
             routeLabel.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
-            routeLabel.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+            routeLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryConnectButton.leadingAnchor, constant: -8),
+
+            retryConnectButton.centerYAnchor.constraint(equalTo: routeLabel.centerYAnchor),
+            retryConnectButton.trailingAnchor.constraint(equalTo: sheetCard.trailingAnchor, constant: -16),
+            retryConnectButton.heightAnchor.constraint(equalToConstant: 24),
 
             chipScroll.topAnchor.constraint(equalTo: routeLabel.bottomAnchor, constant: 10),
             chipScroll.leadingAnchor.constraint(equalTo: sheetCard.leadingAnchor, constant: 16),
@@ -6272,12 +6383,24 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         placeholderLabel.isHidden = !textView.text.isEmpty
     }
 
+    @objc private func focusPromptInput() {
+        promptTextView.becomeFirstResponder()
+    }
+
+    @objc private func retryConnectTapped() {
+        retryConnectButton.isHidden = true
+        routeLabel.text = "正在重新探测电脑改图服务… · P\(pageIndex)"
+        loadPresets()
+    }
+
     private func loadPresets() {
         OnlineGalleryClient.shared.fetchAiEditPresets { [weak self] json in
             guard let self = self, let json = json else {
-                self?.routeLabel.text = "无法连接电脑改图服务 · P\(self?.pageIndex ?? 1)"
+                self?.routeLabel.text = "无法连接电脑改图服务（请确认电脑在同一 Wi-Fi）· P\(self?.pageIndex ?? 1)"
+                self?.retryConnectButton.isHidden = false
                 return
             }
+            self.retryConnectButton.isHidden = true
             self.presets = (json["presets"] as? [[String: Any]]) ?? []
             self.instantSend = (json["instantSend"] as? Bool) ?? false
             self.instantButton.setTitle(self.instantSend ? "默认单张 · 单键直发 ✓" : "默认单张 · 点击填入", for: .normal)
@@ -6691,12 +6814,44 @@ final class OnlineAiEditChatController: UIViewController {
         }
         let msgs = (sessionData?["messages"] as? [[String: Any]]) ?? []
         if msgs.isEmpty {
+            let revLbl = (sessionData?["revisionLabel"] as? String) ?? "正式原版"
+            let baseCard = UIStackView()
+            baseCard.axis = .vertical
+            baseCard.spacing = 8
+            baseCard.layoutMargins = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+            baseCard.isLayoutMarginsRelativeArrangement = true
+            baseCard.backgroundColor = UIColor(red: 28/255, green: 28/255, blue: 32/255, alpha: 1.0)
+            baseCard.layer.cornerRadius = 12
+
+            let baseLbl = UILabel()
+            baseLbl.text = "当前基准图 · P\(pageIndex)（\(revLbl)）"
+            baseLbl.font = .systemFont(ofSize: 12, weight: .semibold)
+            baseLbl.textColor = UIColor(white: 0.85, alpha: 1.0)
+            baseCard.addArrangedSubview(baseLbl)
+
+            let baseThumb = UIImageView()
+            baseThumb.contentMode = .scaleAspectFit
+            baseThumb.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+            baseThumb.layer.cornerRadius = 8
+            baseThumb.clipsToBounds = true
+            baseThumb.heightAnchor.constraint(equalToConstant: 200).isActive = true
+            baseCard.addArrangedSubview(baseThumb)
+            if !activeImageToken.isEmpty {
+                if let fast = OnlineGalleryClient.shared.getFastCachedImage(path: activeImageToken, workId: workId, isThumbnail: true) {
+                    baseThumb.image = fast
+                }
+                OnlineGalleryClient.shared.loadImage(path: activeImageToken, workId: workId, isThumbnail: false) { [weak baseThumb] img in
+                    if let img = img { baseThumb?.image = img }
+                }
+            }
+
             let empty = UILabel()
-            empty.text = "当前图片 P\(pageIndex) 的独立会话。输入修改要求开始。"
+            empty.text = "输入修改要求后发送，生成候选图后再决定是否替换。"
             empty.font = .systemFont(ofSize: 12)
             empty.textColor = .lightGray
             empty.numberOfLines = 0
-            threadStack.addArrangedSubview(empty)
+            baseCard.addArrangedSubview(empty)
+            threadStack.addArrangedSubview(baseCard)
         } else {
             for m in msgs {
                 let role = (m["role"] as? String) ?? ""
@@ -6916,8 +7071,13 @@ final class OnlineAiEditChatController: UIViewController {
                 deviceName: DeviceIdentity.name
             ) { json, err in
                 if let json = json, (json["ok"] as? Bool) == true {
+                    let oldToken = self.activeImageToken
                     let newToken = (json["newImageToken"] as? String) ?? ""
                     self.activeImageToken = newToken
+                    OnlineGalleryClient.shared.invalidateImageCache(workId: self.workId, imagePath: oldToken)
+                    if !newToken.isEmpty {
+                        OnlineGalleryClient.shared.invalidateImageCache(workId: self.workId, imagePath: newToken)
+                    }
                     OnlineGalleryClient.shared.clearMemoryImageCache()
                     if isLocalStaging, let onImg = self.onConfirmedImage {
                         OnlineGalleryClient.shared.loadAiEditCandidateImage(sessionId: self.sessionId, candidateId: cid) { img in
@@ -7115,5 +7275,216 @@ final class OnlineAiComparePairController: UIViewController {
 
     @objc private func closeTapped() {
         dismiss(animated: true)
+    }
+}
+
+final class ServerAddressSettingsViewController: UIViewController, UITextFieldDelegate {
+    var onSavedAndRefresh: (() -> Void)?
+
+    private let addressField = UITextField()
+    private let statusLabel = UILabel()
+    private let probeButton = UIButton(type: .system)
+    private let discoverButton = UIButton(type: .system)
+    private let saveButton = UIButton(type: .system)
+    private let autoButton = UIButton(type: .system)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "电脑在线相册服务设置"
+        view.backgroundColor = AppColors.background
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancelTapped))
+
+        let card = UIView()
+        card.backgroundColor = AppColors.secondaryBackground
+        card.layer.cornerRadius = 14
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        let hint = UILabel()
+        hint.text = "正常情况下手机会自动发现同一 Wi-Fi 的电脑；仅在无法自动连接时手动输入电脑地址（如 192.168.1.27:45835）。"
+        hint.font = .systemFont(ofSize: 13)
+        hint.textColor = AppColors.secondaryText
+        hint.numberOfLines = 0
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(hint)
+
+        addressField.borderStyle = .roundedRect
+        addressField.placeholder = "如: http://192.168.1.27:45835"
+        addressField.text = OnlineGalleryClient.shared.resolveBaseUrl()
+        addressField.clearButtonMode = .whileEditing
+        // Keep .default keyboardType so third-party IMEs (e.g. WeChat Keyboard) and system keyboard both appear.
+        addressField.keyboardType = .default
+        addressField.autocorrectionType = .no
+        addressField.autocapitalizationType = .none
+        addressField.spellCheckingType = .no
+        addressField.returnKeyType = .done
+        addressField.delegate = self
+        addressField.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(addressField)
+
+        statusLabel.text = "当前地址：" + (addressField.text?.isEmpty == false ? addressField.text! : "未设置")
+        statusLabel.font = .systemFont(ofSize: 12)
+        statusLabel.textColor = AppColors.secondaryText
+        statusLabel.numberOfLines = 0
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(statusLabel)
+
+        let row1 = UIStackView(arrangedSubviews: [discoverButton, probeButton])
+        row1.axis = .horizontal
+        row1.spacing = 10
+        row1.distribution = .fillEqually
+        row1.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(row1)
+
+        styleAction(discoverButton, title: "自动发现电脑", bg: AppColors.sharedBackground, fg: AppColors.text)
+        styleAction(probeButton, title: "探测测试", bg: AppColors.brandLightBg, fg: AppColors.brandLightText)
+        discoverButton.addTarget(self, action: #selector(discoverTapped), for: .touchUpInside)
+        probeButton.addTarget(self, action: #selector(probeTapped), for: .touchUpInside)
+
+        styleAction(saveButton, title: "保存并刷新", bg: view.tintColor, fg: .white)
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
+        saveButton.addTarget(self, action: #selector(saveTapped), for: .touchUpInside)
+        card.addSubview(saveButton)
+
+        styleAction(autoButton, title: "清除手动地址 · 恢复自动发现", bg: .clear, fg: AppColors.secondaryText)
+        autoButton.translatesAutoresizingMaskIntoConstraints = false
+        autoButton.addTarget(self, action: #selector(restoreAutoTapped), for: .touchUpInside)
+        card.addSubview(autoButton)
+
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: safe.topAnchor, constant: 16),
+            card.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            card.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+
+            hint.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            hint.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            hint.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+
+            addressField.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 12),
+            addressField.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
+            addressField.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
+            addressField.heightAnchor.constraint(equalToConstant: 42),
+
+            statusLabel.topAnchor.constraint(equalTo: addressField.bottomAnchor, constant: 10),
+            statusLabel.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
+
+            row1.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 14),
+            row1.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
+            row1.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
+            row1.heightAnchor.constraint(equalToConstant: 40),
+
+            saveButton.topAnchor.constraint(equalTo: row1.bottomAnchor, constant: 10),
+            saveButton.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
+            saveButton.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
+            saveButton.heightAnchor.constraint(equalToConstant: 44),
+
+            autoButton.topAnchor.constraint(equalTo: saveButton.bottomAnchor, constant: 8),
+            autoButton.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
+            autoButton.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
+            autoButton.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            autoButton.heightAnchor.constraint(equalToConstant: 36)
+        ])
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        addressField.becomeFirstResponder()
+    }
+
+    private func styleAction(_ btn: UIButton, title: String, bg: UIColor, fg: UIColor) {
+        btn.setTitle(title, for: .normal)
+        btn.setTitleColor(fg, for: .normal)
+        btn.backgroundColor = bg
+        btn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        btn.layer.cornerRadius = 10
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    @objc private func discoverTapped() {
+        addressField.resignFirstResponder()
+        statusLabel.text = "正在扫描局域网电脑服务…"
+        statusLabel.textColor = AppColors.secondaryText
+        LanDiscovery.shared.probeBeacon(timeout: 2.5) { [weak self] found in
+            guard let self = self else { return }
+            if let found = found {
+                self.addressField.text = found
+                self.statusLabel.text = "✅ 已自动发现电脑：\(found)"
+                self.statusLabel.textColor = .systemGreen
+            } else {
+                LanDiscovery.shared.discover { [weak self] scanned in
+                    guard let self = self else { return }
+                    if let scanned = scanned {
+                        self.addressField.text = scanned
+                        self.statusLabel.text = "✅ 网段扫描找到电脑：\(scanned)"
+                        self.statusLabel.textColor = .systemGreen
+                    } else {
+                        self.statusLabel.text = "⚠️ 未自动搜索到电脑，请确认手机与电脑在同一 Wi-Fi，或手动输入 IP:45835"
+                        self.statusLabel.textColor = .systemOrange
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func probeTapped() {
+        addressField.resignFirstResponder()
+        let raw = addressField.text ?? ""
+        let normalized = OnlineGalleryClient.normalizeServerUrlInput(raw)
+        guard !normalized.isEmpty else {
+            statusLabel.text = "❌ 地址格式无效，请输入如 192.168.1.2:45835"
+            statusLabel.textColor = .systemRed
+            return
+        }
+        addressField.text = normalized
+        statusLabel.text = "正在探测 \(normalized)…"
+        statusLabel.textColor = AppColors.secondaryText
+        OnlineGalleryClient.shared.probeSpecificBaseUrl(normalized) { [weak self] ok, detail in
+            guard let self = self else { return }
+            self.statusLabel.text = (ok ? "✅ " : "❌ ") + detail
+            self.statusLabel.textColor = ok ? .systemGreen : .systemRed
+        }
+    }
+
+    @objc private func saveTapped() {
+        addressField.resignFirstResponder()
+        let raw = addressField.text ?? ""
+        let normalized = OnlineGalleryClient.normalizeServerUrlInput(raw)
+        guard !normalized.isEmpty else {
+            statusLabel.text = "❌ 地址格式无效，请输入如 192.168.1.2:45835"
+            statusLabel.textColor = .systemRed
+            return
+        }
+        OnlineGalleryClient.shared.setManualBaseUrl(normalized)
+        OnlineGalleryClient.shared.probeSpecificBaseUrl(normalized) { [weak self] _, _ in
+            guard let self = self else { return }
+            self.onSavedAndRefresh?()
+            if let nav = self.navigationController, nav.viewControllers.first !== self {
+                nav.popViewController(animated: true)
+            } else {
+                self.dismiss(animated: true)
+            }
+        }
+    }
+
+    @objc private func restoreAutoTapped() {
+        OnlineGalleryClient.shared.clearManualBaseUrl()
+        addressField.text = OnlineGalleryClient.shared.resolveBaseUrl()
+        statusLabel.text = "已恢复自动发现，正在重连…"
+        statusLabel.textColor = AppColors.secondaryText
+        discoverTapped()
+    }
+
+    @objc private func cancelTapped() {
+        if let nav = navigationController, nav.viewControllers.first !== self {
+            nav.popViewController(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 }

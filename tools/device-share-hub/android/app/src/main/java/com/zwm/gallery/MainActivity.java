@@ -1736,7 +1736,8 @@ public final class MainActivity extends Activity {
 
         LinearLayout cardView = new LinearLayout(this);
         cardView.setOrientation(LinearLayout.VERTICAL);
-        cardView.setPadding(dp(18), dp(16), dp(18), dp(24));
+        int sheetBottomPad = Math.max(dp(24), ScreenInsets.getNavigationBarHeight(this) + dp(16));
+        cardView.setPadding(dp(18), dp(16), dp(18), sheetBottomPad);
         cardView.setBackground(ThemePalette.roundTop(ThemePalette.getCardBg(this), 18, getResources().getDisplayMetrics().density));
         cardView.setClickable(true);
         cardView.setFocusable(true);
@@ -3604,6 +3605,7 @@ public final class MainActivity extends Activity {
         button.setContentDescription(label + (used ? "，已使用" : ""));
         button.setAllCaps(false);
         button.setTextSize(11.5f);
+        button.setTypeface(Typeface.DEFAULT, used ? Typeface.BOLD : Typeface.NORMAL);
         button.setIncludeFontPadding(false);
         button.setLetterSpacing(0);
         button.setMinWidth(0);
@@ -3614,13 +3616,24 @@ public final class MainActivity extends Activity {
         boolean dark = ThemePalette.isDarkMode(this);
         boolean xhs = label.startsWith("小红书") || item.platform == PlatformCopyParser.Platform.XHS
                 || item.platform == PlatformCopyParser.Platform.XHS_2 || item.platform == PlatformCopyParser.Platform.XHS_3;
-        button.setTextColor(xhs ? (dark ? 0xFFF4BCC5 : 0xFF853543) : ThemePalette.getTextPrimary(this));
-        int background = xhs ? (dark ? 0xFF482D35 : 0xFFFBECEF) : ThemePalette.getPillBg(this);
+        int textColor;
+        int background;
+        android.graphics.drawable.Drawable bgDrawable;
+        if (used) {
+            textColor = ThemePalette.getBrandLightText(this);
+            background = ThemePalette.getBrandLightBg(this);
+            bgDrawable = roundWithStroke(background, 8, ThemePalette.getBrandSoftStroke(this));
+        } else {
+            textColor = xhs ? (dark ? 0xFFF4BCC5 : 0xFF853543) : ThemePalette.getTextPrimary(this);
+            background = xhs ? (dark ? 0xFF482D35 : 0xFFFBECEF) : ThemePalette.getPillBg(this);
+            bgDrawable = round(background, 8);
+        }
+        button.setTextColor(textColor);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(0x18000000),
-                new android.graphics.drawable.InsetDrawable(round(background, 8), 0, dp(3), 0, dp(3)),
+                new android.graphics.drawable.InsetDrawable(bgDrawable, 0, dp(3), 0, dp(3)),
                 null));
-        button.setPadding(dp(5), dp(6), dp(5), dp(6));
+        button.setPadding(dp(7), dp(6), dp(7), dp(6));
         return button;
     }
 
@@ -4161,9 +4174,12 @@ public final class MainActivity extends Activity {
                                     mergedCount >= 2 ? "已发送" : "已发1次",
                                     w.images, w.imageCount, w.copyText, w.hasCopyText,
                                     mergedDisp, w.updatedAt, w.garbage, w.garbageRemark,
-                                    w.path, w.firstSharedAtMs, w.expireAtMs, w.originDevice, mergedVers,
+                                    w.path, w.firstSharedAtMs, w.expireAtMs,
+                                    Math.max(w.lastUsedAtMs, recentAt != null ? recentAt : 0L),
+                                    w.originDevice, mergedVers,
                                     w.season, w.flowType, w.tags, w.sourceImages, w.sourceNames,
-                                    w.hasSourceCompare, w.maxSimilarity, w.similarityTag
+                                    w.hasSourceCompare, w.maxSimilarity, w.similarityTag,
+                                    w.pipelineBadge, w.formattedDate, w.imageCountText
                             );
                             mergedEntry.videoFilename = w.videoFilename;
                             mergedEntry.livePhotos = w.livePhotos;
@@ -5000,7 +5016,10 @@ public final class MainActivity extends Activity {
                 } else {
                     String cleanCat = catKey.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").trim();
                     if ("游戏".equals(cleanCat) || "团建游戏".equals(cleanCat) || cleanCat.contains("游戏")) {
-                        matchesCategory = "游戏".equals(work.destination) || "团建游戏".equals(work.destination);
+                        matchesCategory = "游戏".equals(work.destination)
+                                || "团建游戏".equals(work.destination)
+                                || "团建游戏成品".equals(work.destination)
+                                || (work.destination != null && work.destination.contains("游戏"));
                     } else {
                         matchesCategory = catKey.equals(work.destination) || cleanCat.equals(work.destination);
                     }
@@ -5020,8 +5039,34 @@ public final class MainActivity extends Activity {
             }
             currentOnlineFilteredEntries.add(work);
         }
+        int categoryTotal = 0;
+        for (OnlineWorkEntry work : onlineWorks) {
+            if (trashedIds.contains(work.id)) continue;
+            if (!WorkCategory.ALL.equals(catKey) && !"全部".equals(catKey)) {
+                boolean matchesCategory;
+                if ("待首发".equals(catKey)) {
+                    matchesCategory = (work.useCount == 0);
+                } else if ("已发1次".equals(catKey) || "已发1".equals(catKey)) {
+                    matchesCategory = (work.useCount == 1);
+                } else if ("已发2次".equals(catKey) || "已发2".equals(catKey) || "已用满".equals(catKey)) {
+                    matchesCategory = (work.useCount >= 2);
+                } else {
+                    String cleanCat = catKey.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").trim();
+                    if ("游戏".equals(cleanCat) || "团建游戏".equals(cleanCat) || cleanCat.contains("游戏")) {
+                        matchesCategory = "游戏".equals(work.destination)
+                                || "团建游戏".equals(work.destination)
+                                || "团建游戏成品".equals(work.destination)
+                                || (work.destination != null && work.destination.contains("游戏"));
+                    } else {
+                        matchesCategory = catKey.equals(work.destination) || cleanCat.equals(work.destination);
+                    }
+                }
+                if (!matchesCategory) continue;
+            }
+            categoryTotal++;
+        }
         final int keepScrollY = (contentScroll != null && !filterChanged) ? contentScroll.getScrollY() : 0;
-        renderOnlineWorksCards(currentOnlineFilteredEntries, false);
+        renderOnlineWorksCards(currentOnlineFilteredEntries, false, categoryTotal);
         if (contentScroll != null) {
             if (filterChanged) {
                 contentScroll.scrollTo(0, 0);
@@ -5051,6 +5096,10 @@ public final class MainActivity extends Activity {
     }
 
     private void renderOnlineWorksCards(List<OnlineWorkEntry> entries, boolean animate) {
+        renderOnlineWorksCards(entries, animate, entries != null ? entries.size() : 0);
+    }
+
+    private void renderOnlineWorksCards(List<OnlineWorkEntry> entries, boolean animate, int categoryTotal) {
         if (!isOnlineMode || showingTrash || showingOnlineRecycle) return;
         resetOnlineThumbScheduler();
         worksContainer.setLayoutTransition(null);   // 渲染期间一律禁用，完成后恢复真源
@@ -5058,22 +5107,57 @@ public final class MainActivity extends Activity {
         onlineCardThumbIndex.clear();   // DSH-194：旧卡片的缩略图索引一并作废
         onlineRenderGeneration++;   // 作废一切在途分帧链
         onlineAutoLoadingMore = false;
-        scannedCountText.setText(String.valueOf(entries.size()));
-        headingText.setText("");
+        boolean hasFilter = !selectedSeasons.isEmpty() || !selectedFlowTypes.isEmpty()
+                || (searchQuery != null && !searchQuery.trim().isEmpty());
+        if (hasFilter && categoryTotal > 0) {
+            scannedCountText.setText(entries.size() + "/" + categoryTotal);
+            headingText.setText("已筛选 " + entries.size() + " / 分类共 " + categoryTotal);
+        } else {
+            scannedCountText.setText(String.valueOf(entries.size()));
+            headingText.setText("");
+        }
 
         if (entries.isEmpty()) {
+            LinearLayout emptyCard = new LinearLayout(this);
+            emptyCard.setOrientation(LinearLayout.VERTICAL);
+            emptyCard.setGravity(Gravity.CENTER);
+            emptyCard.setPadding(dp(16), dp(26), dp(16), dp(26));
+            emptyCard.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 18));
+
             String emptyMsg;
-            if (searchQuery != null && !searchQuery.trim().isEmpty()) {
-                emptyMsg = "电脑在线相册未找到匹配「" + searchQuery.trim() + "」的作品\n请尝试切换分类或搜索其他目的地";
+            if (hasFilter) {
+                emptyMsg = categoryTotal > 0
+                        ? "当前筛选条件下暂无作品\n当前分类共有 " + categoryTotal + " 套作品，已启用筛选未命中"
+                        : "当前筛选条件下暂无作品";
             } else {
                 emptyMsg = "当前电脑分类暂无作品";
             }
             TextView empty = text(emptyMsg, 14, false);
             empty.setGravity(Gravity.CENTER);
             empty.setTextColor(ThemePalette.getTextMuted(MainActivity.this));
-            empty.setPadding(dp(14), dp(28), dp(14), dp(28));
-            empty.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 18));
-            worksContainer.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            emptyCard.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+
+            if (hasFilter) {
+                Button clearFilterBtn = smallButton("清空筛选", true);
+                clearFilterBtn.setOnClickListener(v -> {
+                    selectedSeasons.clear();
+                    selectedFlowTypes.clear();
+                    searchQuery = "";
+                    if (searchInput != null) searchInput.setText("");
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .remove(PREF_ONLINE_FILTER_SEASONS)
+                            .remove(PREF_ONLINE_FILTER_FLOWS)
+                            .apply();
+                    updateFilterButtonStyle();
+                    applyOnlineCategoryFilter(selectedOnlineCategory);
+                    toast("已清空筛选条件");
+                });
+                LinearLayout.LayoutParams cfLp = new LinearLayout.LayoutParams(-2, dp(38));
+                cfLp.topMargin = dp(14);
+                emptyCard.addView(clearFilterBtn, cfLp);
+            }
+
+            worksContainer.addView(emptyCard, new LinearLayout.LayoutParams(-1, -2));
             renderedOnlineCardCount = 0;
             worksContainer.setLayoutTransition(worksContainerTransition);
             return;
@@ -7062,7 +7146,19 @@ public final class MainActivity extends Activity {
                                                 }
                                             } else {
                                                 String errMsg = (result != null && result.error != null && !result.error.isEmpty()) ? result.error : "删除失败";
-                                                toast(errMsg);
+                                                if (result != null && result.remainingImages != null && !result.remainingImages.isEmpty()
+                                                        && !result.remainingImages.equals(mutableImages)) {
+                                                    mutableImages.clear();
+                                                    mutableImages.addAll(result.remainingImages);
+                                                    syncOnlineWorkImageDeleted(workId, mutableImages);
+                                                    if (currentIndex[0] >= mutableImages.size()) {
+                                                        currentIndex[0] = Math.max(0, mutableImages.size() - 1);
+                                                    }
+                                                    renderHolder[0].run();
+                                                    toast("图片列表已同步更新（" + errMsg + "）");
+                                                } else {
+                                                    toast(errMsg);
+                                                }
                                             }
                                         }
                                         @Override public void onError(Exception error) {
@@ -7285,12 +7381,16 @@ public final class MainActivity extends Activity {
             }
         }
 
-        // Level 2 rounded dark panel (#1C1C1E)
-        LinearLayout sheet = new LinearLayout(host);
+        // Level 2 rounded dark panel (#1C1C1E) wrapped in ScrollView so IME never clips input/send
+        final ScrollView sheetScroll = new ScrollView(host);
+        sheetScroll.setVerticalScrollBarEnabled(false);
+        sheetScroll.setFillViewport(false);
+        final LinearLayout sheet = new LinearLayout(host);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setBackground(aiRound(host, Color.rgb(28, 28, 30), 22));
-        int safeNavBottom = Math.max(aiDp(host, 22), ScreenInsets.getNavigationBarHeight(host) + aiDp(host, 12));
+        final int safeNavBottom = Math.max(aiDp(host, 22), ScreenInsets.getNavigationBarHeight(host) + aiDp(host, 12));
         sheet.setPadding(aiDp(host, 16), aiDp(host, 10), aiDp(host, 16), safeNavBottom);
+        sheetScroll.addView(sheet, new FrameLayout.LayoutParams(-1, -2));
 
         View handle = new View(host);
         handle.setBackground(aiRound(host, Color.rgb(110, 110, 115), 4));
@@ -7370,7 +7470,32 @@ public final class MainActivity extends Activity {
         foot.addView(sendBtn, sLp);
         sheet.addView(foot, footLp);
 
-        outer.addView(sheet, new LinearLayout.LayoutParams(-1, -2));
+        outer.addView(sheetScroll, new LinearLayout.LayoutParams(-1, -2));
+        if (Build.VERSION.SDK_INT >= 20) {
+            outer.setOnApplyWindowInsetsListener((v, insets) -> {
+                int imeBottom = 0;
+                int navBottom = ScreenInsets.getNavigationBarHeight(host);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets imeInsets = insets.getInsets(android.view.WindowInsets.Type.ime());
+                    android.graphics.Insets navInsets = insets.getInsets(android.view.WindowInsets.Type.navigationBars());
+                    imeBottom = imeInsets.bottom;
+                    navBottom = Math.max(navBottom, navInsets.bottom);
+                } else {
+                    imeBottom = insets.getSystemWindowInsetBottom();
+                }
+                boolean imeOpen = imeBottom > navBottom + aiDp(host, 40);
+                outer.setPadding(0, 0, 0, Math.max(0, imeBottom));
+                LinearLayout.LayoutParams prevLp = imeOpen
+                        ? new LinearLayout.LayoutParams(-1, aiDp(host, 56), 0f)
+                        : new LinearLayout.LayoutParams(-1, 0, 1.0f);
+                previewZone.setLayoutParams(prevLp);
+                sheet.setPadding(aiDp(host, 16), aiDp(host, 10), aiDp(host, 16), imeOpen ? aiDp(host, 10) : safeNavBottom);
+                if (imeOpen) {
+                    sheetScroll.post(() -> sheetScroll.fullScroll(View.FOCUS_DOWN));
+                }
+                return insets;
+            });
+        }
         sheetDlg.setContentView(outer);
 
         final java.util.Set<String> selectedPrompts = new java.util.LinkedHashSet<>();
@@ -7504,23 +7629,36 @@ public final class MainActivity extends Activity {
         });
         previewZone.setOnClickListener(v -> sheetDlg.dismiss());
 
-        client.fetchAiEditPresets(new OnlineGalleryClient.Callback<org.json.JSONObject>() {
-            @Override public void onSuccess(org.json.JSONObject r) {
-                if (!sheetDlg.isShowing() || r == null) return;
-                presetList[0] = r.optJSONArray("presets") != null ? r.optJSONArray("presets") : new org.json.JSONArray();
-                instantSendFlag[0] = r.optBoolean("instantSend", false);
-                instantToggle.setText(instantSendFlag[0] ? "默认单张 · 单键直发 ✓" : "默认单张 · 点击填入");
-                org.json.JSONObject gw = r.optJSONObject("gateway");
-                String gwStatus = gw != null && gw.optBoolean("online")
-                        ? ("GPT Image · " + gw.optString("route") + " · P" + pageIndex)
-                        : ("本机网关离线 · P" + pageIndex);
-                routeInfo.setText(gwStatus);
-                renderChips[0].run();
-            }
-            @Override public void onError(Exception e) {
-                if (sheetDlg.isShowing()) routeInfo.setText("无法连接电脑改图服务 · " + e.getMessage());
-            }
-        });
+        final Runnable[] loadPresetsHolder = new Runnable[1];
+        loadPresetsHolder[0] = () -> {
+            routeInfo.setText("GPT Image · 探测本机路由中… · P" + pageIndex);
+            routeInfo.setTextColor(Color.rgb(170, 175, 185));
+            routeInfo.setOnClickListener(null);
+            client.fetchAiEditPresets(new OnlineGalleryClient.Callback<org.json.JSONObject>() {
+                @Override public void onSuccess(org.json.JSONObject r) {
+                    if (!sheetDlg.isShowing() || r == null) return;
+                    presetList[0] = r.optJSONArray("presets") != null ? r.optJSONArray("presets") : new org.json.JSONArray();
+                    instantSendFlag[0] = r.optBoolean("instantSend", false);
+                    instantToggle.setText(instantSendFlag[0] ? "默认单张 · 单键直发 ✓" : "默认单张 · 点击填入");
+                    org.json.JSONObject gw = r.optJSONObject("gateway");
+                    String gwStatus = gw != null && gw.optBoolean("online")
+                            ? ("GPT Image · " + gw.optString("route") + " · P" + pageIndex)
+                            : ("本机网关离线 · P" + pageIndex);
+                    routeInfo.setText(gwStatus);
+                    routeInfo.setTextColor(Color.rgb(170, 175, 185));
+                    routeInfo.setOnClickListener(null);
+                    renderChips[0].run();
+                }
+                @Override public void onError(Exception e) {
+                    if (sheetDlg.isShowing()) {
+                        routeInfo.setText("无法连接电脑改图服务（点此重试）· " + e.getMessage());
+                        routeInfo.setTextColor(Color.rgb(255, 175, 130));
+                        routeInfo.setOnClickListener(v -> loadPresetsHolder[0].run());
+                    }
+                }
+            });
+        };
+        loadPresetsHolder[0].run();
 
         if (sheetDlg.getWindow() != null) {
             sheetDlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -7556,6 +7694,9 @@ public final class MainActivity extends Activity {
         backBtn.setText("‹");
         backBtn.setTextSize(20);
         backBtn.setTextColor(Color.WHITE);
+        backBtn.setPadding(0, 0, 0, 0);
+        backBtn.setIncludeFontPadding(false);
+        backBtn.setGravity(Gravity.CENTER);
         backBtn.setBackground(aiRound(host, Color.rgb(36, 36, 40), 10));
         top.addView(backBtn, new LinearLayout.LayoutParams(aiDp(host, 40), aiDp(host, 36)));
 
@@ -7567,6 +7708,7 @@ public final class MainActivity extends Activity {
         final TextView hdrSub = aiText(host, workTitle + " · P" + pageIndex + " · 加载会话中…", 11, false);
         hdrSub.setTextColor(Color.rgb(165, 170, 180));
         hdrSub.setSingleLine(true);
+        hdrSub.setEllipsize(TextUtils.TruncateAt.END);
         titleCol.addView(hdrMain);
         titleCol.addView(hdrSub);
         top.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -7605,6 +7747,7 @@ public final class MainActivity extends Activity {
         followInput.setTextColor(Color.WHITE);
         followInput.setTextSize(14);
         followInput.setMinLines(2);
+        followInput.setMaxLines(4);
         followInput.setBackground(aiRound(host, Color.rgb(40, 40, 44), 10));
         followInput.setPadding(aiDp(host, 10), aiDp(host, 8), aiDp(host, 10), aiDp(host, 8));
         footer.addView(followInput);
@@ -7641,6 +7784,22 @@ public final class MainActivity extends Activity {
         cfLp.topMargin = aiDp(host, 8);
         footer.addView(confirmBtn, cfLp);
         root.addView(footer);
+
+        if (Build.VERSION.SDK_INT >= 20) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                int bottomInset = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets ime = insets.getInsets(android.view.WindowInsets.Type.ime());
+                    android.graphics.Insets nav = insets.getInsets(android.view.WindowInsets.Type.navigationBars());
+                    bottomInset = Math.max(ime.bottom, nav.bottom);
+                } else {
+                    bottomInset = insets.getSystemWindowInsetBottom();
+                }
+                root.setPadding(aiDp(host, 12), chatSafeTop, aiDp(host, 12), Math.max(chatSafeBottom, bottomInset + aiDp(host, 8)));
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                return insets;
+            });
+        }
 
         chatDlg.setContentView(root);
         if (chatDlg.getWindow() != null) {
@@ -7784,9 +7943,45 @@ public final class MainActivity extends Activity {
             hdrSub.setText(workTitle + " · P" + pageIndex + " · " + s.optString("revisionLabel", "正式原版"));
             org.json.JSONArray msgs = s.optJSONArray("messages");
             if (msgs == null || msgs.length() == 0) {
-                TextView empty = aiText(host, "当前图片 P" + pageIndex + " 的独立会话。输入修改要求开始。", 12, false);
-                empty.setTextColor(Color.GRAY);
-                thread.addView(empty);
+                LinearLayout baseCard = new LinearLayout(host);
+                baseCard.setOrientation(LinearLayout.VERTICAL);
+                baseCard.setBackground(aiRound(host, Color.rgb(26, 28, 34), 12));
+                baseCard.setPadding(aiDp(host, 12), aiDp(host, 10), aiDp(host, 12), aiDp(host, 10));
+                String baseLabel = activeFileName[0].isEmpty()
+                        ? ("当前正式原图 · P" + pageIndex)
+                        : ("当前正式原图 · P" + pageIndex + " · " + activeFileName[0]);
+                TextView baseTitle = aiText(host, baseLabel, 12, true);
+                baseTitle.setTextColor(Color.rgb(220, 230, 245));
+                baseCard.addView(baseTitle);
+
+                final ImageView baseThumb = new ImageView(host);
+                baseThumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                baseThumb.setBackground(aiRound(host, Color.rgb(16, 16, 20), 8));
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(-1, aiDp(host, 200));
+                bLp.topMargin = aiDp(host, 8);
+                bLp.bottomMargin = aiDp(host, 8);
+                baseCard.addView(baseThumb, bLp);
+
+                String tokenToLoad = !currentActiveToken[0].isEmpty() ? currentActiveToken[0] : activeFileName[0];
+                Bitmap cachedFull = THUMBNAIL_CACHE.get("online:full:" + workId + ":" + tokenToLoad);
+                Bitmap cachedPrev = cachedFull != null ? cachedFull : THUMBNAIL_CACHE.get("online:" + workId + ":" + tokenToLoad);
+                if (cachedPrev != null && !cachedPrev.isRecycled()) {
+                    baseThumb.setImageBitmap(cachedPrev);
+                } else if (!tokenToLoad.isEmpty()) {
+                    client.loadThumbnail(workId, tokenToLoad, new OnlineGalleryClient.Callback<Bitmap>() {
+                        @Override public void onSuccess(Bitmap b) {
+                            if (chatDlg.isShowing() && b != null && !b.isRecycled()) baseThumb.setImageBitmap(b);
+                        }
+                        @Override public void onError(Exception e) {}
+                    });
+                }
+
+                TextView empty = aiText(host, "这是当前生效的正式图片。输入修改要求后发送，未确认替换前不会改动正式版本。", 11, false);
+                empty.setTextColor(Color.rgb(160, 166, 178));
+                baseCard.addView(empty);
+                LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+                cardLp.bottomMargin = aiDp(host, 8);
+                thread.addView(baseCard, cardLp);
             } else {
                 for (int i = 0; i < msgs.length(); i++) {
                     org.json.JSONObject m = msgs.optJSONObject(i);
@@ -7963,8 +8158,19 @@ public final class MainActivity extends Activity {
                                     return;
                                 }
                                 String newToken = res.optString("newImageToken", "");
+                                String newFileOnly = res.optString("newFile", "");
+                                String oldToken = currentActiveToken[0];
+                                String oldFile = activeFileName[0];
                                 currentActiveToken[0] = newToken;
+                                THUMBNAIL_CACHE.remove("online:" + workId + ":" + oldToken);
+                                THUMBNAIL_CACHE.remove("online:full:" + workId + ":" + oldToken);
+                                THUMBNAIL_CACHE.remove("online:" + workId + ":" + oldFile);
+                                THUMBNAIL_CACHE.remove("online:full:" + workId + ":" + oldFile);
                                 THUMBNAIL_CACHE.evictAll();
+                                client.invalidateImageDiskCache(workId, oldToken);
+                                client.invalidateImageDiskCache(workId, oldFile);
+                                if (!newToken.isEmpty()) client.invalidateImageDiskCache(workId, newToken);
+                                if (!newFileOnly.isEmpty()) client.invalidateImageDiskCache(workId, newFileOnly);
                                 if (isLocalStaging && confirmCallback != null) {
                                     client.loadAiEditCandidateBitmap(curSessId, pickedCandId, new OnlineGalleryClient.Callback<Bitmap>() {
                                         @Override public void onSuccess(Bitmap editedBmp) {
@@ -8169,17 +8375,19 @@ public final class MainActivity extends Activity {
                 }
                 int newCount = old.useCount + 1;
                 int remaining = Math.max(0, old.remainingUses - 1);
-                long firstShared = old.firstSharedAtMs > 0 ? old.firstSharedAtMs : System.currentTimeMillis();
+                long nowMs = System.currentTimeMillis();
+                long firstShared = old.firstSharedAtMs > 0 ? old.firstSharedAtMs : nowMs;
                 long exp = 0L;
                 updatedEntry = new OnlineWorkEntry(
                         old.id, old.title, old.destination, old.stage,
                         newCount, old.maxUses, true, remaining,
                         newCount >= 2 ? "已发送" : "已发1次",
                         old.images, old.imageCount, old.copyText, old.hasCopyText,
-                        newDispatched, System.currentTimeMillis(), old.garbage, old.garbageRemark,
-                        old.path, firstShared, exp, getDeviceName(), newVers,
+                        newDispatched, nowMs, old.garbage, old.garbageRemark,
+                        old.path, firstShared, exp, nowMs, getDeviceName(), newVers,
                         old.season, old.flowType, old.tags, old.sourceImages, old.sourceNames,
-                        old.hasSourceCompare, old.maxSimilarity, old.similarityTag
+                        old.hasSourceCompare, old.maxSimilarity, old.similarityTag,
+                        old.pipelineBadge, old.formattedDate, old.imageCountText
                 );
                 updatedEntry.videoFilename = old.videoFilename;
                 updatedEntry.livePhotos = old.livePhotos;
@@ -8233,7 +8441,9 @@ public final class MainActivity extends Activity {
             }
 
             @Override
-            public void onError(Exception error) {}
+            public void onError(Exception error) {
+                toast("同步电脑使用记录失败: " + (error != null && error.getMessage() != null ? error.getMessage() : "请检查电脑连接或设备审批"));
+            }
         });
 
         if (!work.videoFilename.isEmpty()) {
@@ -8478,7 +8688,8 @@ public final class MainActivity extends Activity {
                 if (dispatchTag != null && !newDispatched.contains(dispatchTag)) {
                     newDispatched.add(dispatchTag);
                 }
-                long finalFirstShared = (firstSharedAtMs > 0) ? firstSharedAtMs : (old.firstSharedAtMs > 0 ? old.firstSharedAtMs : System.currentTimeMillis());
+                long nowMs = System.currentTimeMillis();
+                long finalFirstShared = (firstSharedAtMs > 0) ? firstSharedAtMs : (old.firstSharedAtMs > 0 ? old.firstSharedAtMs : nowMs);
                 long finalExpire = 0L;
                 String finalOrigin = (originDevice != null && !originDevice.isEmpty()) ? originDevice : old.originDevice;
                 OnlineWorkEntry updated = new OnlineWorkEntry(
@@ -8486,10 +8697,11 @@ public final class MainActivity extends Activity {
                         newCount, old.maxUses, true, remainingUses,
                         newCount >= 2 ? "已发送" : "已发1次",
                         old.images, old.imageCount, old.copyText, old.hasCopyText,
-                        newDispatched, System.currentTimeMillis(), old.garbage, old.garbageRemark,
-                        old.path, finalFirstShared, finalExpire, finalOrigin, old.dispatchedVersions,
+                        newDispatched, nowMs, old.garbage, old.garbageRemark,
+                        old.path, finalFirstShared, finalExpire, nowMs, finalOrigin, old.dispatchedVersions,
                         old.season, old.flowType, old.tags, old.sourceImages, old.sourceNames,
-                        old.hasSourceCompare, old.maxSimilarity, old.similarityTag
+                        old.hasSourceCompare, old.maxSimilarity, old.similarityTag,
+                        old.pipelineBadge, old.formattedDate, old.imageCountText
                 );
                 onlineWorks.remove(i);
                 updated.videoFilename = old.videoFilename;
@@ -8513,9 +8725,10 @@ public final class MainActivity extends Activity {
                         old.useCount, old.maxUses, old.used, old.remainingUses,
                         old.statusLabel, newImgs, newImgs.size(), old.copyText, old.hasCopyText,
                         old.dispatchedTo, old.updatedAt, old.garbage, old.garbageRemark,
-                        old.path, old.firstSharedAtMs, old.expireAtMs, old.originDevice, old.dispatchedVersions,
+                        old.path, old.firstSharedAtMs, old.expireAtMs, old.lastUsedAtMs, old.originDevice, old.dispatchedVersions,
                         old.season, old.flowType, old.tags, old.sourceImages, old.sourceNames,
-                        old.hasSourceCompare, old.maxSimilarity, old.similarityTag
+                        old.hasSourceCompare, old.maxSimilarity, old.similarityTag,
+                        old.pipelineBadge, old.formattedDate, old.imageCountText
                 );
                 updated.videoFilename = old.videoFilename;
                 updated.livePhotos = old.livePhotos;
@@ -8550,9 +8763,10 @@ public final class MainActivity extends Activity {
                         old.useCount, old.maxUses, old.used, old.remainingUses,
                         old.statusLabel, newImgs, newImgs.size(), old.copyText, old.hasCopyText,
                         old.dispatchedTo, old.updatedAt, old.garbage, old.garbageRemark,
-                        old.path, old.firstSharedAtMs, old.expireAtMs, old.originDevice, old.dispatchedVersions,
+                        old.path, old.firstSharedAtMs, old.expireAtMs, old.lastUsedAtMs, old.originDevice, old.dispatchedVersions,
                         old.season, old.flowType, old.tags, newSourceImages, newSourceNames,
-                        hasRemainingSource, old.maxSimilarity, old.similarityTag
+                        hasRemainingSource, old.maxSimilarity, old.similarityTag,
+                        old.pipelineBadge, old.formattedDate, newImgs.size() + "图"
                 );
                 updated.videoFilename = old.videoFilename;
                 updated.livePhotos = old.livePhotos;

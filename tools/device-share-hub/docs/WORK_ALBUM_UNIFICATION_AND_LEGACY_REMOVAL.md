@@ -115,3 +115,42 @@ Windows 文件资源管理器
 - PC Bridge 最近状态报告 **offline**，无法通过云端事实证明电脑上 A/B/C 的具体安装位置、运行进程和清理范围。**此 MD 仅登记需求，不等于已分派或执行本地开发。**
 
 下一步：本地 PC 上线后由已授权 AI 按 P0-A 只读盘点开始。旧应用删除阶段必须等 P0-C 的真实功能验收和备份门禁达标。
+
+---
+
+## 6. 本机实测盘点、SendTo 迁移与安全卸载清单（2026-12-04）
+
+> **严格禁令**：本轮**未卸载任何旧程序、未删除旧快捷方式或开机启动项**；仅完成 P0-A 只读盘点、P0-B `SendTo -> 工作相册` 接线与 P0-C 首轮实测，以及 P1 前置安全卸载白名单。
+
+### 6.1 P0-A Windows A/B/C 本机入口与进程盘点（实测）
+
+| 角色 | 路径 / 入口 | 体量 / 哈希 / 启动方式 | 当前运行状态 / 归属 |
+|---|---|---|---|
+| **C 唯一主应用（当前常驻）** | `C:\Users\z\AppData\Local\Programs\DeviceShareHub\OnlineGallery-0.1.3` (`runtime\pythonw.exe` + `scripts\online_gallery_supervisor.py` + `scripts\gallery_desktop.py --serve`) | 目录 `142,962,153` bytes；Startup：`OnlineGallery-Supervisor.vbs` | **运行中**：PID `6016`（supervisor）+ PID `40416`（`--serve`，固定监听 `:45835`） |
+| **旧安装 0.1.1（桌面旧入口）** | `C:\Users\z\AppData\Local\Programs\DeviceShareHub\OnlineGallery-0.1.1`；桌面 `电脑在线相册.lnk` 指向 `OnlineGallery-0.1.1\runtime\pythonw.exe` + `src\gallery_desktop.py` | 目录 `87,458,623` bytes | 磁盘残留，非当前 `:45835` 守护源 |
+| **旧安装 0.1.0** | `C:\Users\z\AppData\Local\Programs\DeviceShareHub\OnlineGallery-0.1.0` | 目录 `48,475,670` bytes | 磁盘历史残留 |
+| **B 旧收发中控 EXE（SendTo 旧入口）** | `D:\江湖有旅人\工具和软件\团队工作台\模块\05-手机相册与设备授权\windows-native\out\文件收发中控-Windows-V4.3.35.exe`；`shell:sendto\发送到相册设备.lnk`（参数 `--send-to-picker`） | `7,619,584` bytes；`sha256: 71d9627c53a2afa46b5a19dae3c192444a25014c873a3b2009742d3b72d2fa38` | 独立 C++ Win32 原生收发器（非当前 `:45835` 守护进程） |
+| **桌面「其他」旧仓库脚本快捷方式** | `C:\Users\z\Desktop\其他\【在线相册】一键强力重启.lnk`、`【在线相册】控制台与启动器.lnk`、`在线相册-开机自启.lnk`、`在线相册-状态.lnk` | 指向旧路径 `D:\AICode\AI\repos\team-video-workflow\tools\device-share-hub\scripts\*.cmd` | 已过时仓库路径 |
+| **独立无关项目（严禁误删）** | `Startup\文件分发工作台（稳定版）.lnk` -> `D:\AICode\工具开发\projects\teambuilding-distribution-app-stable\start-stable.vbs`（`start-stable.ps1`，监听 `:4348` Electron） | 独立工作台应用 | **非 DeviceShareHub**，卸载清单绝对排除 |
+
+### 6.2 P0-B / P0-C `发送到 → 工作相册` 接线与真机验证
+
+- **源码实现**（`scripts/gallery_desktop.py`）：新增 `--send-to` CLI 入口、`fetch_online_send_targets`、`fetch_admin_csrf`、`dispatch_send_to_transfer` 与 `send_to_picker` 在线设备选择弹窗，复用 `:45835` `/api/admin/devices` 与 `/api/admin/transfers` LAN 传输队列，取消不发送、无在线设备清晰提示。
+- **SendTo 入口注册**：已创建 `C:\Users\z\AppData\Roaming\Microsoft\Windows\SendTo\发送到工作相册.lnk` → `OnlineGallery-0.1.3\runtime\pythonw.exe "OnlineGallery-0.1.3\scripts\gallery_desktop.py" --send-to`（旧 `发送到相册设备.lnk` 暂保留）。
+- **单测与真机传输实测**：
+  - `pytest`: `scripts/tests/test_wa20261203_fixes.py::test_gallery_desktop_send_to_helpers` PASSED。
+  - 真机实测：通过 `dispatch_send_to_transfer` 向在线设备 Redmi 13C（`android-5a49191b97f8e3f8`, `192.168.1.200:45833`）真实下发文件任务 `tx-17dc4cd5ee80`（`TEST_WA20261203_SENDTO.png`），`status: "completed"`（`160/160 bytes`），`admin-events.jsonl` 已留痕。
+  - 待补 P0-C 矩阵项：Win11 经典/新右键菜单多文件+文件夹混选、中英长路径、多设备并发与取消/断网回归，以及 Windows 正式安装包构建。
+
+### 6.3 P1 安全卸载与清理白名单（未执行，需用户批准且 P0-C 全绿后执行）
+
+1. **允许清理（旧版与过时快捷方式，不影响共享数据 `%LOCALAPPDATA%\DeviceShareHub\Gallery\` 与 `OnlineGallery-0.1.3`）**：
+   - 备份后移除：`OnlineGallery-0.1.0`（46.2 MB）、`OnlineGallery-0.1.1`（83.4 MB）
+   - 替换桌面快捷方式：`Desktop\电脑在线相册.lnk` 改指 `OnlineGallery-0.1.3\scripts\gallery_desktop.py`
+   - 替换 `SendTo` 旧项：确认新入口多场景验收后移除 `shell:sendto\发送到相册设备.lnk`
+   - 清理 `Desktop\其他\` 下 4 个指向旧 `team-video-workflow` 仓库的 `.lnk`
+   - 旧 `文件收发中控-Windows-V4.3.35.exe`：先保留冷备压缩包再移出 `windows-native\out\`
+2. **严禁删除（硬保护清单）**：
+   - `%LOCALAPPDATA%\Programs\DeviceShareHub\OnlineGallery-0.1.3\` 及 `Startup\OnlineGallery-Supervisor.vbs`
+   - `%LOCALAPPDATA%\DeviceShareHub\Gallery\`（`authorized-devices.json`、`settings.json`、`ai_edit_sessions\`、`logs\` 等唯一业务状态目录）
+   - `Startup\文件分发工作台（稳定版）.lnk`（端口 `4348`，独立 Electron 工作台）与 `D:\江湖有旅人\03-生产车间\` 业务成品库

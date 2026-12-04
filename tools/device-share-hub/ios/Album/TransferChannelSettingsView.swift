@@ -73,6 +73,18 @@ final class TransferChannelSettingsView: UIViewController {
         if candidates.isEmpty { _ = row(actual,[label("所有通道均已关闭，无法传送文件。")]); return }
         let chips = candidates.enumerated().flatMap { i,ch -> [UIView] in let chip = label(" " + name(ch) + " ",12); chip.backgroundColor = AppColors.sharedBackground; chip.layer.cornerRadius = 7; chip.clipsToBounds = true; return i == 0 ? [chip] : [label("→",12),chip] }; _ = row(actual,chips + [UIView()]); let idx = strategies.firstIndex(of: strategy) ?? 0
         _ = row(actual,[label(idx > 0 && !Pref.isEnabled(channels[idx-1]) ? "已选优先通道关闭，自动跳过，保留原选择。" : "按当前策略尝试已启用的通道，不代表已经连接。",13)])
+        let pcGroup = group("电脑相册连接")
+        let currentBase = OnlineGalleryClient.shared.resolveBaseUrl()
+        _ = row(pcGroup, [label("当前地址：" + (currentBase.isEmpty ? "自动发现中" : currentBase), 13)])
+        _ = row(pcGroup, [button("设置 / 探测电脑地址  ›", "设置或探测电脑在线相册地址") { [weak self] in
+            guard let self = self else { return }
+            let vc = ServerAddressSettingsViewController()
+            if let nav = self.navigationController {
+                nav.pushViewController(vc, animated: true)
+            } else {
+                self.present(UINavigationController(rootViewController: vc), animated: true)
+            }
+        }])
     }
     private func addOrder(_ group: UIStackView) {
         let order = Pref.autoOrder

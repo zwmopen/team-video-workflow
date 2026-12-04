@@ -19,6 +19,7 @@ public final class LanDiscovery {
     private let workQueue = DispatchQueue(label: "com.zwm.gallery.landiscovery", qos: .utility)
     private var isRunning = false
     private var isProbing = false
+    private var probeWaiters: [(String?) -> Void] = []
     private let stateLock = NSLock()
 
     private var generation: UInt64 = 0
@@ -63,9 +64,14 @@ public final class LanDiscovery {
     /// 发广播 + 收**单播**回信不需要任何权限，因此这条路在所有侧载方式下都成立。
     public func probeBeacon(timeout: TimeInterval = 2.5, completion: @escaping (String?) -> Void) {
         stateLock.lock()
-        if isProbing || !TransferChannelPreferences.isEnabled(.lan) {
+        guard TransferChannelPreferences.isEnabled(.lan) else {
             stateLock.unlock()
-            completion(nil)
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        probeWaiters.append(completion)
+        if isProbing {
+            stateLock.unlock()
             return
         }
         let ticket = generation
@@ -75,14 +81,19 @@ public final class LanDiscovery {
         workQueue.async { [weak self] in
             guard let self = self else { return }
             let found = self.sendProbeAndWait(timeout: TransferChannelPreferences.configuredTimeout(for: .lan) ?? timeout, ticket: ticket)
-            self.stateLock.lock()
-            self.isProbing = false
-            self.stateLock.unlock()
-
-            if let url = found, self.permitted(ticket) {
+            let resolved = self.permitted(ticket) ? found : nil
+            if let url = resolved {
                 OnlineGalleryClient.shared.applyDiscoveredBaseUrl(url)
             }
-            DispatchQueue.main.async { completion(self.permitted(ticket) ? found : nil) }
+            self.stateLock.lock()
+            self.isProbing = false
+            let waiters = self.probeWaiters
+            self.probeWaiters.removeAll()
+            self.stateLock.unlock()
+
+            DispatchQueue.main.async {
+                waiters.forEach { $0(resolved) }
+            }
         }
     }
 
