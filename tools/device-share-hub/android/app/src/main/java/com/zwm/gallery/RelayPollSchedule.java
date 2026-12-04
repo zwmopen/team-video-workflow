@@ -6,14 +6,14 @@ final class RelayPollSchedule {
     private boolean peerWakePending;
 
     boolean heartbeat(long now, boolean socket) {
-        if (!due(heartbeatAt, now, socket ? 60_000 : 12_000)) return false;
+        if (!due(heartbeatAt, now, socket ? 300_000 : 90_000)) return false;
         heartbeatAt = now;
         return true;
     }
 
     boolean peers(long now, boolean socket, boolean wake, boolean busy) {
         peerWakePending |= wake;
-        if (busy || (!due(peersAt, now, socket ? 15_000 : 1_500)
+        if (busy || (!due(peersAt, now, socket ? 300_000 : 30_000)
                 && !(peerWakePending && due(peersAt, now, 300)))) return false;
         peersAt = now;
         peerWakePending = false;
@@ -21,7 +21,7 @@ final class RelayPollSchedule {
     }
 
     boolean inbox(long now, boolean socket, boolean wake) {
-        if (!wake && !due(inboxAt, now, socket ? 45_000 : 8_000)) return false;
+        if (!wake && !due(inboxAt, now, socket ? 300_000 : 60_000)) return false;
         inboxAt = now;
         return true;
     }
@@ -32,7 +32,7 @@ final class RelayPollSchedule {
     }
 
     static long backoff(int failures) {
-        return Math.min(60_000L, 5_000L << Math.min(4, failures));
+        return Math.min(900_000L, 15_000L << Math.min(6, failures));
     }
 
     private static boolean due(long last, long now, long interval) {

@@ -46,14 +46,17 @@ public final class RemoteRelayPresence {
         try {
             while (active && worker == owner && !owner.isInterrupted() && service.isServiceRunning()) {
                 try {
-                    if (!RemoteRelayProfile.isEnrolled(service)) {
+                    boolean remoteActive = RemoteRelayProfile.isEnrolled(service)
+                            && (RemoteRelayProfile.isChannelEnabled(service, RemoteRelayProfile.Channel.P2P)
+                                || RemoteRelayProfile.isChannelEnabled(service, RemoteRelayProfile.Channel.R2));
+                    if (!remoteActive) {
                         if (events != null) events.cancel();
                         events = null;
                         session = null;
                         if (receiver != null) receiver.cancel();
                         receiver = null;
                         cadence = new RelayPollSchedule();
-                        Thread.sleep(6_000);
+                        Thread.sleep(RemoteRelayProfile.isEnrolled(service) ? 60_000 : 12_000);
                         continue;
                     }
                     RemoteRelayClient.Session latest = RemoteRelayClient.ensureSession(service);

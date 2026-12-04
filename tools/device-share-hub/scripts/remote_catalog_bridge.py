@@ -267,10 +267,15 @@ class RemoteCatalogBridge:
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0
         self._last_synced_revision: int = -1
-        self._uploaded_thumbs: set[str] = set()
+        self._uploaded_thumbs_path = state_dir / "uploaded_thumbs.json"
+        self._uploaded_thumbs: set[str] = self._load_uploaded_thumbs()
         self._thumb_retry_after: Dict[str, float] = {}
         self._cached_cloud_stats: Optional[Dict[str, Any]] = None
         self._cached_cloud_stats_at: float = 0.0
+        self._last_events_poll: float = -1e9
+        self._ws_connected: bool = False
+        self._backoff_until: float = 0.0
+        self._backoff_failures: int = 0
         self._last_error: str = ""
         self._stop_event = threading.Event()
         self._pull_event = threading.Event()
@@ -281,6 +286,25 @@ class RemoteCatalogBridge:
         self._socket_thread: Optional[threading.Thread] = None
         self._catalog_direct = None
         self.catalog_direct_allowed = lambda device_id: False
+
+    def _load_uploaded_thumbs(self) -> set[str]:
+        if self._uploaded_thumbs_path.is_file():
+            try:
+                data = json.loads(self._uploaded_thumbs_path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return {str(k) for k in data if k}
+            except Exception:
+                pass
+        return set()
+
+    def _save_uploaded_thumbs(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._uploaded_thumbs_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(self._uploaded_thumbs)[-2500:], ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._uploaded_thumbs_path)
+        except Exception:
+            pass
 
     def _load_or_init_identity(self) -> Tuple[ec.EllipticCurvePrivateKey, Dict[str, str], str, str, int]:
         if self.admin_path.is_file():
@@ -442,9 +466,15 @@ class RemoteCatalogBridge:
         req = urllib.request.Request(f"{self.endpoint}{path}", data=body_bytes, headers=hdrs, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                self._backoff_failures = 0
                 return resp.status, dict(resp.headers), resp.read()
         except urllib.error.HTTPError as he:
-            return he.code, dict(he.headers), he.read()
+            body = he.read()
+            if he.code in (429, 503):
+                delay = min(900.0, 60.0 * (2 ** min(4, self._backoff_failures)))
+                self._backoff_failures += 1
+                self._backoff_until = max(self._backoff_until, time.monotonic() + delay)
+            return he.code, dict(he.headers), body
 
     def ensure_session(self) -> str:
         with self._session_lock:
@@ -585,15 +615,19 @@ class RemoteCatalogBridge:
             self._prewarm_catalog_covers(token, works)
 
         if self.mark_work_used_fn:
-            st, _, ev_raw = self._http("/v1/catalog/events", method="GET", token=token)
-            if st == 200:
-                events = json.loads(ev_raw.decode("utf-8")).get("events") or []
-                for ev in events:
-                    if ev.get("workId"):
-                        try:
-                            self.mark_work_used_fn(str(ev["workId"]), str(ev.get("platform", "remote")))
-                        except Exception:
-                            pass
+            now_mono = time.monotonic()
+            events_interval = 300.0 if self._ws_connected else 60.0
+            if (now_mono - self._last_events_poll) >= events_interval:
+                self._last_events_poll = now_mono
+                st, _, ev_raw = self._http("/v1/catalog/events", method="GET", token=token)
+                if st == 200:
+                    events = json.loads(ev_raw.decode("utf-8")).get("events") or []
+                    for ev in events:
+                        if ev.get("workId"):
+                            try:
+                                self.mark_work_used_fn(str(ev["workId"]), str(ev.get("platform", "remote")))
+                            except Exception:
+                                pass
 
     def _prewarm_catalog_covers(self, token: str, works: List[Dict[str, Any]]) -> None:
         batch = []
@@ -631,13 +665,17 @@ class RemoteCatalogBridge:
                 pass
             return key, False
 
+        uploaded_any = False
         with ThreadPoolExecutor(max_workers=4) as pool:
             for key, success in pool.map(upload, batch):
                 if success:
                     self._uploaded_thumbs.add(key)
                     self._thumb_retry_after.pop(key, None)
+                    uploaded_any = True
                 else:
-                    self._thumb_retry_after[key] = now + 60
+                    self._thumb_retry_after[key] = now + 120
+        if uploaded_any:
+            self._save_uploaded_thumbs()
 
     def _fulfill_catalog_pulls(self, token: str, works: List[Dict[str, Any]], library_root: str) -> None:
         st, _, p_raw = self._http("/v1/catalog/pulls/pending", method="GET", token=token)
@@ -792,12 +830,13 @@ class RemoteCatalogBridge:
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
-            try:
-                self.sync_once(serve_pulls=False)
-                self._last_error = ""
-            except Exception as exc:
-                self._last_error = str(exc)
-            self._stop_event.wait(4.0)
+            if time.monotonic() >= self._backoff_until:
+                try:
+                    self.sync_once(serve_pulls=False)
+                    self._last_error = ""
+                except Exception as exc:
+                    self._last_error = str(exc)
+            self._stop_event.wait(10.0)
 
     def _run_pulls(self) -> None:
         next_poll = 0.0
@@ -809,20 +848,28 @@ class RemoteCatalogBridge:
                     pending.append(self._notified_pulls.get_nowait())
                 except queue.Empty:
                     break
-            try:
-                token = self.ensure_session()
-                _, works, root = self.get_works_fn()
-                if pending:
-                    self._serve_catalog_pulls(token, works, root, pending)
-                if time.monotonic() >= next_poll:
-                    next_poll = time.monotonic() + 3.0
-                    self._fulfill_catalog_pulls(token, works, root)
-            except Exception:
-                pass  # The fallback poll picks up requests left pending during a disconnect.
-            self._pull_event.wait(max(0.1, min(3.0, next_poll - time.monotonic())) if next_poll else 3.0)
+            now_mono = time.monotonic()
+            if now_mono >= self._backoff_until:
+                try:
+                    token = self.ensure_session()
+                    _, works, root = self.get_works_fn()
+                    if pending:
+                        self._serve_catalog_pulls(token, works, root, pending)
+                    if time.monotonic() >= next_poll:
+                        fallback_interval = 180.0 if self._ws_connected else 45.0
+                        next_poll = time.monotonic() + fallback_interval
+                        self._fulfill_catalog_pulls(token, works, root)
+                except Exception:
+                    pass  # The fallback poll picks up requests left pending during a disconnect.
+            wait_sec = max(1.0, min(180.0 if self._ws_connected else 45.0, next_poll - time.monotonic())) if next_poll else 45.0
+            self._pull_event.wait(wait_sec)
 
     def _listen_for_pulls(self) -> None:
+        failures = 0
         while not self._stop_event.is_set():
+            if time.monotonic() < self._backoff_until:
+                self._stop_event.wait(min(30.0, max(1.0, self._backoff_until - time.monotonic())))
+                continue
             connection = None
             try:
                 token = self.ensure_session()
@@ -831,6 +878,8 @@ class RemoteCatalogBridge:
                     url, timeout=8, redirect_limit=0,
                     header={"Authorization": "Bearer " + token, "X-Workspace-Id": self.workspace_id},
                 )
+                self._ws_connected = True
+                failures = 0
                 self._pull_event.set()
                 expires_at = self._token_expires_at - 120
                 while not self._stop_event.is_set() and time.time() < expires_at:
@@ -844,6 +893,13 @@ class RemoteCatalogBridge:
                     event = json.loads(raw)
                     if self._catalog_direct is not None and event.get("type") == "p2p-signal":
                         self._catalog_direct.receive_offer(event)
+                    if self.mark_work_used_fn and event.get("type") == "catalog-work-used":
+                        ev = event.get("event") if isinstance(event.get("event"), dict) else event
+                        if isinstance(ev, dict) and ev.get("workId"):
+                            try:
+                                self.mark_work_used_fn(str(ev["workId"]), str(ev.get("platform", "remote")))
+                            except Exception:
+                                pass
                     pull = event.get("pull")
                     if event.get("type") == "catalog-pull-requested" and isinstance(pull, dict):
                         try:
@@ -852,8 +908,9 @@ class RemoteCatalogBridge:
                             pass  # The HTTPS poll will recover outstanding requests.
                         self._pull_event.set()
             except Exception:
-                pass  # Socket availability is independent of the HTTPS fallback.
+                failures += 1
             finally:
+                self._ws_connected = False
                 if connection is not None:
                     connection.close(timeout=0)
-            self._stop_event.wait(3.0)
+            self._stop_event.wait(min(120.0, 5.0 * (2 ** min(5, failures))))

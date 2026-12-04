@@ -12,9 +12,9 @@ public final class RelayPollScheduleTest {
             if (plan.inbox(now, true, false)) inbox++;
             if (plan.heartbeat(now, true)) heartbeat++;
         }
-        assertEquals(240, peer);
-        assertEquals(80, inbox);
-        assertEquals(60, heartbeat);
+        assertEquals(12, peer);
+        assertEquals(12, inbox);
+        assertEquals(12, heartbeat);
         assertTrue(plan.peers(3_600_000, true, true, false));
         assertTrue(plan.inbox(3_600_000, true, true));
     }
@@ -24,11 +24,11 @@ public final class RelayPollScheduleTest {
         assertTrue(plan.peers(0, true, false, false));
         assertFalse(plan.peers(1_000, false, true, true));
         assertTrue(plan.peers(1_301, true, false, false));
-        assertFalse(plan.peers(2_800, false, false, false));
-        assertTrue(plan.peers(2_801, false, false, false));
+        assertFalse(plan.peers(15_000, false, false, false));
+        assertTrue(plan.peers(31_302, false, false, false));
         assertTrue(plan.heartbeat(0, true));
-        assertTrue(plan.heartbeat(12_000, false));
-        assertEquals(5_000, RelayPollSchedule.backoff(0));
-        assertEquals(60_000, RelayPollSchedule.backoff(50));
+        assertTrue(plan.heartbeat(90_000, false));
+        assertEquals(15_000, RelayPollSchedule.backoff(0));
+        assertEquals(900_000, RelayPollSchedule.backoff(50));
     }
 }

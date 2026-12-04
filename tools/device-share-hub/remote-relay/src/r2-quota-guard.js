@@ -20,6 +20,7 @@ export const R2_PRICING_CONFIG = Object.freeze({
 
 const POLICY_KEY = "r2:policy:v1";
 const BILLING_STALE_MS = 6 * 60 * 60 * 1000;
+const POLICY_CACHE_TTL_MS = 30 * 1000;
 
 export function currentBillingPeriod(now = Date.now()) {
   return new Date(now).toISOString().slice(0, 7);
@@ -92,12 +93,15 @@ export class R2QuotaGuard {
   constructor(storage, broadcastFn = () => {}) {
     this.storage = storage;
     this.broadcast = broadcastFn;
+    this._cachedPolicy = null;
+    this._cachedPolicyAt = 0;
   }
 
   /** @param {number=} now @returns {Promise<Record<string, any>>} */
   async getPolicy(now = Date.now()) {
-    /** @type {Record<string, any> | undefined} */
-    let policy = /** @type {any} */ (await this.storage.get(POLICY_KEY));
+    let policy = (this._cachedPolicy && Math.abs(now - this._cachedPolicyAt) < POLICY_CACHE_TTL_MS)
+      ? this._cachedPolicy
+      : /** @type {any} */ (await this.storage.get(POLICY_KEY));
     if (!policy) {
       policy = {
         schemaVersion: 1,
@@ -113,6 +117,8 @@ export class R2QuotaGuard {
       };
       await this.storage.put(POLICY_KEY, policy);
     }
+    this._cachedPolicy = policy;
+    this._cachedPolicyAt = now;
     // Check if period rolled over while locked: clear lock flag, NEVER auto-enable!
     const period = currentBillingPeriod(now);
     if (policy.locked && policy.lockedPeriod && policy.lockedPeriod !== period) {
@@ -129,6 +135,8 @@ export class R2QuotaGuard {
           enabled: false,
         };
         await this.storage.put(POLICY_KEY, policy);
+        this._cachedPolicy = policy;
+        this._cachedPolicyAt = now;
       }
     }
     return policy;
@@ -173,6 +181,8 @@ export class R2QuotaGuard {
         lockedReason: `R2 ${evalRes.triggeredMetric} 已达到免费额度 80%，后端已自动停用 R2（保留 P2P 信令）`,
       };
       await this.storage.put(POLICY_KEY, updated);
+      this._cachedPolicy = updated;
+      this._cachedPolicyAt = now;
       this.broadcast({ type: "r2-policy-changed", policy: updated });
       return {
         allowed: false,
@@ -201,6 +211,8 @@ export class R2QuotaGuard {
       next.lockedAt = now;
       next.lockedReason = `R2 ${evalRes.triggeredMetric} 已达到免费额度 80%，后端已自动停用 R2`;
       await this.storage.put(POLICY_KEY, next);
+      this._cachedPolicy = next;
+      this._cachedPolicyAt = now;
       this.broadcast({ type: "r2-policy-changed", policy: next });
       return { ok: patch.enabled !== true, rejectedLock: patch.enabled === true, policy: next };
     }
@@ -232,6 +244,8 @@ export class R2QuotaGuard {
     }
 
     await this.storage.put(POLICY_KEY, next);
+    this._cachedPolicy = next;
+    this._cachedPolicyAt = now;
     this.broadcast({ type: "r2-policy-changed", policy: next });
     return { ok: true, policy: next };
   }

@@ -16,7 +16,7 @@ final class RemoteRelayPresence {
         queue.async { [weak self] in
             guard let self = self, self.timer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: .seconds(10), leeway: .seconds(2))
+            timer.schedule(deadline: .now(), repeating: .seconds(120), leeway: .seconds(10))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
@@ -32,7 +32,8 @@ final class RemoteRelayPresence {
     }
 
     private func tick() {
-        guard let profile = RemoteRelayProfile.load() else {
+        guard let profile = RemoteRelayProfile.load(),
+              TransferChannelPreferences.isEnabled(.p2p) || TransferChannelPreferences.isEnabled(.r2) else {
             session = nil
             profileKey = ""
             retryAfter = 0
@@ -72,7 +73,8 @@ final class RemoteRelayPresence {
                     return task
                 }
                 onInbox?(current, tasks)
-                if let p2pSessions = try? RemoteRelayClient.p2pSessions(current) {
+                if TransferChannelPreferences.isEnabled(.p2p),
+                   let p2pSessions = try? RemoteRelayClient.p2pSessions(current) {
                     onP2PSessions?(current, p2pSessions)
                 }
             }
@@ -80,7 +82,7 @@ final class RemoteRelayPresence {
             failureDelay = 0
         } catch {
             session = nil
-            failureDelay = min(5 * 60, failureDelay <= 0 ? 10 : failureDelay * 2)
+            failureDelay = min(15 * 60, failureDelay <= 0 ? 30 : failureDelay * 2)
             retryAfter = now + failureDelay
         }
     }

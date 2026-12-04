@@ -73,6 +73,10 @@ export class WorkspaceRelayCore {
     this.presenceIndex = new TimedExpiryIndex(ctx.storage, "presence:", "idx:pres:v1:", v => Number(v?.seenAt || 0) + 60_000);
     this.transferIndex = new TransferIndex(ctx.storage);
     this.r2QuotaGuard = new R2QuotaGuard(ctx.storage, event => this.broadcast(event));
+    this._sessionCache = new Map();
+    this._memberCache = new Map();
+    this._useEventsEmpty = null;
+    this._pendingPullsEmpty = null;
   }
 
   async fetch(request) {
@@ -408,13 +412,28 @@ export class WorkspaceRelayCore {
     const token = authorization.slice(7);
     if (!token || token.length > 256) return null;
     const tokenHash = await sha256Hex(new TextEncoder().encode(token));
-    const session = await this.getStored(`session:${tokenHash}`);
+    let session = this._sessionCache.get(tokenHash);
+    if (session === undefined) {
+      session = await this.getStored(`session:${tokenHash}`);
+      if (session) {
+        if (this._sessionCache.size > 256) this._sessionCache.clear();
+        this._sessionCache.set(tokenHash, session);
+      }
+    }
     if (!session) return null;
     if (session.expiresAt < Date.now()) {
+      this._sessionCache.delete(tokenHash);
       await this.deleteStored(`session:${tokenHash}`);
       return null;
     }
-    const member = await this.getStored(`member:${session.deviceId}`);
+    let member = this._memberCache.get(session.deviceId);
+    if (member === undefined) {
+      member = await this.getStored(`member:${session.deviceId}`);
+      if (member) {
+        if (this._memberCache.size > 256) this._memberCache.clear();
+        this._memberCache.set(session.deviceId, member);
+      }
+    }
     if (!member || member.revokedAt || member.channels?.remote === false) return null;
     return session;
   }
@@ -1544,10 +1563,18 @@ export class WorkspaceRelayCore {
     if (session.role !== "admin") {
       return problem(403, "admin_required", "仅管理电脑可拉取待响应原图请求");
     }
+    if (this._pendingPullsEmpty === true && this.catalogPullIndex.ready) {
+      return json({ ok: true, pulls: [], indexReady: true });
+    }
     const now = Date.now();
     const migration = await this.catalogPullIndex.migratePage();
     await this.scheduleCatalogIndex(migration, now);
     const pulls = await this.catalogPullIndex.pending(now);
+    if (pulls.length === 0 && migration.ready) {
+      this._pendingPullsEmpty = true;
+    } else if (pulls.length > 0) {
+      this._pendingPullsEmpty = false;
+    }
     return json({ ok: true, pulls, indexReady: migration.ready });
   }
 
@@ -1656,6 +1683,9 @@ export class WorkspaceRelayCore {
     if (session.role !== "admin") {
       return problem(403, "admin_required", "仅管理电脑可拉取远程使用回执");
     }
+    if (this._useEventsEmpty === true) {
+      return json({ ok: true, events: [] });
+    }
     const map = await this.listStored("use-event:");
     const events = [];
     const keysToDelete = [];
@@ -1668,6 +1698,7 @@ export class WorkspaceRelayCore {
         await this.deleteStored(keysToDelete.slice(i, i + 128));
       }
     }
+    this._useEventsEmpty = true;
     return json({ ok: true, events });
   }
 
@@ -1742,11 +1773,27 @@ export class WorkspaceRelayCore {
 
   /** @param {string} key @param {any} value */
   async putStored(key, value) {
-    if (key.startsWith("pull:")) return this.catalogPullIndex.put(key, value);
+    if (key.startsWith("session:")) {
+      if (this._sessionCache.size > 256) this._sessionCache.clear();
+      this._sessionCache.set(key.slice(8), value);
+      return this.sessionIndex.put(key, value);
+    }
+    if (key.startsWith("member:")) {
+      if (this._memberCache.size > 256) this._memberCache.clear();
+      this._memberCache.set(key.slice(7), value);
+      return this.ctx.storage.put(key, value);
+    }
+    if (key.startsWith("pull:")) {
+      this._pendingPullsEmpty = false;
+      return this.catalogPullIndex.put(key, value);
+    }
+    if (key.startsWith("use-event:")) {
+      this._useEventsEmpty = false;
+      return this.ctx.storage.put(key, value);
+    }
     if (key.startsWith("p2p:")) return this.p2pSessionIndex.put(key, value);
     if (key.startsWith("transfer:")) return this.transferIndex.put(key, value);
     if (key.startsWith("challenge:")) return this.challengeIndex.put(key, value);
-    if (key.startsWith("session:")) return this.sessionIndex.put(key, value);
     if (key.startsWith("presence:")) return this.presenceIndex.put(key, value);
     return this.ctx.storage.put(key, value);
   }
@@ -1754,6 +1801,10 @@ export class WorkspaceRelayCore {
   /** @param {string | string[]} keys */
   async deleteStored(keys) {
     const batch = Array.isArray(keys) ? keys : [keys];
+    for (const k of batch) {
+      if (k.startsWith("session:")) this._sessionCache.delete(k.slice(8));
+      else if (k.startsWith("member:")) this._memberCache.delete(k.slice(7));
+    }
     const pulls = batch.filter(key => key.startsWith("pull:"));
     const p2p = batch.filter(key => key.startsWith("p2p:"));
     const tx = batch.filter(key => key.startsWith("transfer:"));

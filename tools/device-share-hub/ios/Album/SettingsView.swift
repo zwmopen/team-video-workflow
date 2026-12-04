@@ -58,11 +58,11 @@ final class SettingsViewController: UITableViewController {
     }
 
     private enum Row: String {
-        case name = "iphone", folder = "folder", receiver = "antenna.radiowaves.left.and.right", clipboard = "doc.on.clipboard", connection = "link", usage = "chart.bar", autoLive = "livephoto", engine = "cpu", processing = "slider.horizontal.3", recycle = "trash", delete = "trash.slash", sound = "speaker.wave.2", vibration = "waveform", style = "paintbrush", mode = "circle.lefthalf.fill", update = "arrow.down.circle", about = "info.circle", diagnostics = "doc.on.doc"
+        case name = "iphone", folder = "folder", receiver = "antenna.radiowaves.left.and.right", clipboard = "doc.on.clipboard", connection = "link", usage = "chart.bar", autoLive = "livephoto", engine = "cpu", processing = "slider.horizontal.3", modules = "puzzlepiece.extension", recycle = "trash", delete = "trash.slash", sound = "speaker.wave.2", vibration = "waveform", style = "paintbrush", mode = "circle.lefthalf.fill", update = "arrow.down.circle", about = "info.circle", diagnostics = "doc.on.doc"
     }
     private let groups: [(String, [Row])] = [
         ("本机设置", [.name, .folder]), ("接收与连接", [.receiver, .clipboard, .connection, .usage]),
-        ("实况与图片加工", [.autoLive, .engine, .processing]), ("自动整理", [.recycle, .delete]),
+        ("实况与图片加工", [.autoLive, .engine, .processing, .modules]), ("自动整理", [.recycle, .delete]),
         ("消息提醒", [.sound, .vibration]), ("外观", [.style, .mode]), ("软件与更新", [.update, .about, .diagnostics])
     ]
     private func row(at path: IndexPath) -> Row { groups[path.section].1[path.row] }
@@ -77,7 +77,7 @@ final class SettingsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item = row(at: indexPath)
         let useSubtitleStyle = item == .clipboard || item == .autoLive || item == .processing
-            || item == .sound || item == .vibration || item == .usage || item == .engine
+            || item == .modules || item == .sound || item == .vibration || item == .usage || item == .engine
         let cell = UITableViewCell(style: useSubtitleStyle ? .subtitle : .value1, reuseIdentifier: nil)
         cell.textLabel?.numberOfLines = 0
         cell.textLabel?.lineBreakMode = .byWordWrapping
@@ -134,6 +134,11 @@ final class SettingsViewController: UITableViewController {
         case .processing:
             cell.textLabel?.text = "图片加工"
             cell.detailTextLabel?.text = "设置分享加工、强度和效果预览"
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
+        case .modules:
+            cell.textLabel?.text = "增强组件与按需加载"
+            cell.detailTextLabel?.text = "轻量运行 · 实况与跨网组件按需启用"
             cell.selectionStyle = .default
             cell.accessoryType = .disclosureIndicator
         case .folder:
@@ -215,6 +220,8 @@ final class SettingsViewController: UITableViewController {
             }
         } else if row(at: indexPath) == .processing {
             presentSettingsPanel(ProcessingSettingsView())
+        } else if row(at: indexPath) == .modules {
+            showOptionalModulesInfo()
         } else if row(at: indexPath) == .folder {
             if library.supportsExternalFolderSelection {
                 guard #available(iOS 13.0, *) else { return }
@@ -248,6 +255,15 @@ final class SettingsViewController: UITableViewController {
             present(alert, animated: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { alert.dismiss(animated: true) }
         }
+    }
+
+    private func showOptionalModulesInfo() {
+        let msg = "当前已采用轻量化架构：\n\n"
+            + "• 实况动效与图片加工：默认走本机轻量硬件或按需连接电脑端/云端引擎，不额外臃肿手机存储。\n"
+            + "• 跨网中转与 P2P：仅在你开启远程通道时激活；在家连局域网时自动休眠，不浪费免费云端额度。"
+        let alert = UIAlertController(title: "增强组件与按需加载", message: msg, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        present(alert, animated: true)
     }
 
     private func showTransportStrategyChoices(anchor: UIView) {

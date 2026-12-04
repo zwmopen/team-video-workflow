@@ -3007,7 +3007,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 selectedSeasons.removeAll()
                 selectedFlowTypes.removeAll()
                 searchQuery = ""
-                searchBar.text = ""
+                workSearchBar.text = ""
                 UserDefaults.standard.set([], forKey: Self.filterSeasonsDefaultsKey)
                 UserDefaults.standard.set([], forKey: Self.filterFlowTypesDefaultsKey)
                 updateFilterButtonStyle()
