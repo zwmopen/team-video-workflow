@@ -6383,11 +6383,12 @@ public final class MainActivity extends Activity {
         rProgParams.setMargins(0, 0, dp(8), dp(8));
         rightFrame.addView(rightProgress, rProgParams);
 
-        // 底部控制栏
+        // 底部控制栏（预留导航栏/手势条安全区，防止误触或拦截 ‹ / › 翻页）
+        final int compareSafeBottom = Math.max(dp(18), ScreenInsets.getNavigationBarHeight(this) + dp(12));
         LinearLayout bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setPadding(0, dp(8), 0, 0);
+        bottomBar.setPadding(0, dp(10), 0, compareSafeBottom);
 
         Button prevBtn = new Button(this);
         prevBtn.setText("‹");
@@ -6398,7 +6399,7 @@ public final class MainActivity extends Activity {
         prevBtn.setGravity(Gravity.CENTER);
         prevBtn.setPadding(0, 0, 0, 0);
         prevBtn.setIncludeFontPadding(false);
-        prevBtn.setBackground(round(Color.rgb(45, 50, 48), 18));
+        prevBtn.setBackground(round(Color.rgb(45, 50, 48), 22));
 
         TextView pageText = text("P1 / P1", 12, true);
         pageText.setTextColor(Color.WHITE);
@@ -6413,13 +6414,13 @@ public final class MainActivity extends Activity {
         nextBtn.setGravity(Gravity.CENTER);
         nextBtn.setPadding(0, 0, 0, 0);
         nextBtn.setIncludeFontPadding(false);
-        nextBtn.setBackground(round(Color.rgb(45, 50, 48), 18));
+        nextBtn.setBackground(round(Color.rgb(45, 50, 48), 22));
 
-        bottomBar.addView(prevBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
-        LinearLayout.LayoutParams pageParams = new LinearLayout.LayoutParams(dp(80), -2);
+        bottomBar.addView(prevBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams pageParams = new LinearLayout.LayoutParams(dp(84), -2);
         pageParams.setMargins(dp(12), 0, dp(12), 0);
         bottomBar.addView(pageText, pageParams);
-        bottomBar.addView(nextBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        bottomBar.addView(nextBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         root.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
 
@@ -7116,7 +7117,12 @@ public final class MainActivity extends Activity {
                         int idx = currentIndex[0];
                         if (idx < 0 || idx >= mutableImages.size()) return;
                         String activeFile = mutableImages.get(idx);
-                        showOnlineAiEditSheet(workId, workTitle, idx + 1, activeFile, null, (newToken) -> {
+                        Bitmap activeBmp = null;
+                        if (fullView.getDrawable() instanceof BitmapDrawable) {
+                            Bitmap candidate = ((BitmapDrawable) fullView.getDrawable()).getBitmap();
+                            if (candidate != null && !candidate.isRecycled()) activeBmp = candidate;
+                        }
+                        showOnlineAiEditSheet(workId, workTitle, idx + 1, activeFile, activeBmp, (newToken) -> {
                             if (newToken != null && !newToken.isEmpty() && idx < mutableImages.size()) {
                                 mutableImages.set(idx, newToken);
                                 syncOnlineWorkImageReplaced(workId, mutableImages);
@@ -7343,10 +7349,10 @@ public final class MainActivity extends Activity {
 
     private void showOnlineAiEditSheet(
             String workId, String workTitle, int pageIndex, String activeImageToken,
-            Runnable unusedRefresh, AiReplaceTokenCallback replaceCallback) {
+            Bitmap previewOverride, AiReplaceTokenCallback replaceCallback) {
         openSharedAiEditSheet(
                 this, onlineClient, getDeviceName(), workId, workTitle, pageIndex,
-                activeImageToken, null,
+                activeImageToken, previewOverride,
                 (newToken, unusedBmp) -> {
                     if (replaceCallback != null) replaceCallback.onReplaced(newToken);
                 });
@@ -7376,27 +7382,64 @@ public final class MainActivity extends Activity {
         final Dialog sheetDlg = new Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         LinearLayout outer = new LinearLayout(host);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setBackgroundColor(Color.argb(190, 0, 0, 0));
+        outer.setBackgroundColor(Color.rgb(12, 12, 14));
         outer.setGravity(Gravity.BOTTOM);
 
-        // Top current photo preview area (click outside/top to dismiss Level 2)
+        // Top current photo preview area: shrunk & centered cleanly in upper-middle space without ghosting
+        final int previewTopPad = Math.max(aiDp(host, 24), ScreenInsets.getStatusBarHeight(host) + aiDp(host, 18));
+        final int previewSidePad = aiDp(host, 28);
+        final int previewBottomPad = aiDp(host, 18);
         FrameLayout previewZone = new FrameLayout(host);
+        previewZone.setPadding(previewSidePad, previewTopPad, previewSidePad, previewBottomPad);
         ImageView previewImg = new ImageView(host);
         previewImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        previewZone.addView(previewImg, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        previewImg.setAdjustViewBounds(true);
+        if (Build.VERSION.SDK_INT >= 21) {
+            previewImg.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), aiDp(host, 14));
+                }
+            });
+            previewImg.setClipToOutline(true);
+        }
+        previewZone.addView(previewImg, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         outer.addView(previewZone, new LinearLayout.LayoutParams(-1, 0, 1.0f));
 
-        if (previewOverride != null && !previewOverride.isRecycled()) {
+        previewImg.setScaleX(1.06f);
+        previewImg.setScaleY(1.06f);
+        previewImg.setAlpha(0f);
+        previewImg.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180).start();
+
+        Bitmap cachedFull = THUMBNAIL_CACHE.get("online:full:" + workId + ":" + activeImageToken);
+        boolean hasSharpOverride = previewOverride != null && !previewOverride.isRecycled()
+                && Math.max(previewOverride.getWidth(), previewOverride.getHeight()) >= 800;
+        if (hasSharpOverride) {
             previewImg.setImageBitmap(previewOverride);
+        } else if (cachedFull != null && !cachedFull.isRecycled()) {
+            previewImg.setImageBitmap(cachedFull);
         } else {
-            Bitmap cachedFull = THUMBNAIL_CACHE.get("online:full:" + workId + ":" + activeImageToken);
-            Bitmap bmpPrev = cachedFull != null ? cachedFull : THUMBNAIL_CACHE.get("online:" + workId + ":" + activeImageToken);
-            if (bmpPrev != null && !bmpPrev.isRecycled()) {
-                previewImg.setImageBitmap(bmpPrev);
-            } else {
-                client.loadThumbnail(workId, activeImageToken, new OnlineGalleryClient.Callback<Bitmap>() {
-                    @Override public void onSuccess(Bitmap b) { if (sheetDlg.isShowing() && b != null) previewImg.setImageBitmap(b); }
-                    @Override public void onError(Exception e) {}
+            Bitmap placeholder = (previewOverride != null && !previewOverride.isRecycled())
+                    ? previewOverride
+                    : THUMBNAIL_CACHE.get("online:" + workId + ":" + activeImageToken);
+            if (placeholder != null && !placeholder.isRecycled()) {
+                previewImg.setImageBitmap(placeholder);
+            }
+            if (!workId.startsWith("__local_ai__:") && !activeImageToken.isEmpty()) {
+                client.loadFullImage(workId, activeImageToken, new OnlineGalleryClient.Callback<Bitmap>() {
+                    @Override public void onSuccess(Bitmap fullBmp) {
+                        if (fullBmp != null && !fullBmp.isRecycled()) {
+                            THUMBNAIL_CACHE.put("online:full:" + workId + ":" + activeImageToken, fullBmp);
+                            if (sheetDlg.isShowing()) previewImg.setImageBitmap(fullBmp);
+                        }
+                    }
+                    @Override public void onError(Exception e) {
+                        if (previewImg.getDrawable() == null) {
+                            client.loadThumbnail(workId, activeImageToken, new OnlineGalleryClient.Callback<Bitmap>() {
+                                @Override public void onSuccess(Bitmap b) { if (sheetDlg.isShowing() && b != null) previewImg.setImageBitmap(b); }
+                                @Override public void onError(Exception ignored) {}
+                            });
+                        }
+                    }
                 });
             }
         }
@@ -7505,10 +7548,12 @@ public final class MainActivity extends Activity {
                 }
                 boolean imeOpen = imeBottom > navBottom + aiDp(host, 40);
                 outer.setPadding(0, 0, 0, Math.max(0, imeBottom));
-                LinearLayout.LayoutParams prevLp = imeOpen
-                        ? new LinearLayout.LayoutParams(-1, aiDp(host, 56), 0f)
-                        : new LinearLayout.LayoutParams(-1, 0, 1.0f);
-                previewZone.setLayoutParams(prevLp);
+                previewZone.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1.0f));
+                if (imeOpen) {
+                    previewZone.setPadding(aiDp(host, 20), Math.max(aiDp(host, 12), ScreenInsets.getStatusBarHeight(host) + aiDp(host, 6)), aiDp(host, 20), aiDp(host, 8));
+                } else {
+                    previewZone.setPadding(previewSidePad, previewTopPad, previewSidePad, previewBottomPad);
+                }
                 sheet.setPadding(aiDp(host, 16), aiDp(host, 10), aiDp(host, 16), imeOpen ? aiDp(host, 10) : safeNavBottom);
                 if (imeOpen) {
                     sheetScroll.post(() -> sheetScroll.fullScroll(View.FOCUS_DOWN));
@@ -8149,8 +8194,16 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {
                     polling[0] = false;
                     sendBtn.setEnabled(true);
-                    taskStatusTv.setText("提交失败：" + e.getMessage());
-                    Toast.makeText(host, "AI 改图提交失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    String rawMsg = e != null && e.getMessage() != null ? e.getMessage() : "未知错误";
+                    boolean needApprove = rawMsg.contains("批准") || rawMsg.contains("403")
+                            || (e instanceof RemoteRelayClient.HttpStatusException
+                            && ((RemoteRelayClient.HttpStatusException) e).statusCode == 403);
+                    if (needApprove) {
+                        taskStatusTv.setText("需在电脑相册点击「批准读写」后重试（重装会重置本机公钥）");
+                    } else {
+                        taskStatusTv.setText("提交失败：" + rawMsg);
+                    }
+                    Toast.makeText(host, "AI 改图提交失败: " + rawMsg, Toast.LENGTH_SHORT).show();
                 }
             });
         };

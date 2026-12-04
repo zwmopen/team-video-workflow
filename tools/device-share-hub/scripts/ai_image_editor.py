@@ -169,6 +169,23 @@ def _load_magpie_key() -> str:
     return "magpie-local-free-pool"
 
 
+def _format_magpie_http_error(status: int, raw_text: str) -> str:
+    msg = raw_text.strip()
+    try:
+        err_obj = json.loads(raw_text).get("error")
+        if isinstance(err_obj, dict) and err_obj.get("message"):
+            msg = str(err_obj["message"]).strip()
+    except Exception:
+        pass
+    if "mfa_verify_failed_403" in msg or "GPTFree 账号生图失败" in msg or "DSH HTTP 授权未完成" in msg:
+        return "Magpie GPTFree 号池登录授权失效（mfa_verify_failed_403），请在电脑打开 Magpie 重新验证号池账号后重试"
+    if status == 429 or "rate_limit_error" in msg or "Too Many Requests" in msg:
+        return "AI 生图免费路由已触发限流（429），请稍后再试"
+    if status == 504:
+        return "Magpie 号池生图等待超时（504），请检查电脑 Magpie 号池状态后重试"
+    return f"Magpie HTTP {status}: {msg[:220]}"
+
+
 def call_magpie_edit_image(
     active_image: Path,
     prompt_text: str,
@@ -178,7 +195,7 @@ def call_magpie_edit_image(
     api_base: str = DEFAULT_MAGPIE_BASE,
     model: str = DEFAULT_MAGPIE_IMAGE_MODEL,
     size: str = "1152x1536",
-    timeout: int = 240,
+    timeout: int = 305,
 ) -> Path:
     """Call local Magpie gateway /v1/images/edits (n=1, lossless PNG output)."""
     boundary = f"----DSHAiEdit{uuid.uuid4().hex}"
@@ -222,7 +239,7 @@ def call_magpie_edit_image(
         resp = conn.getresponse()
         raw_resp = resp.read()
         if resp.status < 200 or resp.status >= 300:
-            raise RuntimeError(f"Magpie HTTP {resp.status}: {raw_resp.decode('utf-8', 'ignore')[:220]}")
+            raise RuntimeError(_format_magpie_http_error(resp.status, raw_resp.decode("utf-8", "ignore")))
         payload = json.loads(raw_resp.decode("utf-8"))
     finally:
         conn.close()
@@ -479,19 +496,22 @@ class AiImageEditorManager:
                     t["elapsedSec"] = round(time.monotonic() - t["startedMono"], 1)
                     t["candidate"] = {k: v for k, v in cand_obj.items() if k != "stagingPath"}
             except Exception as exc:
+                err_msg = str(exc)
+                if isinstance(exc, TimeoutError) or "timed out" in err_msg.lower():
+                    err_msg = "Magpie 号池生图等待超时，请检查电脑 Magpie 号池是否正常登录后重试"
                 with self._lock:
                     sess = self.load_session(work_id, page_index, work_title=work_title, active_file=active_image_path.name)
                     if sess.get("activeTaskId") == task_id:
                         sess["activeTaskId"] = None
                     sess["messages"].append({
                         "role": "error",
-                        "text": f"生成失败：{exc}",
+                        "text": f"生成失败：{err_msg}",
                         "createdAt": datetime.now().astimezone().isoformat(timespec="seconds"),
                     })
                     self._save_session(sess)
                     t = self._tasks[task_id]
                     t["status"] = "error"
-                    t["error"] = str(exc)
+                    t["error"] = err_msg
                     t["elapsedSec"] = round(time.monotonic() - t["startedMono"], 1)
 
         threading.Thread(target=_worker, daemon=True).start()

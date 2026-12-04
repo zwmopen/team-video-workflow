@@ -6165,7 +6165,7 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        view.backgroundColor = UIColor(red: 12/255, green: 12/255, blue: 14/255, alpha: 0.96)
         setupLayout()
         NotificationCenter.default.addObserver(
             self,
@@ -6178,8 +6178,15 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
     }
 
     private func loadPreviewFallbackIfNeeded() {
-        guard previewImage == nil, !activeImageToken.isEmpty else { return }
-        if let fast = OnlineGalleryClient.shared.getFastCachedImage(path: activeImageToken, workId: workId, isThumbnail: true) {
+        guard !activeImageToken.isEmpty else { return }
+        let hasSharpPreview: Bool = {
+            guard let img = previewImage else { return false }
+            let maxSide = max(img.size.width * img.scale, img.size.height * img.scale)
+            return maxSide >= 800
+        }()
+        if hasSharpPreview { return }
+        if previewView.image == nil,
+           let fast = OnlineGalleryClient.shared.getFastCachedImage(path: activeImageToken, workId: workId, isThumbnail: true) {
             previewView.image = fast
         }
         OnlineGalleryClient.shared.loadImage(path: activeImageToken, workId: workId, isThumbnail: false) { [weak self] img in
@@ -6204,6 +6211,8 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
 
         previewView.image = previewImage
         previewView.contentMode = .scaleAspectFit
+        previewView.layer.cornerRadius = 14
+        previewView.clipsToBounds = true
         previewView.translatesAutoresizingMaskIntoConstraints = false
         previewView.isUserInteractionEnabled = false
         dimArea.addSubview(previewView)
@@ -6317,10 +6326,10 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
             dimArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             dimArea.bottomAnchor.constraint(equalTo: sheetCard.topAnchor),
 
-            previewView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            previewView.leadingAnchor.constraint(equalTo: dimArea.leadingAnchor, constant: 20),
-            previewView.trailingAnchor.constraint(equalTo: dimArea.trailingAnchor, constant: -20),
-            previewView.bottomAnchor.constraint(equalTo: dimArea.bottomAnchor, constant: -10),
+            previewView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
+            previewView.leadingAnchor.constraint(equalTo: dimArea.leadingAnchor, constant: 28),
+            previewView.trailingAnchor.constraint(equalTo: dimArea.trailingAnchor, constant: -28),
+            previewView.bottomAnchor.constraint(equalTo: dimArea.bottomAnchor, constant: -18),
             previewView.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
 
             sheetCard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
