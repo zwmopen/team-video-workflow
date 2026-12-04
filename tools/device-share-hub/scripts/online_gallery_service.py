@@ -1757,7 +1757,7 @@ _UPDATE_RELAY_STATS: Dict[str, Any] = {
 
 
 def _update_openers():
-    """按优先级给出 (标签, opener) 列表：上次成功的最前，直连兜底最后。"""
+    """按优先级给出 (标签, opener) 列表：上次成功的最前，含代理、系统默认及真正直连兜底。"""
     cands: List[str] = []
     if UPDATE_UPSTREAM_PROXY:
         cands.append(UPDATE_UPSTREAM_PROXY)
@@ -1765,11 +1765,19 @@ def _update_openers():
     if hint and hint not in cands:
         cands.insert(0, hint)
     cands += [c for c in _UPDATE_PROXY_CANDIDATES if c not in cands]
+    if "system" not in cands:
+        cands.append("system")
+    if "direct" not in cands:
+        cands.append("direct")
     out = []
     for c in cands:
-        out.append((c, urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": c, "https": c}))))
-    out.append(("", urllib.request.build_opener()))     # 直连兜底
+        if c == "direct":
+            out.append(("direct", urllib.request.build_opener(urllib.request.ProxyHandler({}))))
+        elif c == "system":
+            out.append(("system", urllib.request.build_opener()))
+        else:
+            out.append((c, urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": c, "https": c}))))
     return out
 
 
@@ -1777,9 +1785,15 @@ def _update_fetch(req, timeout):
     """带代理轮试的出网 GET。第一个成功的赢，并把它的地址记成下次的提示；
     全部失败才抛（抛最后一个异常，调用方自行降级，绝不拖垮主流程）。"""
     last_err: Optional[Exception] = None
+    url = req.full_url
+    headers = dict(req.header_items())
+    method = req.get_method()
+    data = req.data
     for proxy_url, opener in _update_openers():
         try:
-            resp = opener.open(req, timeout=timeout)
+            # urllib.request.Request is mutated in-place by ProxyHandler.set_proxy(), so rebuild per attempt.
+            fresh_req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            resp = opener.open(fresh_req, timeout=timeout)
             _UPDATE_PROXY_HINT["url"] = proxy_url
             return resp
         except Exception as e:
