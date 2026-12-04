@@ -40,9 +40,17 @@ final class UpdatePackageValidator {
         PackageManager manager = context.getPackageManager();
         PackageInfo candidate = archiveInfo(context, apk);
         if (!context.getPackageName().equals(candidate.packageName)) throw new IllegalStateException("安装包名称与当前应用不一致");
-        if (expectedVersion != null && !expectedVersion.trim().isEmpty() && !expectedVersion.trim().equals(candidate.versionName)) throw new IllegalStateException("安装包版本与更新信息不一致");
+        boolean editionSwitch = OptionalModules.isEditionSwitchTag(expectedVersion);
+        String cleanExpected = OptionalModules.stripEditionTag(expectedVersion == null ? "" : expectedVersion.trim());
+        if (!cleanExpected.isEmpty() && !cleanExpected.equals(candidate.versionName)) {
+            throw new IllegalStateException("安装包版本与更新信息不一致");
+        }
         PackageInfo installed = manager.getPackageInfo(context.getPackageName(), signatureFlags());
-        if (versionCode(candidate) <= versionCode(installed)) throw new IllegalStateException("安装包版本没有高于当前版本");
+        if (editionSwitch) {
+            if (versionCode(candidate) < versionCode(installed)) throw new IllegalStateException("安装包版本低于当前版本");
+        } else {
+            if (versionCode(candidate) <= versionCode(installed)) throw new IllegalStateException("安装包版本没有高于当前版本");
+        }
         if (!Arrays.equals(signingDigest(candidate), signingDigest(installed))) throw new IllegalStateException("安装包签名与当前应用不一致");
     }
 

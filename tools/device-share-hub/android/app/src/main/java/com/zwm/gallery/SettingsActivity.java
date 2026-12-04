@@ -148,9 +148,14 @@ public final class SettingsActivity extends Activity {
         liveQuickMenu.attachTapAndHold(engineRow, () -> showLiveEngineMenu(engineRow));
         g3.addView(engineRow);
         g3.addView(groupDivider());
-        LinearLayout imageProcessing = groupChoiceRow("图片加工", "分享加工、强度与效果预览");
+        LinearLayout imageProcessing = groupChoiceRow("图片加工",
+                ImageProcessing.isAvailable() ? "分享加工、强度与效果预览" : "未预装本地加工组件（按需下载）");
         imageProcessing.setOnClickListener(v -> new ProcessingSettingsDialog(this).show());
         g3.addView(imageProcessing);
+        g3.addView(groupDivider());
+        LinearLayout editionRow = groupChoiceRow("增强组件（按需下载）", OptionalModules.editionTitle() + " · 点此管理");
+        editionRow.setOnClickListener(v -> showOptionalModulesDialog());
+        g3.addView(editionRow);
         root.addView(g3);
 
         // 4) 自动整理
@@ -1222,6 +1227,22 @@ public final class SettingsActivity extends Activity {
 
     private void toast(String value) {
         Toast.makeText(this, value, Toast.LENGTH_SHORT).show();
+    }
+
+    private void showOptionalModulesDialog() {
+        boolean isLite = OptionalModules.isLiteEdition();
+        String msg = "当前安装形态：" + OptionalModules.editionTitle() + "\n"
+                + OptionalModules.editionSummary() + "\n\n"
+                + "• 极速轻量版（约 1.5 MB）：包含局域网极速传图、实况图分享、AI 对话改图、在线浏览、多版本文案复制与自动更新，日常使用零负担。\n"
+                + "• 完整增强版（约 16 MB）：在轻量版基础上内置 WebRTC 跨网 P2P 直连与手机本地图片加工插件。\n\n"
+                + "切换时直接覆盖更新，不会丢失本地相册与设置。";
+        new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                .setTitle("增强组件（按需下载）")
+                .setMessage(msg)
+                .setNegativeButton("关闭", null)
+                .setPositiveButton(isLite ? "按需下载完整增强版" : "切回极速轻量版",
+                        (d, w) -> UpdateChecker.downloadEdition(this, isLite))
+                .show();
     }
 
     private int dp(int value) {

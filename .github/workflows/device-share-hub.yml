@@ -305,7 +305,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          /tmp/gradle/gradle-9.4.1/bin/gradle :app:testDebugUnitTest :app:assembleRelease :app:lintRelease --stacktrace > /tmp/device-share-android-build.log 2>&1
+          /tmp/gradle/gradle-9.4.1/bin/gradle :app:testDebugUnitTest :app:assembleRelease :app:lintRelease -PdshExcludeWebRtc=true -PdshExcludeImageProcessing=true --stacktrace > /tmp/device-share-android-build.log 2>&1
           build_status=$?
           if [ "$build_status" -eq 0 ]; then
             apk="app/build/outputs/apk/release/app-release.apk"
@@ -345,15 +345,25 @@ jobs:
                 mkdir -p out
                 apk_name="album-Android-v${version_name}.apk"
                 cp "$apk" "out/$apk_name"
-                sha256=$(sha256sum "out/$apk_name" | awk '{print $1}')
-                printf '%s  %s\r\n' "$sha256" "$apk_name" > out/SHA256SUMS.txt
-                jq -n \
-                  --arg version_name "$version_name" \
-                  --argjson version_code "$version_code" \
-                  --arg file_name "$apk_name" \
-                  --arg sha256 "$sha256" \
-                  '{schema: 1, version_name: $version_name, version_code: $version_code, file_name: $file_name, sha256: $sha256}' \
-                  > out/android-release-metadata.json
+                /tmp/gradle/gradle-9.4.1/bin/gradle :app:assembleRelease -PdshArm64Only=true --stacktrace >> /tmp/device-share-android-build.log 2>&1
+                build_status=$?
+                full_apk_name="album-Android-v${version_name}-full.apk"
+                if [ "$build_status" -eq 0 ] && [ -f "$apk" ]; then
+                  cp "$apk" "out/$full_apk_name"
+                  cp "out/$apk_name" "$apk"
+                  sha256=$(sha256sum "out/$apk_name" | awk '{print $1}')
+                  full_sha256=$(sha256sum "out/$full_apk_name" | awk '{print $1}')
+                  printf '%s  %s\r\n%s  %s\r\n' "$sha256" "$apk_name" "$full_sha256" "$full_apk_name" > out/SHA256SUMS.txt
+                  jq -n \
+                    --arg version_name "$version_name" \
+                    --argjson version_code "$version_code" \
+                    --arg file_name "$apk_name" \
+                    --arg sha256 "$sha256" \
+                    --arg full_file_name "$full_apk_name" \
+                    --arg full_sha256 "$full_sha256" \
+                    '{schema: 1, version_name: $version_name, version_code: $version_code, file_name: $file_name, sha256: $sha256, full_file_name: $full_file_name, full_sha256: $full_sha256}' \
+                    > out/android-release-metadata.json
+                fi
               fi
             fi
           fi
@@ -370,46 +380,52 @@ jobs:
           ALBUM_ROTATED_KEY_PASSWORD: ${{ secrets.ALBUM_ROTATED_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          apk="app/build/outputs/apk/release/app-release.apk"
-          rotated="$RUNNER_TEMP/album-signing/rotated.apk"
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          "$apksigner" sign \
-            --ks "$RUNNER_TEMP/album-signing/legacy.jks" \
-            --ks-key-alias gallery-debug \
-            --ks-pass env:ALBUM_LEGACY_STORE_PASSWORD \
-            --key-pass env:ALBUM_LEGACY_KEY_PASSWORD \
-            --next-signer \
-            --ks "$RUNNER_TEMP/album-signing/rotated.jks" \
-            --ks-key-alias gallery-v2 \
-            --ks-pass env:ALBUM_ROTATED_STORE_PASSWORD \
-            --key-pass env:ALBUM_ROTATED_KEY_PASSWORD \
-            --lineage app/signing/signing-lineage \
-            --rotation-min-sdk-version 28 \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "$rotated" "$apk"
-          mv "$rotated" "$apk"
           verify_signer() {
-            local min_sdk="$1" max_sdk="$2" expected="$3" output digest
-            output=$("$apksigner" verify --print-certs --min-sdk-version "$min_sdk" --max-sdk-version "$max_sdk" "$apk")
+            local apk_target="$1" min_sdk="$2" max_sdk="$3" expected="$4" output digest
+            output=$("$apksigner" verify --print-certs --min-sdk-version "$min_sdk" --max-sdk-version "$max_sdk" "$apk_target")
             digest=$(printf '%s\n' "$output" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')
             if [ "$digest" != "$expected" ]; then
               echo "::error::Unexpected album signer for Android API ${min_sdk}-${max_sdk}"
               exit 1
             fi
           }
-          verify_signer 26 27 cac54653fdfdbd19e0d9952feca70e9b2a0530ce6676eb17a3ec24a56be1848b
-          verify_signer 28 32 cc61cb4439235f77f4196e8f5742a27ae48fbfbd0cbff25345e09bfce8557daf
-          verify_signer 33 36 cc61cb4439235f77f4196e8f5742a27ae48fbfbd0cbff25345e09bfce8557daf
+          sign_and_verify() {
+            local target_apk="$1"
+            local rotated="$RUNNER_TEMP/album-signing/rotated-$(basename "$target_apk")"
+            "$apksigner" sign \
+              --ks "$RUNNER_TEMP/album-signing/legacy.jks" \
+              --ks-key-alias gallery-debug \
+              --ks-pass env:ALBUM_LEGACY_STORE_PASSWORD \
+              --key-pass env:ALBUM_LEGACY_KEY_PASSWORD \
+              --next-signer \
+              --ks "$RUNNER_TEMP/album-signing/rotated.jks" \
+              --ks-key-alias gallery-v2 \
+              --ks-pass env:ALBUM_ROTATED_STORE_PASSWORD \
+              --key-pass env:ALBUM_ROTATED_KEY_PASSWORD \
+              --lineage app/signing/signing-lineage \
+              --rotation-min-sdk-version 28 \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$rotated" "$target_apk"
+            mv "$rotated" "$target_apk"
+            verify_signer "$target_apk" 26 27 cac54653fdfdbd19e0d9952feca70e9b2a0530ce6676eb17a3ec24a56be1848b
+            verify_signer "$target_apk" 28 32 cc61cb4439235f77f4196e8f5742a27ae48fbfbd0cbff25345e09bfce8557daf
+            verify_signer "$target_apk" 33 36 cc61cb4439235f77f4196e8f5742a27ae48fbfbd0cbff25345e09bfce8557daf
+          }
           version_name=$(jq -r '.version_name' out/android-release-metadata.json)
           apk_name="album-Android-v${version_name}.apk"
-          cp "$apk" "out/$apk_name"
+          full_apk_name="album-Android-v${version_name}-full.apk"
+          sign_and_verify "out/$apk_name"
+          sign_and_verify "out/$full_apk_name"
+          cp "out/$apk_name" "app/build/outputs/apk/release/app-release.apk"
           sha256=$(sha256sum "out/$apk_name" | awk '{print $1}')
-          printf '%s  %s\r\n' "$sha256" "$apk_name" > out/SHA256SUMS.txt
-          jq --arg sha256 "$sha256" '.sha256 = $sha256' out/android-release-metadata.json > "$RUNNER_TEMP/android-release-metadata.json"
+          full_sha256=$(sha256sum "out/$full_apk_name" | awk '{print $1}')
+          printf '%s  %s\r\n%s  %s\r\n' "$sha256" "$apk_name" "$full_sha256" "$full_apk_name" > out/SHA256SUMS.txt
+          jq --arg sha256 "$sha256" --arg full_sha256 "$full_sha256" '.sha256 = $sha256 | .full_sha256 = $full_sha256' out/android-release-metadata.json > "$RUNNER_TEMP/android-release-metadata.json"
           mv "$RUNNER_TEMP/android-release-metadata.json" out/android-release-metadata.json
-          echo "Rotated signing lineage verified for Android API 26-36."
+          echo "Rotated signing lineage verified for Lite and Full APKs (Android API 26-36)."
       - name: Upload Android build log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -668,7 +684,15 @@ jobs:
           version_name=$(jq -r '.version_name' "$metadata")
           version_code=$(jq -r '.version_code' "$metadata")
           sha256=$(jq -r '.sha256' "$metadata")
+          full_apk_name=$(jq -r '.full_file_name // ""' "$metadata")
+          full_sha256=$(jq -r '.full_sha256 // ""' "$metadata")
           apk="release/android/$apk_name"
+          full_apk=""
+          if [ -n "$full_apk_name" ]; then
+            full_apk="release/android/$full_apk_name"
+            test -f "$full_apk"
+            test "$(sha256sum "$full_apk" | awk '{print $1}')" = "$full_sha256"
+          fi
           sums="release/android/SHA256SUMS.txt"
           test -f "$apk"
           test -f "$sums"
@@ -692,6 +716,10 @@ jobs:
           repo="zwmopen/gallery-updates"
           tag="v${version_name}"
           apk_url="https://github.com/${repo}/releases/download/${tag}/${apk_name}"
+          full_apk_url=""
+          if [ -n "$full_apk_name" ]; then
+            full_apk_url="https://github.com/${repo}/releases/download/${tag}/${full_apk_name}"
+          fi
           ios_ipa_url="https://github.com/${repo}/releases/download/${tag}/${ios_ipa_name}"
           release_url="https://github.com/${repo}/releases/tag/${tag}"
           source_file="altstore.json"
@@ -754,6 +782,9 @@ jobs:
           fi
 
           uploads=("$apk" "$sums" "$ios_ipa" "$ios_sums" "$source_zip")
+          if [ -n "$full_apk" ]; then
+            uploads+=("$full_apk")
+          fi
           if [ -n "$windows_publish_path" ]; then
             uploads+=("$windows_publish_path" "$windows_sums")
             if [ -n "$windows_usage_path" ]; then
@@ -825,6 +856,8 @@ jobs:
             --argjson version_code "$version_code" \
             --arg sha256 "$sha256" \
             --arg apk_url "$apk_url" \
+            --arg full_apk_url "$full_apk_url" \
+            --arg full_sha256 "$full_sha256" \
             --arg tag_name "$tag" \
             --arg html_url "$release_url" \
             --arg ios_version_name "$ios_version_name" \
@@ -846,6 +879,10 @@ jobs:
              | .sha256=$sha256
              | .apk_url=$apk_url
              | .url=$apk_url
+             | .apk_lite_url=$apk_url
+             | .apk_lite_sha256=$sha256
+             | .apk_full_url=$full_apk_url
+             | .apk_full_sha256=$full_sha256
              | .tag_name=$tag_name
              | .html_url=$html_url
              | .ios={version_name:$ios_version_name, build:$ios_build, sha256:$ios_sha256,

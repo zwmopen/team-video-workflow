@@ -82,7 +82,8 @@ public final class RemoteRelayPresence {
                         RemoteRelayClient.heartbeat(session, service.buildPublicDeviceInfo());
                     }
                     if (OnlineService.isAutoReceiveEnabled(service)) {
-                        if (cadence.peers(now, socketReady, (pending & PEERS) != 0, receiver != null && !receiver.isClosed())) {
+                        if (OptionalModules.hasWebRtc()
+                                && cadence.peers(now, socketReady, (pending & PEERS) != 0, receiver != null && !receiver.isClosed())) {
                             JSONArray peers = RemoteRelayClient.p2pRequest(session, "", null).optJSONArray("sessions");
                             for (int i = 0; peers != null && i < peers.length(); i++) {
                                 JSONObject item = peers.getJSONObject(i);

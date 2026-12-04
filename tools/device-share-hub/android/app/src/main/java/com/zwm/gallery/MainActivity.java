@@ -42,8 +42,11 @@ import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ImageSpan;
 import android.util.Log;
 import android.util.LruCache;
 import android.util.TypedValue;
@@ -87,12 +90,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 public final class MainActivity extends Activity {
-    private static final int THUMBNAIL_CACHE_SIZE = (int) Math.max(16 * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8);
+    private static final int THUMBNAIL_CACHE_SIZE = (int) Math.max(24 * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6);
+    private static final ConcurrentHashMap<String, Bitmap> ACTION_ICON_CACHE = new ConcurrentHashMap<>();
     private static final LruCache<String, Bitmap> THUMBNAIL_CACHE = new LruCache<String, Bitmap>(THUMBNAIL_CACHE_SIZE) {
         @Override
         protected int sizeOf(String key, Bitmap bitmap) {
@@ -3668,13 +3673,23 @@ public final class MainActivity extends Activity {
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), visualPill, null));
 
         String iconKind = destructive ? "trash" : (label != null && label.contains("复制") ? "copy" : "refresh");
-        BitmapDrawable iconDrawable = buildActionVectorIcon(iconKind, iconColor);
-        button.setCompoundDrawablePadding(dp(4));
-        button.setCompoundDrawablesRelative(iconDrawable, null, null, null);
+        Bitmap iconBitmap = buildActionVectorBitmap(iconKind, iconColor);
+        button.setCompoundDrawablesRelative(null, null, null, null);
+        BitmapDrawable spanDrawable = new BitmapDrawable(getResources(), iconBitmap);
+        spanDrawable.setBounds(0, 0, iconBitmap.getWidth(), iconBitmap.getHeight());
+        int spanAlign = Build.VERSION.SDK_INT >= 29 ? ImageSpan.ALIGN_CENTER : ImageSpan.ALIGN_BASELINE;
+        SpannableStringBuilder styledLabel = new SpannableStringBuilder("  " + (label == null ? "" : label));
+        styledLabel.setSpan(new ImageSpan(spanDrawable, spanAlign), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        button.setText(styledLabel);
     }
 
-    private BitmapDrawable buildActionVectorIcon(String kind, int color) {
+    private Bitmap buildActionVectorBitmap(String kind, int color) {
         int sizePx = Math.max(15, dp(15));
+        String cacheKey = kind + "_" + color + "_" + sizePx;
+        Bitmap cached = ACTION_ICON_CACHE.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) {
+            return cached;
+        }
         float scale = sizePx / 24f;
         Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
@@ -3714,9 +3729,8 @@ public final class MainActivity extends Activity {
             path.lineTo(10f * scale, 12f * scale);
         }
         canvas.drawPath(path, p);
-        BitmapDrawable d = new BitmapDrawable(getResources(), bmp);
-        d.setBounds(0, 0, sizePx, sizePx);
-        return d;
+        ACTION_ICON_CACHE.putIfAbsent(cacheKey, bmp);
+        return bmp;
     }
 
     private LinearLayout.LayoutParams compactButtonRowParams(boolean withLeftMargin) {

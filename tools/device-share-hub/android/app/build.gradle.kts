@@ -3,6 +3,7 @@ plugins {
 }
 
 val excludeWebRtc = providers.gradleProperty("dshExcludeWebRtc").orNull.toBoolean()
+val arm64Only = providers.gradleProperty("dshArm64Only").orNull.toBoolean()
 
 android {
     namespace = "com.zwm.gallery"
@@ -25,10 +26,15 @@ android {
         applicationId = "com.zwm.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 277
-        versionName = "0.9.9"
+        versionCode = 278
+        versionName = "0.9.10"
         buildConfigField("boolean", "DSH_EXCLUDE_IMAGE_PROCESSING", excludeImageProc.toString())
         buildConfigField("boolean", "DSH_EXCLUDE_WEBRTC", excludeWebRtc.toString())
+        if (arm64Only) {
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
     }
 
     buildTypes {

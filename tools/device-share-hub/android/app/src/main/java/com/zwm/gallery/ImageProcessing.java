@@ -40,6 +40,10 @@ final class ImageProcessing {
         return context.getSharedPreferences("image_processing_v1", Context.MODE_PRIVATE);
     }
 
+    static boolean isAvailable() {
+        return NATIVE_AVAILABLE;
+    }
+
     static boolean enabled(Context context) {
         return NATIVE_AVAILABLE && prefs(context).getBoolean("enabled", false) &&
                 prefs(context).getInt("strength", 45) > 0;

@@ -21,7 +21,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ProcessingSettingsDialog extends SettingsScreen {
-    ProcessingSettingsDialog(Activity owner) { super(owner); }
+    private final Activity ownerActivity;
+    ProcessingSettingsDialog(Activity owner) { super(owner); this.ownerActivity = owner; }
     private final ExecutorService previewWorker = Executors.newSingleThreadExecutor();
     private final Switch[] operators = new Switch[ImageProcessing.LABELS.length];
     private Switch enabled;
@@ -37,6 +38,13 @@ public final class ProcessingSettingsDialog extends SettingsScreen {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (!ImageProcessing.isAvailable()) {
+            LinearLayout opt = section("按需组件");
+            TextView tip = label("当前为极速轻量版，本地图片加工组件未预装（节省约 57 MB 安装空间）。", 14, false);
+            secondary(tip);
+            opt.addView(tip);
+            opt.addView(button("按需下载完整增强版", () -> UpdateChecker.downloadEdition(ownerActivity, true)));
+        }
         SharedPreferences prefs = ImageProcessing.prefs(getContext());
         enabled = toggle(section("分享设置"), "分享时加工图片", prefs.getBoolean("enabled", false));
         strength = adjustment(section("整体效果"), "加工强度", prefs.getInt("strength", 45), 100, "%");
@@ -55,10 +63,13 @@ public final class ProcessingSettingsDialog extends SettingsScreen {
         ImageView original = previewImage(preview, "示例原图");
         original.setImageBitmap(sample);
         resultImage = previewImage(preview, "加工结果");
-        previewStatus = label("点「预览当前设置」查看效果", 14, false);
+        previewStatus = label(ImageProcessing.isAvailable()
+                ? "点「预览当前设置」查看效果"
+                : "轻量版未预装本地加工插件，上方点「按需下载完整增强版」即可开启效果预览与分享加工", 14, false);
         secondary(previewStatus);
         preview.addView(previewStatus);
         Button refresh = button("预览当前设置", () -> {});
+        refresh.setEnabled(ImageProcessing.isAvailable());
         refresh.setOnClickListener(v -> preview(refresh));
         preview.addView(refresh);
 

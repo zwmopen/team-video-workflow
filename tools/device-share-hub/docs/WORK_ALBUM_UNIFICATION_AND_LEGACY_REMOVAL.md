@@ -154,3 +154,14 @@ Windows 文件资源管理器
    - `%LOCALAPPDATA%\Programs\DeviceShareHub\OnlineGallery-0.1.3\` 及 `Startup\OnlineGallery-Supervisor.vbs`
    - `%LOCALAPPDATA%\DeviceShareHub\Gallery\`（`authorized-devices.json`、`settings.json`、`ai_edit_sessions\`、`logs\` 等唯一业务状态目录）
    - `Startup\文件分发工作台（稳定版）.lnk`（端口 `4348`，独立 Electron 工作台）与 `D:\江湖有旅人\03-生产车间\` 业务成品库
+
+### 6.4 P1 正式卸载与残留清理执行回执（2026-12-04 获用户授权后执行）
+
+- **备份留档**：[legacy-sender-V4.3.35.zip](file:///C:/Users/z/AppData/Local/Programs/DeviceShareHub/OnlineGallery-0.1.3/backup_20261204/legacy_removed/legacy-sender-V4.3.35.zip)（含原 `文件收发中控-Windows-V4.3.35.exe` `7,619,584` bytes）。
+- **已终止并卸载移除**：
+  - 终止后台残留进程 `PID 35948`（`文件收发中控-Windows-V4.3.35.exe`），校验备份 ZIP 后移除 `D:\江湖有旅人\工具和软件\团队工作台\模块\05-手机相册与设备授权\windows-native\out\文件收发中控-Windows-V4.3.35.exe`；
+  - 移除 `C:\Users\z\AppData\Local\Programs\DeviceShareHub\OnlineGallery-0.1.0`（`48,475,670` bytes）与 `OnlineGallery-0.1.1`（`87,458,623` bytes），累计释放约 `136.9 MB`；
+  - 删除 `Desktop\其他\` 下 4 个指向旧仓库路径的 `.lnk`（`【在线相册】一键强力重启.lnk`、`【在线相册】控制台与启动器.lnk`、`在线相册-开机自启.lnk`、`在线相册-状态.lnk`），以及旧 `shell:sendto\发送到相册设备.lnk`（已备份至 `backup_20261204\sendto_legacy\`）。
+- **唯一正式入口确认**：
+  - `Desktop\电脑在线相册.lnk` 已重指 `OnlineGallery-0.1.3\runtime\pythonw.exe` + `scripts\gallery_desktop.py` + `assets\app.ico,0`；
+  - Startup / `HKCU\...\Run` / `schtasks` 复检仅保留 `OnlineGallery-0.1.3` 的 `OnlineGallery-Supervisor`，无其他相册/旧中控自启残留；`:4348` 与 `%LOCALAPPDATA%\DeviceShareHub\Gallery\` 完好。

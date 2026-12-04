@@ -1800,6 +1800,10 @@ def _rewrite_manifest_for_lan(data: Dict[str, Any]) -> Dict[str, Any]:
         out["apk_url"] = "/download/apk"
     if out.get("url"):
         out["url"] = "/download/apk"
+    if out.get("apk_lite_url"):
+        out["apk_lite_url"] = "/download/apk"
+    if out.get("apk_full_url"):
+        out["apk_full_url"] = "/download/apk-full"
     ios = out.get("ios")
     if isinstance(ios, dict) and ios.get("ipa_url"):
         ios = dict(ios)
@@ -1975,6 +1979,7 @@ def fetch_update_manifest(force: bool = False, *, prefer_local: bool = False) ->
         with _UPDATE_LOCK:
             # 先把原始地址存下来（改写后就找不回来了）
             _UPDATE_ORIGIN_URLS["apk"] = data.get("apk_url", "")
+            _UPDATE_ORIGIN_URLS["apk-full"] = data.get("apk_full_url", "")
             _UPDATE_ORIGIN_URLS["ipa"] = (data.get("ios") or {}).get("ipa_url", "")
             if local_data:
                 _UPDATE_ORIGIN_URLS["local_apk"] = local_data.get("local_apk_path", "")
@@ -2085,7 +2090,9 @@ def fetch_altstore_manifest(force: bool = False) -> Dict[str, Any]:
 def _update_expected_sha(manifest: Dict[str, Any], kind: str) -> str:
     """清单里声明的该包 sha256（小写）；取不到就返回空，调用方跳过校验。"""
     if kind == "apk":
-        return (manifest.get("sha256") or "").strip().lower()
+        return (manifest.get("apk_lite_sha256") or manifest.get("sha256") or "").strip().lower()
+    if kind == "apk-full":
+        return (manifest.get("apk_full_sha256") or "").strip().lower()
     ios = manifest.get("ios") or {}
     return (ios.get("sha256") or "").strip().lower()
 
@@ -2100,6 +2107,8 @@ def _update_cache_file(kind: str, version: str, sha: str) -> str:
     而中转这边 downloads++、downloadFailures=0 —— 全绿，实则永远装不上。
     """
     tag = sha[:12] if sha else "nosha"
+    if kind == "apk-full":
+        return os.path.join(UPDATE_CACHE_DIR, "album-Android-full-%s-%s.apk" % (version, tag))
     return os.path.join(UPDATE_CACHE_DIR, "album-%s-%s-%s.%s"
                         % ("Android" if kind == "apk" else "iOS", version, tag, kind))
 
@@ -2147,7 +2156,7 @@ def _download_upstream(kind: str) -> Tuple[Optional[bytes], str]:
     with _UPDATE_LOCK:
         url = _UPDATE_ORIGIN_URLS.get(kind, "")
     if not url:
-        return None, "发布清单里没有 %s 下载地址" % ("APK" if kind == "apk" else "IPA")
+        return None, "发布清单里没有 %s 下载地址" % ("APK" if kind in ("apk", "apk-full") else "IPA")
     version = (manifest.get("version_name") or manifest.get("tag_name") or "0").lstrip("vV")
     if kind == "ipa":
         version = (manifest.get("ios") or {}).get("version_name", version)
@@ -6282,14 +6291,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/download/"):
             kind = path.rsplit("/", 1)[-1].lower()
-            if kind not in ("apk", "ipa"):
+            if kind not in ("apk", "apk-full", "ipa"):
                 self.send_error(404)
                 return
             payload, err = _download_upstream(kind)
             if payload is None:
                 self.send_json(502, {"ok": False, "error": err})
                 return
-            ctype = ("application/vnd.android.package-archive" if kind == "apk"
+            ctype = ("application/vnd.android.package-archive" if kind in ("apk", "apk-full")
                      else "application/octet-stream")
             try:
                 self.send_response(200)

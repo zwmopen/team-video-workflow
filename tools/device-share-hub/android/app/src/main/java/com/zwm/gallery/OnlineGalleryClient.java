@@ -290,7 +290,7 @@ public final class OnlineGalleryClient {
 
     public boolean shouldTryRemoteFirst() {
         if (!RemoteRelayProfile.isEnrolled(context)) return false;
-        boolean p2pOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P);
+        boolean p2pOn = OptionalModules.hasWebRtc() && RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P);
         boolean r2On = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.R2);
         if (!p2pOn && !r2On) return false;
         if (!RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.USB)
@@ -1327,7 +1327,7 @@ public final class OnlineGalleryClient {
             File dir = tempFile.getParentFile();
             if (dir != null && !dir.exists()) dir.mkdirs();
             FileOutputStream out = new FileOutputStream(tempFile);
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[32768];
             int len;
             long totalBytes = 0;
             try {
@@ -2292,7 +2292,9 @@ public final class OnlineGalleryClient {
     private List<OnlineWorkEntry> fetchRemoteCatalogSnapshot() throws Exception {
         RemoteRelayClient.Session session = RemoteRelayClient.ensureSession(context);
         JSONObject manifest = RemoteRelayClient.fetchCatalogManifest(session);
-        CatalogDirectClient.prewarm(context, session, manifest.optString("catalogDirectDeviceId"));
+        if (OptionalModules.hasWebRtc()) {
+            CatalogDirectClient.prewarm(context, session, manifest.optString("catalogDirectDeviceId"));
+        }
         JSONArray rawWorks = manifest.optJSONArray("works");
         JSONArray normWorks = new JSONArray();
         java.util.Map<String, Integer> catCounts = new java.util.LinkedHashMap<>();
@@ -2334,7 +2336,7 @@ public final class OnlineGalleryClient {
 
     private void pullFullImageFromRemote(RemoteRelayClient.Session session, String workId, String fileName,
                                          File destination) throws Exception {
-        boolean p2pOn = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P);
+        boolean p2pOn = OptionalModules.hasWebRtc() && RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.P2P);
         boolean r2On = RemoteRelayProfile.isChannelEnabled(context, RemoteRelayProfile.Channel.R2);
         if (p2pOn && RemoteRelayProfile.getStrategy(context) != RemoteRelayProfile.TransportStrategy.R2_FIRST
                 && CatalogDirectClient.download(session, workId, fileName, destination)) {

@@ -40,13 +40,15 @@ final class UpdateChecker {
                 activity.getSharedPreferences("device_share", Activity.MODE_PRIVATE);
         String current = currentVersion(activity);
         String pendingVersion = prefs.getString(PREF_PENDING_DOWNLOAD_VERSION, "");
-        if (!pendingVersion.isEmpty() && !isNewer(pendingVersion, current)) {
+        if (!pendingVersion.isEmpty() && ((!OptionalModules.isEditionSwitchTag(pendingVersion) && !isNewer(pendingVersion, current))
+                || OptionalModules.matchesEditionTag(pendingVersion))) {
             prefs.edit().remove(PREF_PENDING_DOWNLOAD_ID)
                     .remove(PREF_PENDING_DOWNLOAD_SHA256)
                     .remove(PREF_PENDING_DOWNLOAD_VERSION).apply();
         }
         String readyVersion = prefs.getString(PREF_READY_DOWNLOAD_VERSION, "");
-        if (!readyVersion.isEmpty() && !isNewer(readyVersion, current)) {
+        if (!readyVersion.isEmpty() && ((!OptionalModules.isEditionSwitchTag(readyVersion) && !isNewer(readyVersion, current))
+                || OptionalModules.matchesEditionTag(readyVersion))) {
             removeReadyFile(activity, prefs.getString(PREF_READY_FILE_NAME, ""));
             prefs.edit().remove(PREF_READY_DOWNLOAD_ID)
                     .remove(PREF_READY_DOWNLOAD_VERSION)
@@ -92,14 +94,24 @@ final class UpdateChecker {
                         release.optString("tag_name", "")).replaceFirst("^[vV]", "");
                 String apkUrl = release.optString("apk_url", "");
                 String sha256 = release.optString("sha256", "");
+                if (!OptionalModules.isLiteEdition()) {
+                    String fullUrl = release.optString("apk_full_url", "");
+                    String fullSha = release.optString("apk_full_sha256", "");
+                    if (!fullUrl.isEmpty() && !fullSha.isEmpty()) {
+                        apkUrl = fullUrl;
+                        sha256 = fullSha;
+                    }
+                }
+                final String targetUrl = apkUrl;
+                final String targetSha = sha256;
                 String source = release.optString("source", "cloud");
                 String current = currentVersion(activity);
                 String notes = release.optString("notes", "").trim();
                 markChecked(activity);
                 activity.runOnUiThread(() -> {
                     if (isNewer(tag, current)) {
-                        if (silent) downloadUpdate(activity, tag, apkUrl, sha256, notes);
-                        else showUpdate(activity, tag, apkUrl, sha256, source, notes);
+                        if (silent) downloadUpdate(activity, tag, targetUrl, targetSha, notes);
+                        else showUpdate(activity, tag, targetUrl, targetSha, source, notes);
                     } else if (shouldShowCheckResultToast(silent, showRoutineResult)) {
                         toast(activity, "当前已经是最新版本 " + current);
                     }
@@ -143,8 +155,9 @@ final class UpdateChecker {
                 activity.getSharedPreferences("device_share", Activity.MODE_PRIVATE);
         String version = prefs.getString(PREF_READY_DOWNLOAD_VERSION, "");
         String fileName = prefs.getString(PREF_READY_FILE_NAME, "");
-        if (!isNewer(version, currentVersion(activity))
-                || !fileName.matches("[A-Za-z0-9._-]+\\.apk")) return false;
+        boolean allowed = isNewer(version, currentVersion(activity))
+                || (OptionalModules.isEditionSwitchTag(version) && !OptionalModules.matchesEditionTag(version));
+        if (!allowed || !fileName.matches("[A-Za-z0-9._-]+\\.apk")) return false;
         File file = new File(new File(activity.getFilesDir(), "updates"), fileName);
         if (!file.isFile()) return false;
         String size = String.format(java.util.Locale.US, "%.2f MB",
@@ -196,6 +209,14 @@ final class UpdateChecker {
                 if (!apkUrl.isEmpty()) {
                     if (apkUrl.startsWith("/")) {
                         lanManifest.put("apk_url", lanServer + apkUrl);
+                    }
+                    String liteUrl = lanManifest.optString("apk_lite_url", "");
+                    if (liteUrl.startsWith("/")) {
+                        lanManifest.put("apk_lite_url", lanServer + liteUrl);
+                    }
+                    String fullUrl = lanManifest.optString("apk_full_url", "");
+                    if (fullUrl.startsWith("/")) {
+                        lanManifest.put("apk_full_url", lanServer + fullUrl);
                     }
                     lanManifest.put("source", "lan");
                     return lanManifest;
@@ -379,6 +400,48 @@ final class UpdateChecker {
     private static void markChecked(Activity activity) {
         activity.getSharedPreferences("device_share", Activity.MODE_PRIVATE).edit()
                 .putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
+    }
+
+    static void downloadEdition(Activity activity, boolean wantFull) {
+        if (activity == null) return;
+        toast(activity, wantFull ? "正在获取完整增强版下载地址…" : "正在获取极速轻量版下载地址…");
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        executor.execute(() -> {
+            try {
+                JSONObject release = fetchManifest(activity);
+                String tag = release.optString("version_name",
+                        release.optString("tag_name", currentVersion(activity))).replaceFirst("^[vV]", "");
+                String url = wantFull
+                        ? release.optString("apk_full_url", "")
+                        : firstNonEmpty(release.optString("apk_lite_url", ""), release.optString("apk_url", ""));
+                String sha = wantFull
+                        ? release.optString("apk_full_sha256", "")
+                        : firstNonEmpty(release.optString("apk_lite_sha256", ""), release.optString("sha256", ""));
+                String editionVersion = tag + (wantFull ? "-full" : "-lite");
+                String notes = wantFull
+                        ? "按需安装完整增强版（增加跨网 P2P 直连与本地图片加工，原有相册与设置完整保留）"
+                        : "切换为极速轻量版（约 1.5 MB，保留全部日常浏览、分享与传图功能）";
+                activity.runOnUiThread(() -> {
+                    if (url.isEmpty() || sha.isEmpty()) {
+                        toast(activity, wantFull
+                                ? "新版本安装包正在云端打包中，请稍后再试"
+                                : "轻量版地址暂不可用，请稍后再试");
+                    } else {
+                        downloadUpdate(activity, editionVersion, url, sha, notes);
+                    }
+                });
+            } catch (Exception error) {
+                DiagnosticLog.write(activity, "edition_switch_failed", error.getMessage());
+                activity.runOnUiThread(() -> toast(activity, "获取组件版本失败，请确认网络或连接电脑后重试"));
+            } finally {
+                executor.shutdown();
+            }
+        });
+    }
+
+    private static String firstNonEmpty(String a, String b) {
+        if (a != null && !a.trim().isEmpty()) return a.trim();
+        return b == null ? "" : b.trim();
     }
 
     static String updateChannelLabel(Activity activity) {
