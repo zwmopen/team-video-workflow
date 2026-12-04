@@ -486,3 +486,73 @@ def test_http_key_mismatch_requires_explicit_admin_approval(tmp_path: Path):
                     assert json.loads(resp_ok.read().decode("utf-8")).get("ok") is True
             finally:
                 server.shutdown()
+
+
+def test_windows_context_menu_entries_filter_and_fallback():
+    import gallery_desktop
+
+    devices = [
+        {"deviceId": "dev-off", "displayName": "OfflinePhone", "ip": "192.168.1.9", "online": False, "permission": "rw"},
+        {"deviceId": "dev-ban", "displayName": "BannedPhone", "ip": "192.168.1.10", "online": True, "permission": "banned"},
+        {"deviceId": "dev-b", "displayName": "小米15", "ip": "192.168.1.100", "online": True, "permission": "rw"},
+        {"deviceId": "dev-a", "displayName": "华为Mate", "ip": "192.168.1.101", "online": True, "permission": "ro"},
+    ]
+    entries = gallery_desktop.build_windows_context_menu_entries(
+        devices,
+        python_exe=r"C:\py\pythonw.exe",
+        script_path=r"C:\app\gallery_desktop.py",
+        icon_path=r"C:\app\app.ico",
+    )
+    keys = [e["key"] for e in entries]
+    assert len(entries) == 3
+    assert entries[0]["muiverb"] == "● 华为Mate (192.168.1.101)"
+    assert "--send-to-device \"dev-a\" \"%1\"" in entries[0]["command"]
+    assert entries[1]["muiverb"] == "● 小米15 (192.168.1.100)"
+    assert keys[-1] == "99_picker"
+    assert entries[-1]["command_flags"] == 0x20
+    assert entries[-1]["multiselect_model"] == "Player"
+
+    empty_entries = gallery_desktop.build_windows_context_menu_entries(
+        [d for d in devices if not d["online"] or d["permission"] == "banned"],
+        python_exe=r"C:\py\pythonw.exe",
+        script_path=r"C:\app\gallery_desktop.py",
+        icon_path="",
+    )
+    assert [e["key"] for e in empty_entries] == ["01_empty", "99_picker"]
+    assert "--send-to \"%1\"" in empty_entries[0]["command"]
+
+
+def test_coalesce_send_to_paths_batches_concurrent_invocations():
+    import tempfile
+    import threading
+    from pathlib import Path
+    import gallery_desktop
+
+    with tempfile.TemporaryDirectory() as td:
+        qdir = Path(td)
+        results = []
+        barrier = threading.Barrier(3)
+
+        def _worker(path_val):
+            barrier.wait(timeout=3)
+            res = gallery_desktop.coalesce_send_to_paths(
+                "dev-phone-1",
+                [path_val],
+                queue_dir=qdir,
+                wait_sec=0.25,
+            )
+            results.append(res)
+
+        threads = [
+            threading.Thread(target=_worker, args=(rf"D:\tmp\f{i}.jpg",))
+            for i in range(3)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+
+        non_none = [r for r in results if r is not None]
+        assert len(non_none) == 1
+        assert sorted(non_none[0]) == [r"D:\tmp\f0.jpg", r"D:\tmp\f1.jpg", r"D:\tmp\f2.jpg"]
+        assert results.count(None) == 2

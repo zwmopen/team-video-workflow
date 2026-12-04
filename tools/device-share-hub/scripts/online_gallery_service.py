@@ -9398,7 +9398,93 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     _admin_cloud_at: float = 0.0
     _admin_cloud_refreshing: bool = False
     _admin_lan_refreshing: bool = False
+    _win_menu_sync_lock = threading.Lock()
     ADMIN_DEVICE_CACHE_TTL = 30.0
+
+    @classmethod
+    def _merge_device_list(cls, lan_list, cloud_by_id, auth_map):
+        lan_by_id = {}
+        for d in lan_list or ():
+            did = str(d.get("deviceId") or d.get("id") or "").strip()
+            if did:
+                lan_by_id[did] = d
+
+        all_ids = list(dict.fromkeys((*lan_by_id.keys(), *auth_map.keys(), *cloud_by_id.keys())))
+        result = []
+        for did in all_ids:
+            auth_item = auth_map.get(did, {})
+            lan_item = lan_by_id.get(did)
+            cloud_item = cloud_by_id.get(did)
+            original_name = resolve_friendly_device_name(
+                (lan_item or {}).get("name")
+                or (cloud_item or {}).get("name")
+                or auth_item.get("device_name")
+                or "",
+                auth_item.get("user_agent", ""),
+                (lan_item or {}).get("ip") or auth_item.get("last_seen_ip") or "",
+            )
+            alias = repair_mojibake_text(auth_item.get("alias") or "")
+            perm = admin_console.normalize_permission(auth_item)
+            if (
+                cloud_item is not None
+                and "remoteAllowed" in cloud_item
+                and perm == "banned"
+                and cloud_item.get("remoteAllowed")
+                and not auth_item.get("banned_at")
+                and str(auth_item.get("permission") or "").lower() != "banned"
+            ):
+                perm = "rw"
+            online = bool((lan_item and lan_item.get("online", True)) or (cloud_item and cloud_item.get("online")))
+            result.append({
+                "deviceId": did,
+                "shortId": admin_console.short_device_id(did),
+                "originalName": original_name,
+                "alias": alias,
+                "displayName": alias or original_name,
+                "online": online,
+                "ip": (lan_item or {}).get("ip") or auth_item.get("last_seen_ip") or "",
+                "port": int((lan_item or {}).get("port") or 45833),
+                "permission": perm,
+                "pendingCount": int(auth_item.get("pending_count") or 0),
+                "lastSeen": (lan_item or {}).get("lastSeen") or "",
+            })
+        result.sort(key=lambda x: (0 if x["online"] else 1, -(x["pendingCount"]), x["displayName"]))
+        return result
+
+    @classmethod
+    def _schedule_windows_context_menu_sync(cls, force: bool = False):
+        if sys.platform != "win32":
+            return None
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("DSH_GALLERY_DISABLE_SHELL_MENU") == "1":
+            return None
+
+        def _sync_worker():
+            try:
+                if not cls._win_menu_sync_lock.acquire(blocking=False):
+                    return
+                try:
+                    with AUTHORIZED_DEVICES_LOCK:
+                        auth_map = load_authorized_devices()
+                    peek_list, peek_at = cls.phone_cache.peek()
+                    with cls._admin_device_cache_lock:
+                        lan_list = (
+                            list(peek_list)
+                            if peek_at >= cls._admin_lan_at and peek_list
+                            else list(cls._admin_lan_devices)
+                        )
+                        cloud_by_id = dict(cls._admin_cloud_devices)
+                    devices = cls._merge_device_list(lan_list, cloud_by_id, auth_map)
+                    import gallery_desktop
+
+                    gallery_desktop.sync_windows_context_menu(devices, force=force)
+                finally:
+                    cls._win_menu_sync_lock.release()
+            except Exception:
+                pass
+
+        t = threading.Thread(target=_sync_worker, daemon=True, name="WinContextMenuSync")
+        t.start()
+        return t
 
     @classmethod
     def _trigger_admin_lan_refresh(cls, force: bool = False) -> Optional[threading.Thread]:
@@ -9421,6 +9507,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         cls._admin_lan_devices = fetched
                     cls._admin_lan_at = time.time()
                     cls._admin_lan_refreshing = False
+                cls._schedule_windows_context_menu_sync()
 
         t = threading.Thread(target=_worker, daemon=True, name="AdminLanRefresh")
         t.start()
@@ -9452,6 +9539,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         cls._admin_cloud_devices = fetched
                     cls._admin_cloud_at = time.time()
                     cls._admin_cloud_refreshing = False
+                cls._schedule_windows_context_menu_sync()
 
         t = threading.Thread(target=_worker, daemon=True, name="AdminCloudRefresh")
         t.start()
@@ -9493,46 +9581,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if self.bridge and (cloud_at <= 0.0 or (now - cloud_at) >= cls.ADMIN_DEVICE_CACHE_TTL):
                 cls._trigger_admin_cloud_refresh(self.bridge)
 
-        lan_by_id = {}
-        for d in lan_list:
-            did = str(d.get("deviceId") or d.get("id") or "").strip()
-            if did:
-                lan_by_id[did] = d
-
-        all_ids = list(dict.fromkeys((*lan_by_id.keys(), *auth_map.keys(), *cloud_by_id.keys())))
-        result = []
-        for did in all_ids:
-            auth_item = auth_map.get(did, {})
-            lan_item = lan_by_id.get(did)
-            cloud_item = cloud_by_id.get(did)
-            original_name = resolve_friendly_device_name(
-                (lan_item or {}).get("name")
-                or (cloud_item or {}).get("name")
-                or auth_item.get("device_name")
-                or "",
-                auth_item.get("user_agent", ""),
-                (lan_item or {}).get("ip") or auth_item.get("last_seen_ip") or "",
-            )
-            alias = repair_mojibake_text(auth_item.get("alias") or "")
-            perm = admin_console.normalize_permission(auth_item)
-            if cloud_item is not None and "remoteAllowed" in cloud_item and perm == "banned" and cloud_item.get("remoteAllowed") and not auth_item.get("banned_at") and str(auth_item.get("permission") or "").lower() != "banned":
-                perm = "rw"
-            online = bool((lan_item and lan_item.get("online", True)) or (cloud_item and cloud_item.get("online")))
-            result.append({
-                "deviceId": did,
-                "shortId": admin_console.short_device_id(did),
-                "originalName": original_name,
-                "alias": alias,
-                "displayName": alias or original_name,
-                "online": online,
-                "ip": (lan_item or {}).get("ip") or auth_item.get("last_seen_ip") or "",
-                "port": int((lan_item or {}).get("port") or 45833),
-                "permission": perm,
-                "pendingCount": int(auth_item.get("pending_count") or 0),
-                "lastSeen": (lan_item or {}).get("lastSeen") or "",
-            })
-        result.sort(key=lambda x: (0 if x["online"] else 1, -(x["pendingCount"]), x["displayName"]))
-        return result
+        return cls._merge_device_list(lan_list, cloud_by_id, auth_map)
 
     def _current_admin_settings_snapshot(self):
         try:
@@ -9625,6 +9674,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 status="成功",
                 device_id=device_id,
             )
+            type(self)._schedule_windows_context_menu_sync()
             return self.send_json(200, {"ok": True, "deviceId": device_id, "permission": perm})
 
         if path.startswith("/api/admin/devices/") and path.endswith("/alias"):
@@ -9648,6 +9698,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 status="成功",
                 device_id=device_id,
             )
+            type(self)._schedule_windows_context_menu_sync()
             return self.send_json(200, {"ok": True, "deviceId": device_id, "alias": alias})
 
         if path == "/api/admin/transfers/send":
@@ -10326,12 +10377,14 @@ def start_lan_beacon(port: int = DEFAULT_PORT, beacon_port: int = BEACON_PORT):
 
         while True:
             now = time.time()
-            # 每 30 秒刷新一次本机 IP 与广播目标（切换网络/IP 变化时自动跟上）
+            # 每 30 秒刷新一次本机 IP 与广播目标（切换网络/IP 变化时自动跟上），并刷新在线手机右键菜单
             if now - last_refresh > 30:
                 ip_cache = get_local_ip()
                 local_ips = set(get_all_local_ips())
                 broadcast_targets = get_broadcast_targets()
                 last_refresh = now
+                if sys.platform == "win32" and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    OnlineGalleryHandler._trigger_admin_lan_refresh(force=False)
 
             if now - last_broadcast >= BEACON_INTERVAL:
                 data = _payload(ip_cache)
@@ -10631,6 +10684,7 @@ def run_service(port: int = DEFAULT_PORT, library_root: str = DEFAULT_LIBRARY_RO
     serve_thread = threading.Thread(target=server.serve_forever, daemon=True, name="HttpServe")
     serve_thread.start()
     if not loopback_only:
+        OnlineGalleryHandler._schedule_windows_context_menu_sync(force=True)
         OnlineGalleryHandler._trigger_admin_lan_refresh(force=False)
 
     # 启动纯静默 ADB 隧道守护（0 弹窗 0 黑框）
