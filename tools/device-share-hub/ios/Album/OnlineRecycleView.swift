@@ -107,8 +107,6 @@ final class OnlineRecycleViewController: UITableViewController {
             refreshFooterAppearance()
         }
     }
-        loadData()
-    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
