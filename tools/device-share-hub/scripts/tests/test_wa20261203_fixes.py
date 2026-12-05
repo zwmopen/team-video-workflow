@@ -556,3 +556,134 @@ def test_coalesce_send_to_paths_batches_concurrent_invocations():
         assert len(non_none) == 1
         assert sorted(non_none[0]) == [r"D:\tmp\f0.jpg", r"D:\tmp\f1.jpg", r"D:\tmp\f2.jpg"]
         assert results.count(None) == 2
+
+
+def test_direct_mode_blocks_banned_device_and_migrates_bare_legacy_android_id():
+    import hashlib
+    import json
+    import tempfile
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+    import uuid
+    from http.server import ThreadingHTTPServer
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+    import online_gallery_service as svc
+    from remote_catalog_bridge import sign_es256_p1363
+
+    def _gen():
+        priv = ec.generate_private_key(ec.SECP256R1())
+        return priv, jwk_from_public_key(priv.public_key())
+
+    priv_banned, jwk_banned = _gen()
+    priv_mig, jwk_mig = _gen()
+    priv_new, jwk_new = _gen()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        lib = root / "lib"
+        work_dir = lib / "杭州" / "已发送0次（抖音小红书可发）" / "测试作品_20261205"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        (work_dir / "P1.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        (work_dir / "文案.txt").write_text(
+            "<<<XHS_START>>>\n杭州团建真实行程测试文案，包含足够字数以通过实质字数校验。\n<<<XHS_END>>>",
+            encoding="utf-8",
+        )
+        auth_file = root / "authorized-devices.json"
+        bare_legacy_id = "44cd3c06cff5aabb"
+        prefixed_mig_id = f"android-{bare_legacy_id}"
+        banned_id = "android-banned-dev-01"
+        new_unknown_id = "android-unknown-dev-99"
+        auth_file.write_text(
+            json.dumps({
+                bare_legacy_id: {"device_name": "Redmi Note 8", "permission": "rw", "approved_at": 1700000000},
+                banned_id: {
+                    "device_name": "Banned Phone",
+                    "permission": "banned",
+                    "approved_at": 0,
+                    "approval_key": hashlib.sha256(json.dumps(jwk_banned, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                    "signing_public_key": jwk_banned,
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        class TestHandler(svc.OnlineGalleryHandler):
+            managed = {
+                "access": "direct",
+                "profile": "folders",
+                "legacy_writes": True,
+                "processing": False,
+                "auto_live": False,
+                "library_enabled": True,
+            }
+
+            def _is_managed_lan_client(self):
+                return self.headers.get("X-Sim-Lan") == "1" or bool(self.headers.get("X-Album-Device"))
+
+        TestHandler.scanner = svc.WorkScanner(str(lib), enable_legacy_writes=True, enable_source_compare=True)
+        TestHandler.scanner.scan(force=True)
+
+        with patch.object(svc, "AUTHORIZED_DEVICES_FILE", str(auth_file)), \
+             patch.dict("os.environ", {"DSH_GALLERY_LOG_DIR": str(root / "logs")}):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                def call(path, method="GET", body_dict=None, dev_id=None, priv_key=None, sim_lan=True):
+                    raw = json.dumps(body_dict).encode("utf-8") if body_dict is not None else None
+                    hdrs = {"Host": "lan-client" if sim_lan else f"127.0.0.1:{server.server_port}"}
+                    if sim_lan:
+                        hdrs["X-Sim-Lan"] = "1"
+                    if raw is not None:
+                        hdrs["Content-Type"] = "application/json"
+                    if dev_id and priv_key:
+                        proof = {
+                            "method": method,
+                            "deviceId": dev_id,
+                            "nonce": str(uuid.uuid4()),
+                            "time": int(time.time() * 1000),
+                            "targetHash": hashlib.sha256(path.encode("utf-8")).hexdigest(),
+                        }
+                        if raw is not None:
+                            proof["bodyHash"] = hashlib.sha256(raw).hexdigest()
+                        hdrs["X-Album-Device"] = dev_id
+                        hdrs["X-Album-Nonce"] = proof["nonce"]
+                        hdrs["X-Album-Time"] = str(proof["time"])
+                        hdrs["X-Album-Signature"] = sign_es256_p1363(priv_key, proof)
+                    req = urllib.request.Request(base + path, data=raw, method=method, headers=hdrs)
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as err:
+                        return err.code, json.loads(err.read().decode("utf-8"))
+
+                # 1) Even under access=="direct", an explicitly banned device CANNOT read works/categories (both LAN & USB loopback)
+                for sim_lan in (True, False):
+                    st_w, res_w = call("/api/online/works", dev_id=banned_id, priv_key=priv_banned, sim_lan=sim_lan)
+                    assert st_w == 403 and res_w.get("code") == "device_approval_required", (sim_lan, st_w, res_w)
+                    st_c, res_c = call("/api/online/categories", dev_id=banned_id, priv_key=priv_banned, sim_lan=sim_lan)
+                    assert st_c == 403 and res_c.get("code") == "device_approval_required", (sim_lan, st_c, res_c)
+
+                # 2) Bare legacy rw ID auto-migrates to android-<id> with permission=="rw" on remote-enroll
+                st_m, res_m = call("/api/online/remote-enroll", "POST", {
+                    "deviceId": prefixed_mig_id,
+                    "deviceName": "Redmi Note 8",
+                    "signingPublicKey": jwk_mig,
+                })
+                assert st_m == 200 and res_m.get("localApproved") is True and res_m.get("permission") == "rw", (st_m, res_m)
+
+                # 3) Unknown new android-<id> without bare legacy entry stays banned
+                st_u, res_u = call("/api/online/remote-enroll", "POST", {
+                    "deviceId": new_unknown_id,
+                    "deviceName": "New Phone",
+                    "signingPublicKey": jwk_new,
+                })
+                assert st_u == 403 and res_u.get("code") == "approval_pending", (st_u, res_u)
+            finally:
+                server.shutdown()

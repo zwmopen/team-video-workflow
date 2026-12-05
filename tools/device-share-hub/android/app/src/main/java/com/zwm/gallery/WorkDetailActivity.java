@@ -419,7 +419,7 @@ public final class WorkDetailActivity extends Activity {
                                             }
                                             @Override public void onError(Exception e) {
                                                 chromeHolder[0].setLoadingStatus(false, false, "");
-                                                Toast.makeText(WorkDetailActivity.this, "请先连接电脑局域网以使用 AI 改图", Toast.LENGTH_SHORT).show();
+                                                Toast.makeText(WorkDetailActivity.this, OnlineGalleryClient.formatAiEditErrorMessage(e), Toast.LENGTH_LONG).show();
                                             }
                                         }));
                             } catch (Exception e) {

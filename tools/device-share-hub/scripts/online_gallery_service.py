@@ -5326,6 +5326,19 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     lan_members = {}
     lan_nonces = {}
 
+    def _is_explicitly_banned_lan_device(self) -> Tuple[bool, bool]:
+        """Return (is_banned, hard_banned) if request carries a banned X-Album-Device."""
+        device_id = (self.headers.get("X-Album-Device") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id):
+            return False, False
+        with AUTHORIZED_DEVICES_LOCK:
+            entry = load_authorized_devices().get(device_id)
+        if not isinstance(entry, dict) or not entry:
+            return False, False
+        if admin_console.normalize_permission(entry) == "banned":
+            return True, bool(entry.get("banned_at"))
+        return False, False
+
     def _approved_lan_request(self, method, body=None):
         # Authenticate the specific request without sending a reusable relay token over HTTP.
         from remote_catalog_bridge import verify_es256_p1363
@@ -5384,6 +5397,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return True
 
     def _local_admin_request(self, allow_embedded_page=False):
+        if self.headers.get("X-Album-Device"):
+            return False
         from ipaddress import ip_address
         host = self.headers.get("Host", "").lower()
         port = getattr(self.server, "server_port", DEFAULT_PORT)
@@ -5545,9 +5560,25 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 return False
             if (method == "GET" and (cfg["profile"] == "legacy" or cfg.get("legacy_writes"))
                     and (path in ("/latest.json", "/altstore.json") or path.startswith("/download/"))):
+                is_banned, hard_banned = self._is_explicitly_banned_lan_device()
+                if is_banned:
+                    self.send_json(403, {
+                        "ok": False,
+                        "code": "device_banned" if hard_banned else "device_approval_required",
+                        "message": "该设备已被禁止访问电脑相册" if hard_banned else "该设备未获授权，请在电脑「设备权限」批准后访问",
+                    })
+                    return False
                 if cfg["access"] == "direct" or self._approved_lan_request("GET"):
                     return True
             if method == "GET" and path == "/api/online/transfer-stats":
+                is_banned, hard_banned = self._is_explicitly_banned_lan_device()
+                if is_banned:
+                    self.send_json(403, {
+                        "ok": False,
+                        "code": "device_banned" if hard_banned else "device_approval_required",
+                        "message": "该设备已被禁止访问电脑相册" if hard_banned else "该设备未获授权，请在电脑「设备权限」批准后访问",
+                    })
+                    return False
                 self._stats_device_approved = self._approved_lan_request("GET")
                 if cfg["access"] == "direct" or self._stats_device_approved:
                     return True
@@ -5561,6 +5592,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 if self.scanner.library_profile == "generic" and path == "/api/online/live-video":
                     self.send_json(404, {"ok": False, "code": "live_video_unavailable"})
                     return False
+                is_banned, hard_banned = self._is_explicitly_banned_lan_device()
+                if is_banned:
+                    self.send_json(403, {
+                        "ok": False,
+                        "code": "device_banned" if hard_banned else "device_approval_required",
+                        "message": "该设备已被禁止访问电脑相册" if hard_banned else "该设备未获授权，请在电脑「设备权限」批准后访问",
+                    })
+                    return False
                 if cfg["access"] == "direct" or self._approved_lan_request("GET"):
                     return True
             if method == "POST" and path in ("/api/online/remote-enroll", "/api/online/request-access"):
@@ -5569,6 +5608,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 if cfg.get("library_enabled") is False:
                     self.send_json(403, {"ok": False, "code": "library_disabled",
                                          "message": "电脑端已关闭在线相册读取"})
+                    return False
+                is_banned, hard_banned = self._is_explicitly_banned_lan_device()
+                if is_banned:
+                    self.send_json(403, {
+                        "ok": False,
+                        "code": "device_banned" if hard_banned else "device_approval_required",
+                        "message": "该设备已被禁止访问电脑相册" if hard_banned else "该设备未获授权，请在电脑「设备权限」批准后访问",
+                    })
                     return False
                 if cfg["access"] == "direct":
                     return True
@@ -8019,6 +8066,18 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         return self.send_json(403, {"ok": False, "code": "device_banned",
                                                     "message": "该设备已被禁止访问电脑成品库"})
                     if not item.get("approval_key"):
+                        legacy_item = None
+                        legacy_perm = "banned"
+                        if perm == "banned" and device_id.startswith("android-") and not (isinstance(item, dict) and item.get("banned_at")):
+                            bare_id = device_id[len("android-"):]
+                            candidate = devices.get(bare_id)
+                            if (isinstance(candidate, dict)
+                                    and not candidate.get("signing_public_key")
+                                    and not candidate.get("banned_at")):
+                                cand_perm = admin_console.normalize_permission(candidate)
+                                if cand_perm in ("rw", "ro"):
+                                    legacy_item = candidate
+                                    legacy_perm = cand_perm
                         if item and perm in ("rw", "ro"):
                             # Migrate legacy pre-approved device entry without revoking its existing permission.
                             clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
@@ -8032,6 +8091,31 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                 item["approved_at"] = int(time.time())
                             devices[device_id] = item
                             save_authorized_devices(devices)
+                        elif legacy_item is not None:
+                            clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
+                            devices[device_id] = {
+                                "device_name": clean_name or legacy_item.get("device_name") or "Android 设备",
+                                "approval_key": key,
+                                "approved_at": int(legacy_item.get("approved_at") or int(time.time())),
+                                "permission": legacy_perm,
+                                "pending_count": 0,
+                                "request_ids": [],
+                                "signing_public_key": signing_key,
+                                "requested_at": int(time.time()),
+                                "last_seen_ip": client_ip,
+                                "user_agent": str(self.headers.get("User-Agent") or ""),
+                                "host_id": gallery_settings.get_host_id(),
+                            }
+                            item = devices[device_id]
+                            perm = legacy_perm
+                            save_authorized_devices(devices)
+                            perm_label = "可读可写" if legacy_perm == "rw" else "只读"
+                            self._admin_event_log().record(
+                                "device",
+                                f"{devices[device_id]['device_name']} 自动继承旧设备权限（{perm_label}）",
+                                status="已授权",
+                                device_id=device_id,
+                            )
                         else:
                             cutoff = int(time.time()) - 24 * 60 * 60
                             devices = {did: device for did, device in devices.items()
@@ -9933,7 +10017,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         from ipaddress import IPv4Address, IPv4Network
         import psutil
         try:
-            address = IPv4Address(self.client_address[0])
+            raw_ip = (self.client_address[0] if self.client_address else "").strip()
+            if raw_ip in ("127.0.0.1", "::1") and self.headers.get("X-Album-Device"):
+                return True
+            address = IPv4Address(raw_ip)
             private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
             if not any(address in IPv4Network(network) for network in private):
                 return False

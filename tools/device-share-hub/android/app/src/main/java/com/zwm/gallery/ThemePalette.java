@@ -145,14 +145,14 @@ public final class ThemePalette {
         return isDarkMode(c) ? Color.rgb(44, 44, 46) : Color.rgb(224, 228, 226);
     }
 
-    /** 已使用作品的置灰卡片背景色 */
+    /** 已使用作品的显著高亮卡片背景色（柔绿区分未用卡片） */
     public static int getCardUsedBg(Context c) {
-        return isDarkMode(c) ? Color.rgb(24, 24, 24) : Color.rgb(243, 245, 243);
+        return isDarkMode(c) ? Color.rgb(22, 42, 32) : Color.rgb(232, 246, 238);
     }
 
     /** 已使用作品的卡片描边色 */
     public static int getCardUsedStroke(Context c) {
-        return isDarkMode(c) ? Color.rgb(36, 36, 38) : Color.rgb(218, 224, 220);
+        return isDarkMode(c) ? Color.rgb(46, 112, 78) : Color.rgb(138, 206, 168);
     }
 
     /** 一级文本颜色（标题、正文）：深色 #F5F5F7，浅色 #202221 */

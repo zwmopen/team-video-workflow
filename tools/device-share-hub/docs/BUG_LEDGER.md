@@ -3923,3 +3923,20 @@ totalWorks = 472
   - iOS 网络自愈（`OnlineGalleryClient.swift`、`LanDiscovery.swift`、`ContentView.swift`）：直连与探测 `URLSessionConfiguration` 显式置 `connectionProxyDictionary = [:]`，修复 `ensureDeviceRegistered` 走 `URLSession.shared` 遗漏；`applyDiscoveredBaseUrl` 清理过期手动地址；`fetchWorks` / `fetchCategories` 改为 8s 超时多候选逐个回退并回写成功地址；前台恢复与 UDP `probeBeacon` 自动重连刷新。
   - 双端统一预览（`UnifiedPreviewChrome.java` / `UnifiedPreviewChrome.swift`）：在线、本地相册、本地作品详情四入口统一全屏黑底预览与手势缩放，右上角 `[✦ AI] [LIVE] [🗑️] [✕]`（只读原素材隐藏 AI 与删除），底部精简为仅 `[存图]` 与 `[分享]`（跟随 `LIVE` 开关动态切换实况/静态输出）；修复 Android `PhoneGalleryPane` `Dialog(MATCH_PARENT)` 全屏居中铺满。
   - 服务端本地 AI 导入（`online_gallery_service.py`）：新增 `POST /api/online/ai-edit/import-local` 与 `__local_ai__:` 临时会话/原图路径解析，支持本地图直接拉起二级/三级 AI 对话改图并确认写回相册或本地作品目录。
+
+
+# DSH-206：权限前后端割裂、已用置顶/高亮失效、滑动频闪与 AI 改图预设及误报修复（0.9.14，2026-12-05）
+
+- **现象**（Redmi Note 8 / Android 10 真机实测）：
+  1. 未授权手机能读取电脑作品列表与图片，但点发布/AI 改图时提示需「批准读写」；使用过的作品刷新后掉出置顶且卡片缺少明显颜色标记。
+  2. 上下滑动在线列表时屏幕出现明显频闪/跳动。
+  3. AI 改图「去AI味」等预设过简；从「本机相册」或「手机本地作品库」点 AI 改图遇到 403/未授权或临时地址失效时，一律误报「请先连接电脑局域网以使用 AI 改图」。
+- **根因**：
+  1. PC `settings.json` 处于 `"access": "direct"` 模式时 `_allow_managed_request` 对 GET 跳过 `_is_explicitly_banned_lan_device` 校验；Android `OnlineGalleryClient.openGalleryRequest` 未对 `127.0.0.1`（USB `adb reverse`）签名；PC `remote-enroll` 未将旧版无前缀设备权限迁移至 `android-<id>`；`MainActivity.refreshOnlineWorks` 在 15s 后清除了同步失败的本地使用记录。
+  2. `ThemePalette.getCardUsedBg/Stroke` 仅做微灰偏移；`onlineWorkCard` 未显式标注 `📌` 且 `optimisticMarkWorkUsedAndTop` 的 `smoothScrollTo(0,0)` 被 `applyOnlineCategoryFilter` 异步恢复的 `keepScrollY` 覆盖。
+  3. `MainActivity.handleWorkScrollHeader` 在滚动中逐帧用 `ValueAnimator` 修改 `collapsibleHeader` `LayoutParams` 高度触发全树重排与 `scrollY` 震荡，叠加 `worksContainer` `LayoutTransition` 造成频闪。
+  4. `scripts/ai_image_editor.py` 默认预设仅 7 项且硬编码 3:4 竖版；`PhoneGalleryPane` / `WorkDetailActivity` 吞掉 `HttpStatusException` 统一弹局域网未连接提示。
+- **修复**：
+  - 服务端（`online_gallery_service.py`、`ai_image_editor.py`）：USB loopback 携带 `X-Album-Device` 时禁止命中 `_local_admin_request` 并纳管为受控设备；`direct` 模式下也拦截已禁止/未授权 `X-Album-Device`；`remote-enroll` 自动继承旧裸 ID `rw/ro` 权限；预设扩充至 9 项并精修「去AI味」，本地照片按原图宽高比自选画幅。
+  - Android（`OnlineGalleryClient.java`、`ThemePalette.java`、`MainActivity.java`、`SpringScrollView.java`、`PhoneGalleryPane.java`、`WorkDetailActivity.java`）：`127.0.0.1` 同等 ES256 签名；GET 错误透传 `HttpStatusException`；新增 `formatAiEditErrorMessage` 与本地导入自动发现重试；柔绿高亮已用卡片 + `📌 已置顶` 徽标 + `online_pending_use_sync` 失败暂存自动重传；固定筛选栏移除逐帧重排与 `LayoutTransition`。
+- **影响文档**：`CHANGELOG.md`、`docs/BUG_LEDGER.md`。

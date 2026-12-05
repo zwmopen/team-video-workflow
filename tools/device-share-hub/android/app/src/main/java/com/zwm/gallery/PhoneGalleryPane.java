@@ -1003,7 +1003,7 @@ final class PhoneGalleryPane {
                                             }
                                             @Override public void onError(Exception e) {
                                                 chromeHolder[0].setLoadingStatus(false, false, "");
-                                                toast("请先连接电脑局域网以使用 AI 改图");
+                                                toast(OnlineGalleryClient.formatAiEditErrorMessage(e));
                                             }
                                         }));
                             } catch (Exception e) {

@@ -820,10 +820,8 @@ public final class MainActivity extends Activity {
         worksContainer.setClipChildren(false);
         worksContainer.setClipToPadding(false);
         worksContainer.setOrientation(LinearLayout.VERTICAL);
-        LayoutTransition contentTransition = new LayoutTransition();
-        contentTransition.setDuration(180);
-        worksContainer.setLayoutTransition(contentTransition);
-        worksContainerTransition = contentTransition;   // DSH-194：唯一真源，异步分帧链被打断时也能正确恢复
+        worksContainer.setLayoutTransition(null);
+        worksContainerTransition = null;
         root.addView(worksContainer);
 
         statusText = text("局域网接收已开启", 12, false);
@@ -1080,18 +1078,7 @@ public final class MainActivity extends Activity {
     }
 
     private void handleWorkScrollHeader(int scrollY, int oldScrollY) {
-        if (isAnimatingWorkHeader || collapsibleHeader == null) return;
-        if (activeSourceMode == SOURCE_GALLERY || showingTrash || showingOnlineRecycle || fileMode) return;
-        if (collapsibleHeader.getVisibility() != View.VISIBLE) return;
-        if (searchInput != null && searchInput.isFocused()) return;
-        int dy = scrollY - oldScrollY;
-        if (scrollY <= dp(12)) {
-            setWorkHeaderCollapsed(false, true);
-        } else if (dy > dp(10) && scrollY > dp(52)) {
-            setWorkHeaderCollapsed(true, true);
-        } else if (dy < -dp(8)) {
-            setWorkHeaderCollapsed(false, true);
-        }
+        // Keep collapsibleHeader fixed during scroll to prevent per-frame LayoutParams relayout flicker.
     }
 
     private void setWorkHeaderCollapsed(boolean collapsed, boolean animate) {
@@ -4159,13 +4146,22 @@ public final class MainActivity extends Activity {
                 onlineWorks.clear();
                 if (works != null) {
                     long nowMs = System.currentTimeMillis();
+                    java.util.Set<String> pendingUseIds = getPendingUseSyncIds();
                     for (OnlineWorkEntry w : works) {
                         java.util.Set<String> localVers = getLocalDispatchedVersions(w.id);
                         Long recentAt = recentLocalUseAtMs.get(w.id);
                         boolean recentlyClickedLocally = (recentAt != null && (nowMs - recentAt) < 15000L);
+                        boolean hasPendingUseSync = pendingUseIds.contains(w.id);
+                        if (w.useCount > 0 && hasPendingUseSync) {
+                            clearPendingUseSync(w.id);
+                            hasPendingUseSync = false;
+                        } else if (w.useCount == 0 && hasPendingUseSync) {
+                            retryPendingUseSync(w.id);
+                        }
                         if (w.useCount == 0
                                 && (w.dispatchedVersions == null || w.dispatchedVersions.isEmpty())
                                 && (w.dispatchedTo == null || w.dispatchedTo.isEmpty())
+                                && !hasPendingUseSync
                                 && !recentlyClickedLocally) {
                             if (!localVers.isEmpty()) {
                                 clearLocalDispatchedVersions(w.id);
@@ -4173,7 +4169,7 @@ public final class MainActivity extends Activity {
                             }
                             OnlineWorkLifecycle.deletePermanently(MainActivity.this, w.id);
                         }
-                        if (!localVers.isEmpty()) {
+                        if (!localVers.isEmpty() || hasPendingUseSync) {
                             List<String> mergedVers = new ArrayList<>(w.dispatchedVersions);
                             List<String> mergedDisp = new ArrayList<>(w.dispatchedTo);
                             for (String lv : localVers) {
@@ -4181,15 +4177,22 @@ public final class MainActivity extends Activity {
                                 String tag = getDeviceName() + "(" + lv + ")";
                                 if (!mergedDisp.contains(tag)) mergedDisp.add(tag);
                             }
-                            int mergedCount = Math.max(w.useCount, mergedVers.size());
+                            if (hasPendingUseSync && mergedVers.isEmpty()) {
+                                String pendingTag = getPendingUseSyncVersion(w.id);
+                                if (!pendingTag.isEmpty()) {
+                                    mergedVers.add(pendingTag);
+                                    mergedDisp.add(getDeviceName() + "(" + pendingTag + ")");
+                                }
+                            }
+                            int mergedCount = Math.max(w.useCount, Math.max(mergedVers.size(), hasPendingUseSync ? 1 : 0));
                             OnlineWorkEntry mergedEntry = new OnlineWorkEntry(
                                     w.id, w.title, w.destination, w.stage,
-                                    mergedCount, w.maxUses, true, Math.max(0, w.maxUses - mergedCount),
+                                    mergedCount, w.maxUses, mergedCount > 0, Math.max(0, w.maxUses - mergedCount),
                                     mergedCount >= 2 ? "已发送" : "已发1次",
                                     w.images, w.imageCount, w.copyText, w.hasCopyText,
                                     mergedDisp, w.updatedAt, w.garbage, w.garbageRemark,
                                     w.path, w.firstSharedAtMs, w.expireAtMs,
-                                    Math.max(w.lastUsedAtMs, recentAt != null ? recentAt : 0L),
+                                    Math.max(w.lastUsedAtMs, recentAt != null ? recentAt : (hasPendingUseSync ? nowMs : 0L)),
                                     w.originDevice, mergedVers,
                                     w.season, w.flowType, w.tags, w.sourceImages, w.sourceNames,
                                     w.hasSourceCompare, w.maxSimilarity, w.similarityTag,
@@ -4253,9 +4256,12 @@ public final class MainActivity extends Activity {
             @Override
             public void onSuccess(OnlineGalleryClient.CategoriesResult catResult) {
                 if (!isOnlineMode || showingTrash) return;
+                String prevCat = selectedOnlineCategory;
                 lastCategoriesResult = catResult;
                 updateOnlineCategoryCounts(catResult, onlineWorks);
-                if (!onlineWorks.isEmpty()) applyOnlineCategoryFilter(selectedOnlineCategory);
+                if (!onlineWorks.isEmpty() && !prevCat.equals(selectedOnlineCategory)) {
+                    applyOnlineCategoryFilter(selectedOnlineCategory);
+                }
             }
 
             @Override
@@ -5497,7 +5503,8 @@ public final class MainActivity extends Activity {
         card.setTag("online:" + work.id);
         card.setOrientation(LinearLayout.VERTICAL);
 
-        if (work.used) {
+        final boolean isUsed = work.used || work.useCount > 0;
+        if (isUsed) {
             card.setBackground(roundWithStroke(
                     ThemePalette.getCardUsedBg(this), 16, ThemePalette.getCardUsedStroke(this)));
             card.setElevation(0);
@@ -5521,11 +5528,12 @@ public final class MainActivity extends Activity {
         }
 
         // Usage protection status badge; online share has no automatic expiration.
-        if (work.useCount > 0) {
-            String statusText = "已使用 " + work.useCount + " 次";
+        if (isUsed) {
+            String statusText = "📌 已置顶 · 已用 " + Math.max(1, work.useCount) + " 次";
             TextView useBadge = text(statusText, 11, true);
-            useBadge.setTextColor(ThemePalette.getWarnBadgeText(MainActivity.this));
-            useBadge.setBackground(round(ThemePalette.getWarnBadgeBg(MainActivity.this), 8));
+            useBadge.setTextColor(ThemePalette.getBrandLightText(MainActivity.this));
+            useBadge.setBackground(roundWithStroke(
+                    ThemePalette.getBrandLightBg(MainActivity.this), 8, ThemePalette.getBrandSoftStroke(MainActivity.this)));
             useBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
             LinearLayout.LayoutParams useBadgeParams = new LinearLayout.LayoutParams(-2, -2);
             useBadgeParams.setMargins(0, 0, dp(6), 0);
@@ -5538,6 +5546,9 @@ public final class MainActivity extends Activity {
         }
 
         String displayTitle = formatDisplayTitle(work.title);
+        if (isUsed) {
+            displayTitle = "📌 " + displayTitle;
+        }
         TextView name = text(displayTitle, 15, true);
         name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -5707,6 +5718,7 @@ public final class MainActivity extends Activity {
                         public void onSuccess(OnlineGalleryClient.ActionResult res) {
                             if (res != null && res.ok) {
                                 clearLocalDispatchedVersions(workId);
+                                clearPendingUseSync(workId);
                                 OnlineWorkLifecycle.deletePermanently(MainActivity.this, workId);
                                 if (workId.contains("__link_")) {
                                     OnlineWorkLifecycle.deletePermanently(MainActivity.this, workId.split("__link_")[0]);
@@ -7564,6 +7576,7 @@ public final class MainActivity extends Activity {
         sheetDlg.setContentView(outer);
 
         final java.util.Set<String> selectedPrompts = new java.util.LinkedHashSet<>();
+        final java.util.Set<String> allPresetPrompts = new java.util.HashSet<>();
         final Runnable[] renderChips = new Runnable[1];
         final org.json.JSONArray[] presetList = {new org.json.JSONArray()};
 
@@ -7579,6 +7592,14 @@ public final class MainActivity extends Activity {
 
         renderChips[0] = () -> {
             chipRow.removeAllViews();
+            allPresetPrompts.clear();
+            for (int i = 0; i < presetList[0].length(); i++) {
+                org.json.JSONObject item = presetList[0].optJSONObject(i);
+                if (item != null) {
+                    String pt = item.optString("prompt");
+                    if (!pt.isEmpty()) allPresetPrompts.add(pt);
+                }
+            }
             for (int i = 0; i < presetList[0].length(); i++) {
                 org.json.JSONObject item = presetList[0].optJSONObject(i);
                 if (item == null) continue;
@@ -7597,9 +7618,19 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, aiDp(host, 34));
                 clp.rightMargin = aiDp(host, 6);
                 chip.setOnClickListener(v -> {
+                    String currentText = promptInput.getText().toString();
+                    java.util.List<String> manualLines = new java.util.ArrayList<>();
+                    for (String line : currentText.split("\\r?\\n")) {
+                        String trimmed = line.trim();
+                        if (!trimmed.isEmpty() && !allPresetPrompts.contains(trimmed)) {
+                            manualLines.add(line);
+                        }
+                    }
                     if (selectedPrompts.contains(pText)) selectedPrompts.remove(pText);
                     else selectedPrompts.add(pText);
-                    promptInput.setText(android.text.TextUtils.join("\n", selectedPrompts));
+                    java.util.List<String> combined = new java.util.ArrayList<>(selectedPrompts);
+                    combined.addAll(manualLines);
+                    promptInput.setText(android.text.TextUtils.join("\n", combined));
                     promptInput.setSelection(promptInput.getText().length());
                     renderChips[0].run();
                     if (instantSendFlag[0] && !selectedPrompts.isEmpty()) {
@@ -8194,16 +8225,9 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {
                     polling[0] = false;
                     sendBtn.setEnabled(true);
-                    String rawMsg = e != null && e.getMessage() != null ? e.getMessage() : "未知错误";
-                    boolean needApprove = rawMsg.contains("批准") || rawMsg.contains("403")
-                            || (e instanceof RemoteRelayClient.HttpStatusException
-                            && ((RemoteRelayClient.HttpStatusException) e).statusCode == 403);
-                    if (needApprove) {
-                        taskStatusTv.setText("需在电脑相册点击「批准读写」后重试（重装会重置本机公钥）");
-                    } else {
-                        taskStatusTv.setText("提交失败：" + rawMsg);
-                    }
-                    Toast.makeText(host, "AI 改图提交失败: " + rawMsg, Toast.LENGTH_SHORT).show();
+                    String friendlyMsg = OnlineGalleryClient.formatAiEditErrorMessage(e);
+                    taskStatusTv.setText(friendlyMsg);
+                    Toast.makeText(host, friendlyMsg, Toast.LENGTH_LONG).show();
                 }
             });
         };
@@ -8387,6 +8411,61 @@ public final class MainActivity extends Activity {
     }
 
     private final java.util.Map<String, Long> recentLocalUseAtMs = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<String> retriedPendingUseIds = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
+    private java.util.Set<String> getPendingUseSyncIds() {
+        SharedPreferences sp = getSharedPreferences("online_pending_use_sync", Context.MODE_PRIVATE);
+        return new java.util.HashSet<>(sp.getAll().keySet());
+    }
+
+    private String getPendingUseSyncVersion(String workId) {
+        if (workId == null || workId.isEmpty()) return "";
+        SharedPreferences sp = getSharedPreferences("online_pending_use_sync", Context.MODE_PRIVATE);
+        return sp.getString(workId, "");
+    }
+
+    private void markPendingUseSync(String workId, String versionTag) {
+        if (workId == null || workId.isEmpty()) return;
+        SharedPreferences sp = getSharedPreferences("online_pending_use_sync", Context.MODE_PRIVATE);
+        sp.edit().putString(workId, versionTag == null ? "" : versionTag.trim()).apply();
+    }
+
+    private void clearPendingUseSync(String workId) {
+        if (workId == null || workId.isEmpty()) return;
+        retriedPendingUseIds.remove(workId);
+        SharedPreferences sp = getSharedPreferences("online_pending_use_sync", Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = sp.edit().remove(workId);
+        if (workId.contains("__link_")) {
+            String baseId = workId.split("__link_")[0];
+            retriedPendingUseIds.remove(baseId);
+            editor.remove(baseId);
+        }
+        editor.apply();
+    }
+
+    private void retryPendingUseSync(String workId) {
+        if (workId == null || workId.isEmpty() || onlineClient == null) return;
+        if (!retriedPendingUseIds.add(workId)) return;
+        String versionTag = getPendingUseSyncVersion(workId);
+        if (versionTag.isEmpty()) versionTag = "小红书";
+        final String finalTag = versionTag;
+        final String dispatchTag = getDeviceName() + "(" + finalTag + ")";
+        onlineClient.recordUse(workId, getDeviceName(), finalTag, 0L, finalTag, new OnlineGalleryClient.Callback<OnlineGalleryClient.UseResult>() {
+            @Override
+            public void onSuccess(OnlineGalleryClient.UseResult result) {
+                if (result != null && result.ok) {
+                    clearPendingUseSync(workId);
+                    updateOnlineWorkUseCount(workId, result.useCount, result.remainingUses, dispatchTag,
+                            result.firstSharedAtMs, result.expireAtMs, result.originDevice);
+                }
+            }
+
+            @Override
+            public void onError(Exception error) {
+                retriedPendingUseIds.remove(workId);
+            }
+        });
+    }
 
     private java.util.Set<String> getLocalDispatchedVersions(String workId) {
         if (workId == null || workId.isEmpty()) return Collections.emptySet();
@@ -8470,18 +8549,23 @@ public final class MainActivity extends Activity {
         }
 
         if (updatedEntry != null) {
-            // DSH-130-A: 0ms 内存置顶
+            // DSH-130-A: 0ms 内存置顶并按最新使用时间重排
             if (foundIndex >= 0) {
                 onlineWorks.remove(foundIndex);
             }
             onlineWorks.add(0, updatedEntry);
+            sortOnlineWorks(onlineWorks, currentSortKey);
 
-            // 4. 0ms 立即就地重绘列表（按钮变绿带 ✓、状态行变已使用）
+            // 4. 0ms 立即就地重绘列表（按钮变绿带 ✓、卡片置顶高亮）
             applyOnlineCategoryFilter(selectedOnlineCategory);
 
-            // 5. 平滑滚动到列表最顶部，确保用户肉眼直接看到作品已置顶
+            // 5. 平滑滚动到列表最顶部（post 在 applyOnlineCategoryFilter 恢复 scrollY 之后执行，防止被拉回原位置）
             if (contentScroll != null) {
-                contentScroll.smoothScrollTo(0, 0);
+                contentScroll.post(() -> {
+                    if (contentScroll != null) {
+                        contentScroll.smoothScrollTo(0, 0);
+                    }
+                });
             }
 
             // 6. 顶部分类 Tab 计数联动更新
@@ -8508,6 +8592,7 @@ public final class MainActivity extends Activity {
             @Override
             public void onSuccess(OnlineGalleryClient.UseResult result) {
                 if (result != null && result.ok) {
+                    clearPendingUseSync(work.id);
                     updateOnlineWorkUseCount(work.id, result.useCount, result.remainingUses, dispatchTag,
                             result.firstSharedAtMs, result.expireAtMs, result.originDevice);
                 }
@@ -8515,7 +8600,12 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onError(Exception error) {
-                toast("同步电脑使用记录失败: " + (error != null && error.getMessage() != null ? error.getMessage() : "请检查电脑连接或设备审批"));
+                markPendingUseSync(work.id, versionTag);
+                if (OnlineGalleryClient.isApprovalRequired(error) || OnlineGalleryClient.isReadOnlyDenied(error)) {
+                    toast("未获电脑「可读可写」授权，已暂存本机置顶；电脑批准后自动同步");
+                } else {
+                    toast("同步电脑使用记录失败，已暂存本机置顶: " + (error != null && error.getMessage() != null ? error.getMessage() : "请检查电脑连接或设备审批"));
+                }
             }
         });
 

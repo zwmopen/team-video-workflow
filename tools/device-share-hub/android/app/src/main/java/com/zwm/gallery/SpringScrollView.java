@@ -210,17 +210,30 @@ public final class SpringScrollView extends ScrollView {
         if (action == MotionEvent.ACTION_MOVE) {
             float currentY = event.getY();
             float delta = currentY - lastY;
-            boolean atTop = getScrollY() <= 0;
-            boolean atBottom = getChildCount() == 0
-                    || getScrollY() + getHeight() >= getChildAt(0).getHeight();
-            boolean shortContent = getChildCount() == 0 || getChildAt(0).getHeight() <= getHeight();
-            if ((atTop && delta > 0) || (atBottom && delta < 0) || shortContent) {
-                float limit = getHeight() * 0.12f;
-                float next = Math.max(-limit, Math.min(limit, getTranslationY() + delta * 0.28f));
-                setTranslationY(next);
-                if (atTop && next > 0 && pullRefreshListener != null) {
-                    float progress = Math.min(1f, next / dp(refreshThresholdDp));
+            float curTy = getTranslationY();
+            if ((curTy > 0f && delta < 0f) || (curTy < 0f && delta > 0f)) {
+                float nextTy = curTy + delta * 0.6f;
+                if ((curTy > 0f && nextTy < 0f) || (curTy < 0f && nextTy > 0f)) {
+                    nextTy = 0f;
+                }
+                setTranslationY(nextTy);
+                if (nextTy > 0f && pullRefreshListener != null) {
+                    float progress = Math.min(1f, nextTy / dp(refreshThresholdDp));
                     pullRefreshListener.onPull(progress, progress >= 1f);
+                }
+            } else {
+                boolean atTop = getScrollY() <= 0;
+                boolean atBottom = getChildCount() == 0
+                        || getScrollY() + getHeight() >= getChildAt(0).getHeight();
+                boolean shortContent = getChildCount() == 0 || getChildAt(0).getHeight() <= getHeight();
+                if ((atTop && delta > 0) || (atBottom && delta < 0) || shortContent) {
+                    float limit = getHeight() * 0.12f;
+                    float next = Math.max(-limit, Math.min(limit, curTy + delta * 0.28f));
+                    setTranslationY(next);
+                    if (atTop && next > 0 && pullRefreshListener != null) {
+                        float progress = Math.min(1f, next / dp(refreshThresholdDp));
+                        pullRefreshListener.onPull(progress, progress >= 1f);
+                    }
                 }
             }
             lastY = currentY;

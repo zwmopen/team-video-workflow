@@ -379,17 +379,27 @@ public final class OnlineGalleryClient {
         executor.execute(() -> ensureDeviceRegisteredSync(baseUrl));
     }
 
+    private String ensureLocalDeviceId() {
+        SharedPreferences sharePrefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        String shareDevId = sharePrefs.getString("deviceId", "").trim();
+        if (!shareDevId.isEmpty()) return shareDevId;
+        RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
+        if (profile != null && profile.deviceId != null && !profile.deviceId.trim().isEmpty()) {
+            shareDevId = profile.deviceId.trim();
+        } else {
+            String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+            shareDevId = "android-" + (androidId == null || androidId.isEmpty() ? UUID.randomUUID().toString() : androidId);
+        }
+        sharePrefs.edit().putString("deviceId", shareDevId).apply();
+        return shareDevId;
+    }
+
     private boolean ensureDeviceRegisteredSync(String baseUrl) {
         boolean localApproved = false;
         Exception mismatchDenied = null;
         try {
-            SharedPreferences sharePrefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
-            String shareDevId = sharePrefs.getString("deviceId", "").trim();
+            String shareDevId = ensureLocalDeviceId();
             String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-            if (shareDevId.isEmpty()) {
-                shareDevId = "android-" + (androidId == null || androidId.isEmpty() ? UUID.randomUUID().toString() : androidId);
-                sharePrefs.edit().putString("deviceId", shareDevId).apply();
-            }
             String deviceName = android.os.Build.MODEL != null && !android.os.Build.MODEL.isEmpty()
                     ? android.os.Build.MODEL : "Android 设备";
             // 1) 向 managed 服务同步公钥指纹（不传 requestId，不增加待审批计数），确保已批准 rw 设备可直接签名写操作
@@ -759,97 +769,106 @@ public final class OnlineGalleryClient {
      */
     public void discoverPcServer(Callback<String> callback) {
         executor.execute(() -> {
-            java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
-
-            // 0) 最快通路：局域网信标（电脑 2 秒一播，通常几十毫秒即可拿到地址）
-            String beaconUrl = probeBeaconOnce(3500);
-            if (beaconUrl != null) {
-                setCustomBaseUrl(beaconUrl);
-                markBaseUrlGood(beaconUrl);
-                mainHandler.post(() -> callback.onSuccess(beaconUrl));
-                return;
-            }
-
-            // 1) 优先尝试已发现的对端设备（含电脑端信标）
             try {
-                List<com.zwm.gallery.PeerDevice> peers = OnlineService.peers();
-                if (peers != null) {
-                    for (com.zwm.gallery.PeerDevice p : peers) {
-                        if (p != null && p.ip != null && !p.ip.trim().isEmpty()) {
-                            candidates.add(p.ip.trim());
-                        }
-                    }
-                }
-            } catch (Exception ignored) {}
-            final int peerCount = candidates.size();
-
-            // 2) 兜底：本机所在网段的 /24 全量并发探测
-            try {
-                java.util.Enumeration<java.net.NetworkInterface> nis = java.net.NetworkInterface.getNetworkInterfaces();
-                while (nis.hasMoreElements()) {
-                    java.net.NetworkInterface ni = nis.nextElement();
-                    if (!ni.isUp() || ni.isLoopback()) continue;
-                    for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
-                        java.net.InetAddress addr = ia.getAddress();
-                        if (addr == null || addr.isLoopbackAddress() || !(addr instanceof java.net.Inet4Address)) continue;
-                        byte[] b = addr.getAddress();
-                        String prefix = (b[0] & 0xFF) + "." + (b[1] & 0xFF) + "." + (b[2] & 0xFF) + ".";
-                        for (int i = 1; i <= 254; i++) candidates.add(prefix + i);
-                    }
-                }
-            } catch (Exception ignored) {}
-
-            if (candidates.isEmpty()) {
-                mainHandler.post(() -> callback.onError(new IllegalStateException("未找到可探测的局域网地址")));
-                return;
+                String base = discoverLanBaseUrlSync();
+                mainHandler.post(() -> callback.onSuccess(base));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
             }
-
-            // 已发现对端保持原顺序优先探测，本网段地址随机打散以尽快命中
-            java.util.List<String> list = new ArrayList<>();
-            java.util.List<String> rest = new ArrayList<>();
-            int idx = 0;
-            for (String c : candidates) {
-                if (idx++ < peerCount) list.add(c);
-                else rest.add(c);
-            }
-            java.util.Collections.shuffle(rest);
-            list.addAll(rest);
-            java.util.concurrent.atomic.AtomicReference<String> found = new java.util.concurrent.atomic.AtomicReference<>(null);
-            int threads = Math.min(48, list.size());
-            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(threads);
-            int chunk = (list.size() + threads - 1) / threads;
-            for (int t = 0; t < threads; t++) {
-                final int from = t * chunk;
-                final int to = Math.min(list.size(), from + chunk);
-                new Thread(() -> {
-                    try {
-                        for (int i = from; i < to; i++) {
-                            if (found.get() != null) break;
-                            String host = list.get(i);
-                            if (probeGalleryServer(host, DEFAULT_PC_PORT)) {
-                                found.compareAndSet(null, host);
-                                break;
-                            }
-                        }
-                    } finally {
-                        latch.countDown();
-                    }
-                }).start();
-            }
-            try {
-                latch.await(12, java.util.concurrent.TimeUnit.SECONDS);
-            } catch (InterruptedException ignored) {}
-
-            String host = found.get();
-            if (host == null) {
-                mainHandler.post(() -> callback.onError(new IllegalStateException("局域网未发现电脑在线相册服务")));
-                return;
-            }
-            String base = "http://" + host + ":" + DEFAULT_PC_PORT;
-            setCustomBaseUrl(base);
-            markBaseUrlGood(base);
-            mainHandler.post(() -> callback.onSuccess(base));
         });
+    }
+
+    /**
+     * 同步探测局域网内的电脑在线相册服务（先信标后 /24 网段并发扫）。
+     */
+    private String discoverLanBaseUrlSync() throws Exception {
+        java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+
+        // 0) 最快通路：局域网信标（电脑 2 秒一播，通常几十毫秒即可拿到地址）
+        String beaconUrl = probeBeaconOnce(3500);
+        if (beaconUrl != null) {
+            setCustomBaseUrl(beaconUrl);
+            markBaseUrlGood(beaconUrl);
+            return beaconUrl;
+        }
+
+        // 1) 优先尝试已发现的对端设备（含电脑端信标）
+        try {
+            List<com.zwm.gallery.PeerDevice> peers = OnlineService.peers();
+            if (peers != null) {
+                for (com.zwm.gallery.PeerDevice p : peers) {
+                    if (p != null && p.ip != null && !p.ip.trim().isEmpty()) {
+                        candidates.add(p.ip.trim());
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        final int peerCount = candidates.size();
+
+        // 2) 兜底：本机所在网段的 /24 全量并发探测
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nis = java.net.NetworkInterface.getNetworkInterfaces();
+            while (nis.hasMoreElements()) {
+                java.net.NetworkInterface ni = nis.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    java.net.InetAddress addr = ia.getAddress();
+                    if (addr == null || addr.isLoopbackAddress() || !(addr instanceof java.net.Inet4Address)) continue;
+                    byte[] b = addr.getAddress();
+                    String prefix = (b[0] & 0xFF) + "." + (b[1] & 0xFF) + "." + (b[2] & 0xFF) + ".";
+                    for (int i = 1; i <= 254; i++) candidates.add(prefix + i);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (candidates.isEmpty()) {
+            throw new IllegalStateException("未找到可探测的局域网地址");
+        }
+
+        // 已发现对端保持原顺序优先探测，本网段地址随机打散以尽快命中
+        java.util.List<String> list = new ArrayList<>();
+        java.util.List<String> rest = new ArrayList<>();
+        int idx = 0;
+        for (String c : candidates) {
+            if (idx++ < peerCount) list.add(c);
+            else rest.add(c);
+        }
+        java.util.Collections.shuffle(rest);
+        list.addAll(rest);
+        java.util.concurrent.atomic.AtomicReference<String> found = new java.util.concurrent.atomic.AtomicReference<>(null);
+        int threads = Math.min(48, list.size());
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(threads);
+        int chunk = (list.size() + threads - 1) / threads;
+        for (int t = 0; t < threads; t++) {
+            final int from = t * chunk;
+            final int to = Math.min(list.size(), from + chunk);
+            new Thread(() -> {
+                try {
+                    for (int i = from; i < to; i++) {
+                        if (found.get() != null) break;
+                        String host = list.get(i);
+                        if (probeGalleryServer(host, DEFAULT_PC_PORT)) {
+                            found.compareAndSet(null, host);
+                            break;
+                        }
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            }).start();
+        }
+        try {
+            latch.await(12, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {}
+
+        String host = found.get();
+        if (host == null) {
+            throw new IllegalStateException("局域网未发现电脑在线相册服务");
+        }
+        String base = "http://" + host + ":" + DEFAULT_PC_PORT;
+        setCustomBaseUrl(base);
+        markBaseUrlGood(base);
+        return base;
     }
 
     /**
@@ -2375,26 +2394,47 @@ public final class OnlineGalleryClient {
 
 
     private String httpGet(URL url) throws Exception {
+        return httpGet(url, TIMEOUT_MS, TIMEOUT_MS);
+    }
+
+    private String httpGet(URL url, int connectTimeoutMs, int readTimeoutMs) throws Exception {
         try {
-            return rawHttpGet(url);
+            return rawHttpGet(url, connectTimeoutMs, readTimeoutMs);
+        } catch (RemoteRelayClient.HttpStatusException firstDenied) {
+            if (firstDenied.statusCode == 403
+                    && "device_approval_required".equals(firstDenied.errorCode)
+                    && url.getPath().startsWith("/api/online/")) {
+                String baseUrl = url.getProtocol() + "://" + url.getAuthority();
+                if (ensureDeviceRegisteredSync(baseUrl)) {
+                    return rawHttpGet(url, connectTimeoutMs, readTimeoutMs);
+                }
+                if (!lastEnrollMismatchError.isEmpty()) {
+                    throw new RemoteRelayClient.HttpStatusException(403, "device_key_mismatch", lastEnrollMismatchError);
+                }
+            }
+            throw firstDenied;
         } catch (Exception e) {
             String uStr = url.toString();
             String loopback = "http://127.0.0.1:" + DEFAULT_PC_PORT;
             if (!uStr.startsWith(loopback)) {
                 try {
                     String fallback = uStr.replaceFirst("^https?://[^/]+", loopback);
-                    String res = rawHttpGet(new URL(fallback));
+                    String res = rawHttpGet(new URL(fallback), connectTimeoutMs, readTimeoutMs);
                     cachedBaseUrl = loopback;
                     return res;
+                } catch (RemoteRelayClient.HttpStatusException statusEx) {
+                    throw statusEx;
                 } catch (Exception ignored) {}
             } else {
                 String lan = resolveLanBaseUrl();
                 if (!lan.equals(loopback)) {
                     try {
                         String fallback = uStr.replaceFirst("^https?://[^/]+", lan);
-                        String res = rawHttpGet(new URL(fallback));
+                        String res = rawHttpGet(new URL(fallback), connectTimeoutMs, readTimeoutMs);
                         cachedBaseUrl = lan;
                         return res;
+                    } catch (RemoteRelayClient.HttpStatusException statusEx) {
+                        throw statusEx;
                     } catch (Exception ignored) {}
                 }
             }
@@ -2409,14 +2449,10 @@ public final class OnlineGalleryClient {
     private HttpURLConnection openGalleryRequest(URL url, String method, byte[] body) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         String host = url.getHost();
-        if (host.matches("10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+")
-                && url.getPath().startsWith("/api/online/")) {
-            String deviceId = context.getSharedPreferences("device_share", Context.MODE_PRIVATE)
-                    .getString("deviceId", "");
-            if (deviceId == null || deviceId.isEmpty()) {
-                RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
-                deviceId = profile == null ? "" : profile.deviceId;
-            }
+        boolean isLocalOrLanHost = "127.0.0.1".equals(host) || "localhost".equals(host)
+                || host.matches("10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+");
+        if (isLocalOrLanHost && url.getPath().startsWith("/api/online/")) {
+            String deviceId = ensureLocalDeviceId();
             if (!deviceId.isEmpty()) {
                 String nonce = java.util.UUID.randomUUID().toString();
                 long time = System.currentTimeMillis();
@@ -2461,7 +2497,34 @@ public final class OnlineGalleryClient {
             conn.setReadTimeout(readTimeoutMs);
             code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
-                throw new Exception("HTTP " + code + " " + conn.getResponseMessage());
+                String responseMessage = conn.getResponseMessage();
+                String errBody = "";
+                try {
+                    InputStream errIn = conn.getErrorStream();
+                    if (errIn != null) {
+                        ByteArrayOutputStream errOut = new ByteArrayOutputStream();
+                        byte[] ebuf = new byte[4096];
+                        int elen;
+                        while ((elen = errIn.read(ebuf)) != -1) {
+                            errOut.write(ebuf, 0, elen);
+                        }
+                        errIn.close();
+                        errBody = errOut.toString(StandardCharsets.UTF_8.name());
+                    }
+                } catch (Exception ignored) {}
+                String parsedMsg = "";
+                String parsedCode = "";
+                if (!errBody.isEmpty()) {
+                    try {
+                        JSONObject errJson = new JSONObject(errBody);
+                        parsedMsg = errJson.optString("message", errJson.optString("error", ""));
+                        parsedCode = errJson.optString("code", "");
+                    } catch (Exception ignored) {}
+                }
+                throw new RemoteRelayClient.HttpStatusException(
+                        code,
+                        parsedCode,
+                        !parsedMsg.isEmpty() ? parsedMsg : ("HTTP " + code + " " + responseMessage));
             }
             InputStream in = new BufferedInputStream(conn.getInputStream());
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -2520,10 +2583,53 @@ public final class OnlineGalleryClient {
     static boolean isApprovalRequired(Exception error) {
         if (error instanceof RemoteRelayClient.HttpStatusException) {
             RemoteRelayClient.HttpStatusException relayError = (RemoteRelayClient.HttpStatusException) error;
-            return relayError.statusCode == 403 && ("remote_disabled".equals(relayError.errorCode)
-                    || "device_revoked".equals(relayError.errorCode));
+            if (relayError.statusCode != 403) return false;
+            return "remote_disabled".equals(relayError.errorCode)
+                    || "device_revoked".equals(relayError.errorCode)
+                    || "device_approval_required".equals(relayError.errorCode)
+                    || "device_banned".equals(relayError.errorCode)
+                    || "device_key_mismatch".equals(relayError.errorCode)
+                    || "approval_pending".equals(relayError.errorCode)
+                    || (relayError.errorCode == null || relayError.errorCode.isEmpty());
         }
         return error != null && error.getMessage() != null && error.getMessage().startsWith("HTTP 403 ");
+    }
+
+    static boolean isReadOnlyDenied(Exception error) {
+        if (error instanceof RemoteRelayClient.HttpStatusException) {
+            RemoteRelayClient.HttpStatusException relayError = (RemoteRelayClient.HttpStatusException) error;
+            return relayError.statusCode == 403 && "device_readonly".equals(relayError.errorCode);
+        }
+        return false;
+    }
+
+    static String formatAiEditErrorMessage(Exception e) {
+        if (isReadOnlyDenied(e)) {
+            return "本机当前为「只读」权限，请在电脑「设备权限」改为「可读可写」后使用 AI 改图";
+        }
+        if (isApprovalRequired(e)) {
+            return "需在电脑相册「设备权限」批准本机为「可读可写」后重试";
+        }
+        if (e instanceof RemoteRelayClient.HttpStatusException) {
+            String msg = e.getMessage();
+            if (msg != null && !msg.trim().isEmpty()) {
+                return "AI 改图请求失败：" + msg.trim();
+            }
+        }
+        String msg = e != null && e.getMessage() != null ? e.getMessage() : "";
+        String lower = msg.toLowerCase(java.util.Locale.ROOT);
+        if (e instanceof ConnectException
+                || e instanceof SocketTimeoutException
+                || e instanceof UnknownHostException
+                || e instanceof NoRouteToHostException
+                || lower.contains("failed to connect")
+                || lower.contains("timeout")
+                || lower.contains("timed out")
+                || lower.contains("unreachable")
+                || lower.contains("refused")) {
+            return "无法连接电脑局域网服务（请确认电脑相册已启动且在同一 Wi-Fi）";
+        }
+        return "AI 改图请求失败：" + (!msg.isEmpty() ? msg : "网络异常");
     }
 
     private String httpPost(URL url, String jsonBody) throws Exception {
@@ -3001,7 +3107,16 @@ public final class OnlineGalleryClient {
                 body.put("filename", filename != null && !filename.isEmpty() ? filename : "local.jpg");
                 body.put("title", title != null && !title.isEmpty() ? title : "本地照片");
                 body.put("device", deviceName != null ? deviceName : "Android");
-                String resp = httpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/import-local"), body.toString());
+                String payload = body.toString();
+                String resp;
+                try {
+                    resp = httpPost(new URL(resolveBaseUrl() + "/api/online/ai-edit/import-local"), payload);
+                } catch (RemoteRelayClient.HttpStatusException httpEx) {
+                    throw httpEx;
+                } catch (Exception netEx) {
+                    String discovered = discoverLanBaseUrlSync();
+                    resp = httpPost(new URL(discovered + "/api/online/ai-edit/import-local"), payload);
+                }
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {
@@ -3013,7 +3128,7 @@ public final class OnlineGalleryClient {
     public void fetchAiEditPresets(Callback<JSONObject> callback) {
         executor.execute(() -> {
             try {
-                String resp = rawHttpGet(new URL(resolveBaseUrl() + "/api/online/ai-edit/presets"), 6000, 12000);
+                String resp = httpGet(new URL(resolveBaseUrl() + "/api/online/ai-edit/presets"), 6000, 12000);
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {
@@ -3038,7 +3153,7 @@ public final class OnlineGalleryClient {
         executor.execute(() -> {
             try {
                 String path = "/api/online/ai-edit/session?workId=" + URLEncoder.encode(workId, "UTF-8") + "&page=" + pageIndex;
-                String resp = rawHttpGet(new URL(resolveBaseUrl() + path), 6000, 12000);
+                String resp = httpGet(new URL(resolveBaseUrl() + path), 6000, 12000);
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {
@@ -3069,7 +3184,7 @@ public final class OnlineGalleryClient {
         executor.execute(() -> {
             try {
                 String path = "/api/online/ai-edit/task?taskId=" + URLEncoder.encode(taskId, "UTF-8");
-                String resp = rawHttpGet(new URL(resolveBaseUrl() + path), 6000, 10000);
+                String resp = httpGet(new URL(resolveBaseUrl() + path), 6000, 10000);
                 JSONObject json = new JSONObject(resp);
                 mainHandler.post(() -> callback.onSuccess(json));
             } catch (Exception e) {

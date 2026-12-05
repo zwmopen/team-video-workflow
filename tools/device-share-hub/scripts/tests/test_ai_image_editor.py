@@ -31,9 +31,12 @@ def test_presets_crud_and_instant_send(tmp_path):
     mgr = aie.AiImageEditorManager(tmp_path, magpie_base="http://127.0.0.1:1")
     init = mgr.get_presets()
     assert init["ok"] is True
-    assert init["defaultCount"] == 7
+    assert init["defaultCount"] == 9
     labels = [p["label"] for p in init["presets"]]
     assert "去AI味" in labels and "全面质检修复" in labels
+    assert "去杂物路人" in labels and "自然光线" in labels
+    de_ai = next(p for p in init["presets"] if p["id"] == "de_ai")
+    assert "原相机" in de_ai["prompt"] and "严禁改动" in de_ai["prompt"]
 
     updated = mgr.update_presets(
         add_preset={"id": "p_custom", "label": "去路人", "prompt": "清理画面右下角无关路人，保持风景自然。"},
@@ -134,3 +137,14 @@ def test_t15_offline_similarity_handles_source_and_missing(tmp_path):
     assert res["pages"][0]["status"] == "ok"
     assert res["pages"][0]["histSim"] >= 0.99
     assert res["pages"][1]["status"] == "no_source"
+
+
+def test_choose_edit_size_matches_local_aspect_and_official_3_4(tmp_path):
+    land = _make_png(tmp_path / "land.png", (50, 60, 70), size=(320, 180))
+    sq = _make_png(tmp_path / "sq.png", (50, 60, 70), size=(200, 200))
+    port = _make_png(tmp_path / "port.png", (50, 60, 70), size=(180, 320))
+
+    assert aie._choose_edit_size(land, False) == ("1152x1536", "严格3:4竖版")
+    assert aie._choose_edit_size(land, True) == ("1536x1152", "保持原图横版画幅比例不变")
+    assert aie._choose_edit_size(sq, True) == ("1024x1024", "保持原图方形画幅比例不变")
+    assert aie._choose_edit_size(port, True) == ("1152x1536", "保持原图竖版画幅比例不变")

@@ -31,13 +31,51 @@ DEFAULT_MAGPIE_BASE = "http://127.0.0.1:3425/v1"
 DEFAULT_MAGPIE_IMAGE_MODEL = "gptfree-pool/gpt-image-2.6"
 
 DEFAULT_PRESETS: List[Dict[str, str]] = [
-    {"id": "de_ai", "label": "去AI味", "prompt": "降低生成感，保持自然真实的手机拍摄质感，拒绝油腻高饱和HDR与塑胶磨皮。"},
-    {"id": "fix_face", "label": "修复人脸", "prompt": "修复可见人物五官模糊、乱码及畸形，保持自然真实肤色纹理与合理头身比例。"},
-    {"id": "reduce_filter", "label": "降低滤镜", "prompt": "降低过度饱和、锐化及商业精修滤镜，恢复自然真实影调色彩。"},
-    {"id": "clear_text", "label": "文字清晰", "prompt": "修复文字模糊、乱码、遮挡，保持原有文案和模板排版、字形描边清晰可读。"},
-    {"id": "no_white_lines", "label": "消除白线", "prompt": "消除非母版要求的白线、白边、斜切分割线和拼接裂缝，使画面无缝紧贴。"},
-    {"id": "upscale_clarity", "label": "提升清晰度", "prompt": "提升主体和细节清晰度，保持自然真实纹理，避免过度锐化伪影。"},
-    {"id": "full_qa_fix", "label": "全面质检修复", "prompt": "按照现役完整质检标准检查并修复当前图片：人脸自然、文字清晰、无白线白边、自然实拍质感，保持原母版构图与信息不变。"},
+    {
+        "id": "de_ai",
+        "label": "去AI味",
+        "prompt": "彻底去除AI生成感与塑料棚拍感：改为真实手机原相机日常日光/自然光直出质感；去掉过度暖黄滤镜、油腻高饱和HDR、蜡像磨皮和背景油画涂抹感；保留自然皮肤纹理、真实衣物褶皱与环境轻微颗粒感；严禁改动画面原有文字内容、人物数量和整体构图。",
+    },
+    {
+        "id": "fix_face",
+        "label": "修复人脸",
+        "prompt": "精准修复画面中人物五官模糊、歪斜、眼神涣散、牙齿异常和手指畸形，还原自然真实的亚洲人面容比例与皮肤质感，保持原人物神态、发型与穿着不变，禁止整容式换脸。",
+    },
+    {
+        "id": "reduce_filter",
+        "label": "降低滤镜",
+        "prompt": "去除过重网红滤镜、过度饱和、刺眼高光和暗部死黑，恢复克制通透的自然白平衡与真实环境色温，保持画面细节层次。",
+    },
+    {
+        "id": "clear_text",
+        "label": "文字清晰",
+        "prompt": "修复图中文字模糊、笔画粘连、错字乱码、边缘毛刺或遮挡，保持原有中文文案内容、模板排版位置、字号层级与配色描边清晰锐利可读。",
+    },
+    {
+        "id": "no_white_lines",
+        "label": "消除白线",
+        "prompt": "彻底消除非母版设计的拼图缝隙白线、四周细白边、意外斜切分割线和拼接裂痕，让相邻画面自然无缝衔接，不裁切有效主体和文字。",
+    },
+    {
+        "id": "upscale_clarity",
+        "label": "提升清晰度",
+        "prompt": "消除涂抹糊片、低清锯齿与压缩噪点，清晰还原人物细节、衣物纹理、草木和建筑轮廓，保持自然光学质感，避免生硬锐化白边。",
+    },
+    {
+        "id": "clean_clutter",
+        "label": "去杂物路人",
+        "prompt": "自然移除画面边缘抢镜路人、杂乱电线、垃圾桶或多余角落杂物/水印，按周围真实环境纹理自然补全背景，不改变核心主体与文字。",
+    },
+    {
+        "id": "lighting_natural",
+        "label": "自然光线",
+        "prompt": "修正逆光人脸发黑、阴阳脸或天空/高光过曝泛白，让人物面部与场地环境曝光均衡通透，呈现自然柔和的户外真实光感。",
+    },
+    {
+        "id": "full_qa_fix",
+        "label": "全面质检修复",
+        "prompt": "按小红书团建图文现役质检标准一次全面修复：彻底去AI味还原手机自然实拍质感、修复人物五官与手指自然度、确保中文字体清晰无乱码、消除非母版白线白边与杂物，严格保留原构图、文案内容与核心场景信息不变。",
+    },
 ]
 
 _REV_RE = re.compile(r"（修改版\s*(\d+)）$")
@@ -229,6 +267,22 @@ def _prepare_magpie_upload_bytes(
             if len(last_data) <= max_bytes:
                 return last_data, ".jpg", "image/jpeg"
         return last_data, ".jpg", "image/jpeg"
+
+
+def _choose_edit_size(img_path: Path, is_local: bool) -> Tuple[str, str]:
+    """Choose Magpie output size and ratio instruction matching official 3:4 or local aspect ratio."""
+    if not is_local:
+        return "1152x1536", "严格3:4竖版"
+    try:
+        with Image.open(img_path) as raw_im:
+            w, h = ImageOps.exif_transpose(raw_im).size
+        if w > h * 1.1:
+            return "1536x1152", "保持原图横版画幅比例不变"
+        if abs(w - h) <= max(w, h) * 0.12:
+            return "1024x1024", "保持原图方形画幅比例不变"
+    except Exception:
+        pass
+    return "1152x1536", "保持原图竖版画幅比例不变"
 
 
 def call_magpie_edit_image(
@@ -485,9 +539,11 @@ class AiImageEditorManager:
             self._tasks[task_id] = task
 
         staged_out = self.staging_dir / f"{session['sessionId']}_{cand_id}.png"
+        is_local = str(work_id).startswith("__local_ai__:")
+        edit_size, ratio_phrase = _choose_edit_size(source_for_edit, is_local)
         full_prompt = (
             "保持原图整体构图、真实人物与场地信息、字体风格与版式层级不变，仅按以下要求精准自然局部修图"
-            "（严格3:4竖版、自然实拍质感、无白线白边、无额外水印）："
+            f"（{ratio_phrase}、自然实拍质感、无白线白边、无额外水印）："
             + prompt_clean
         )
 
@@ -502,6 +558,7 @@ class AiImageEditorManager:
                     extra_refs=extra_refs,
                     api_base=self.magpie_base,
                     model=self.image_model,
+                    size=edit_size,
                 )
                 with Image.open(staged_out) as im:
                     w, h = im.size
