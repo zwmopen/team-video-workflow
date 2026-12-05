@@ -1132,7 +1132,7 @@ public final class OnlineGalleryClient {
                     callback.onSuccess(list);
                 });
             } catch (Exception e) {
-                if (RemoteRelayProfile.isEnrolled(context) && remotePermissionError == null) {
+                if (!isApprovalRequired(e) && RemoteRelayProfile.isEnrolled(context) && remotePermissionError == null) {
                     try {
                         List<OnlineWorkEntry> remoteList = fetchRemoteCatalogSnapshot();
                         if (remoteList != null) {
@@ -2409,7 +2409,7 @@ public final class OnlineGalleryClient {
                     return rawHttpGet(url, connectTimeoutMs, readTimeoutMs);
                 }
                 if (!lastEnrollMismatchError.isEmpty()) {
-                    throw new RemoteRelayClient.HttpStatusException(403, "device_key_mismatch", lastEnrollMismatchError);
+                    throw new RemoteRelayClient.HttpStatusException(403, lastEnrollMismatchError, "device_key_mismatch");
                 }
             }
             throw firstDenied;
@@ -2523,8 +2523,8 @@ public final class OnlineGalleryClient {
                 }
                 throw new RemoteRelayClient.HttpStatusException(
                         code,
-                        parsedCode,
-                        !parsedMsg.isEmpty() ? parsedMsg : ("HTTP " + code + " " + responseMessage));
+                        !parsedMsg.isEmpty() ? parsedMsg : ("HTTP " + code + " " + responseMessage),
+                        parsedCode);
             }
             InputStream in = new BufferedInputStream(conn.getInputStream());
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -2645,7 +2645,7 @@ public final class OnlineGalleryClient {
                     return rawHttpPost(url, jsonBody);
                 }
                 if (!lastEnrollMismatchError.isEmpty()) {
-                    throw new RemoteRelayClient.HttpStatusException(403, "device_key_mismatch", lastEnrollMismatchError);
+                    throw new RemoteRelayClient.HttpStatusException(403, lastEnrollMismatchError, "device_key_mismatch");
                 }
             }
             throw firstDenied;
@@ -2758,12 +2758,12 @@ public final class OnlineGalleryClient {
                 String friendly = !parsedMsg.isEmpty()
                         ? parsedMsg
                         : "请确认这台手机已获电脑相册「可读可写」授权，并连接电脑所在的 Wi-Fi";
-                throw new RemoteRelayClient.HttpStatusException(code, parsedCode, friendly);
+                throw new RemoteRelayClient.HttpStatusException(code, friendly, parsedCode);
             }
             throw new RemoteRelayClient.HttpStatusException(
                     code,
-                    parsedCode,
-                    !parsedMsg.isEmpty() ? parsedMsg : ("HTTP " + code + " " + responseMessage));
+                    !parsedMsg.isEmpty() ? parsedMsg : ("HTTP " + code + " " + responseMessage),
+                    parsedCode);
         }
         InputStream in = new BufferedInputStream(conn.getInputStream());
         ByteArrayOutputStream respOut = new ByteArrayOutputStream();
