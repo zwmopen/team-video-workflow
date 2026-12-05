@@ -147,12 +147,12 @@ public final class ThemePalette {
 
     /** 已使用作品的显著高亮卡片背景色（柔绿区分未用卡片） */
     public static int getCardUsedBg(Context c) {
-        return isDarkMode(c) ? Color.rgb(22, 42, 32) : Color.rgb(232, 246, 238);
+        return isDarkMode(c) ? Color.rgb(20, 48, 35) : Color.rgb(232, 246, 238);
     }
 
     /** 已使用作品的卡片描边色 */
     public static int getCardUsedStroke(Context c) {
-        return isDarkMode(c) ? Color.rgb(46, 112, 78) : Color.rgb(138, 206, 168);
+        return isDarkMode(c) ? Color.rgb(56, 138, 94) : Color.rgb(138, 206, 168);
     }
 
     /** 一级文本颜色（标题、正文）：深色 #F5F5F7，浅色 #202221 */
@@ -165,9 +165,9 @@ public final class ThemePalette {
         return isDarkMode(c) ? Color.rgb(142, 142, 147) : Color.rgb(100, 105, 103);
     }
 
-    /** 弱化文本颜色（时间、提示）：深色 #636366，浅色 #9AA09D */
+    /** 弱化文本颜色（时间、提示）：深色 #8A8A8F（确保暗色卡片上 ≥4.5:1 可读性），浅色 #9AA09D */
     public static int getTextMuted(Context c) {
-        return isDarkMode(c) ? Color.rgb(99, 99, 102) : Color.rgb(154, 160, 157);
+        return isDarkMode(c) ? Color.rgb(138, 138, 143) : Color.rgb(154, 160, 157);
     }
 
     /** 药丸按钮未选背景色：深色 #2C2C2E，浅色 #E8ECE9 */
@@ -310,6 +310,9 @@ public final class ThemePalette {
         window.setBackgroundDrawable(new ColorDrawable(bg));
         window.setStatusBarColor(bg);
         window.setNavigationBarColor(bg);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.getDecorView().setForceDarkAllowed(false);
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // 2026-10-22 修复启动崩溃：onCreate 里 setContentView 之前调用本方法时，

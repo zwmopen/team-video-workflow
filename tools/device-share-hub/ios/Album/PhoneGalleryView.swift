@@ -187,7 +187,7 @@ final class PhoneGalleryViewController: UIViewController,
         grantBtn.translatesAutoresizingMaskIntoConstraints = false
         grantBtn.setTitle("允许读取本机相册", for: .normal)
         grantBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        grantBtn.backgroundColor = AppColors.brandLightText
+        grantBtn.backgroundColor = AppColors.brandSolidBg
         grantBtn.setTitleColor(.white, for: .normal)
         grantBtn.layer.cornerRadius = 12
         grantBtn.addTarget(self, action: #selector(requestAccessTapped), for: .touchUpInside)
@@ -959,17 +959,21 @@ final class PhoneGalleryViewController: UIViewController,
         let asset = assets[indexPath.item]
         let idx = selectedIds.firstIndex(of: asset.localIdentifier)
         let isLive = (asset.mediaSubtypes.rawValue & PHAssetMediaSubtype.photoLive.rawValue) != 0
+        cell.representedAssetId = asset.localIdentifier
         cell.configure(index: idx.map { $0 + 1 }, isLive: isLive)
         cell.onBadgeTap = { [weak self] in
             self?.toggleItem(at: indexPath)
         }
+        let targetId = asset.localIdentifier
         imageManager.requestImage(
             for: asset,
             targetSize: CGSize(width: 280, height: 280),
             contentMode: .aspectFill,
             options: nil
         ) { img, _ in
-            cell.imageView.image = img
+            if cell.representedAssetId == targetId {
+                cell.imageView.image = img
+            }
         }
         return cell
     }
@@ -1084,6 +1088,8 @@ private final class GalleryPhotoPreviewVC: UIViewController,
 
     private var pagerView: UICollectionView!
     private var dismissPanGesture: UIPanGestureRecognizer!
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     init(assets: [PHAsset], initialIndex: Int, imageManager: PHCachingImageManager) {
         self.assets = assets
@@ -1604,19 +1610,39 @@ private final class GalleryThumbCell: UICollectionViewCell {
 
     func configure(index: Int?, isLive: Bool) {
         liveLabel.isHidden = !isLive
+        isSelectedCell = (index != nil)
         if let idx = index {
             badgeLabel.text = "\(idx)"
             badgeLabel.textColor = .white
-            badgeLabel.backgroundColor = AppColors.brandLightText
+            badgeLabel.backgroundColor = AppColors.brandSolidBg
             badgeLabel.layer.borderWidth = 0
             contentView.layer.borderWidth = 2.5
-            contentView.layer.borderColor = AppColors.brandLightText.cgColor
+            refreshBorderColor()
         } else {
             badgeLabel.text = ""
             badgeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.22)
             badgeLabel.layer.borderWidth = 1.2
             badgeLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
             contentView.layer.borderWidth = 0
+        }
+    }
+
+    var representedAssetId: String = ""
+    private var isSelectedCell: Bool = false
+
+    private func refreshBorderColor() {
+        guard isSelectedCell else { return }
+        if #available(iOS 13.0, *) {
+            contentView.layer.borderColor = AppColors.brandLightText.resolvedColor(with: traitCollection).cgColor
+        } else {
+            contentView.layer.borderColor = AppColors.brandLightText.cgColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshBorderColor()
         }
     }
 }

@@ -103,10 +103,22 @@ public final class TransferActivity extends Activity {
     private View buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(18), dp(18), dp(28));
+        root.setPadding(dp(18), dp(14), dp(18), dp(28));
         root.setBackgroundColor(ThemePalette.getBgPrimary(this));
-        TextView title = text("传送到", 28, true);
-        root.addView(title);
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.ImageButton backBtn = new android.widget.ImageButton(this);
+        backBtn.setImageResource(R.drawable.ic_album_back);
+        backBtn.setContentDescription("返回");
+        backBtn.setBackground(round(Color.TRANSPARENT, 12));
+        backBtn.setPadding(dp(4), dp(6), dp(10), dp(6));
+        backBtn.setImageTintList(android.content.res.ColorStateList.valueOf(ThemePalette.getTextPrimary(this)));
+        backBtn.setOnClickListener(v -> finish());
+        topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView title = text("传送到", 24, true);
+        topBar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(topBar);
         TextView hint = text("先选传送方式和设备，再选文件或文件夹。同一 Wi‑Fi 可直连；数据线需要打开 USB 网络共享。", 14, false);
         hint.setTextColor(ThemePalette.getTextMuted(this));
         root.addView(hint, margins(0, dp(8), 0, dp(14)));

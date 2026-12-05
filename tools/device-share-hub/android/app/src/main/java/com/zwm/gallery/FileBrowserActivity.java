@@ -36,9 +36,13 @@ public final class FileBrowserActivity extends Activity {
     private TextView heading;
     private TextView status;
     private Uri tree;
+    private int appliedThemeMode = -1;
+    private int appliedThemeStyle = -1;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        appliedThemeMode = ThemePalette.getThemeMode(this);
+        appliedThemeStyle = ThemePalette.getThemeStyle(this);
         setContentView(ScreenInsets.protect(buildUi()));
             // DSH-193：系统栏（状态栏/导航栏）必须跟着主题走。
             // 之前只有 MainActivity / SettingsActivity 调过 applySystemBarAppearance，
@@ -53,6 +57,16 @@ public final class FileBrowserActivity extends Activity {
         tree = Uri.parse(stored);
         path.push(DocumentsContract.getTreeDocumentId(tree));
         refresh();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (appliedThemeMode != ThemePalette.getThemeMode(this)
+                || appliedThemeStyle != ThemePalette.getThemeStyle(this)) {
+            recreate();
+            return;
+        }
+        ThemePalette.applySystemBarAppearance(this);
     }
 
     private View buildUi() {

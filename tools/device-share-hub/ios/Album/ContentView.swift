@@ -235,7 +235,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             base = base.filter { matchesOnlineCategory(work: $0, catKey: selectedOnlineCategory) }
         }
         if !selectedSeasons.isEmpty {
-            base = base.filter { selectedSeasons.contains($0.season) }
+            base = base.filter { w in
+                selectedSeasons.contains(w.season) || selectedSeasons.contains(where: { w.season.contains($0) })
+            }
         }
         if !selectedFlowTypes.isEmpty {
             base = base.filter { selectedFlowTypes.contains($0.flowType) }
@@ -537,6 +539,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     private func toolbarButton(_ symbol: AlbumToolbarSymbol, label: String, action: Selector) -> UIButton {
         let button = UIButton(type: .system)
         button.translatesAutoresizingMaskIntoConstraints = false
+        button.tintColor = AppColors.secondaryText
         button.setImage(AlbumToolbarIcon.image(symbol, color: AppColors.secondaryText), for: .normal)
         button.imageView?.contentMode = .scaleAspectFit
         button.accessibilityLabel = label
@@ -552,11 +555,13 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         super.traitCollectionDidChange(previousTraitCollection)
         updateModeButtonStyle()
         phoneGalleryVC.refreshAppearance()
+        collectionView.visibleCells.forEach { ($0 as? WorkCell)?.refreshDynamicBorders() }
     }
 
     @objc private func handleThemeStyleDidChange() {
         updateModeButtonStyle()
         phoneGalleryVC.refreshAppearance()
+        collectionView.visibleCells.forEach { ($0 as? WorkCell)?.refreshDynamicBorders() }
     }
 
     private func updateModeButtonStyle() {
@@ -849,7 +854,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         onlineStatusLabel.backgroundColor = .clear
         if isOnlineMode {
             let state = onlineStatusOverride ?? "◌ 正在连接电脑"
-            let denied = state == "○ 设备未授权"
+            let denied = state == "○ 设备未授权" || state == "○ 设备已被禁用"
             onlineStatusLabel.isUserInteractionEnabled = denied
             onlineStatusLabel.accessibilityTraits = denied ? .button : .staticText
             onlineStatusLabel.text = denied ? "\(state) · 查看" : state
@@ -863,16 +868,25 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func showAlbumAccessHelp() {
-        guard isOnlineMode, onlineStatusOverride == "○ 设备未授权" else { return }
+        guard isOnlineMode,
+              let state = onlineStatusOverride,
+              (state == "○ 设备未授权" || state == "○ 设备已被禁用") else { return }
+        let isBanned = state == "○ 设备已被禁用"
         let paired = RemoteRelayProfile.load() != nil
-        let sheet = UIAlertController(title: "电脑相册未授权",
-            message: paired ? "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"
-                : "连接电脑所在的 Wi-Fi，点「申请访问」。电脑批准后，再点一次即可连接。",
-            preferredStyle: .alert)
+        let title = isBanned ? "当前设备已被电脑禁用" : "电脑相册未授权"
+        let message: String
+        if isBanned {
+            message = "这台手机已被电脑管理员禁用。请在电脑相册左上角打开「设备权限 → 已配对设备」，将它恢复为「只读」或「读写」后，点击「检查授权」。"
+        } else if paired {
+            message = "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"
+        } else {
+            message = "连接电脑所在的 Wi-Fi，点「申请访问」。电脑批准后，再点一次即可连接。"
+        }
+        let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
         sheet.addAction(UIAlertAction(title: "关闭", style: .cancel))
-        sheet.addAction(UIAlertAction(title: paired ? "检查授权" : "申请访问", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: (paired || isBanned) ? "检查授权" : "申请访问", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            if paired {
+            if paired || isBanned {
                 self.loadOnlineData(silent: false)
                 return
             }
@@ -936,6 +950,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func categoryFilterLongPressed(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, let button = gesture.view as? CategoryFilterButton else { return }
+        if button.folderKey == "RECYCLE_SENT" { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         togglePinnedOnlineCategory(key: button.folderKey, display: button.displayLabel)
     }
@@ -954,6 +969,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func filterButtonTapped(_ sender: CategoryFilterButton) {
+        if sender.folderKey == "RECYCLE_SENT" { return }
         if isOnlineMode {
             guard selectedOnlineCategory != sender.folderKey else { return }
             selectedOnlineCategory = sender.folderKey
@@ -1223,7 +1239,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let lightGreenBg = AppColors.brandLightBg
         if activeCount > 0 {
             onlineFilterButton.setTitle("筛选(\(activeCount))", for: .normal)
-            onlineFilterButton.backgroundColor = primaryGreen
+            onlineFilterButton.backgroundColor = AppColors.brandSolidBg
             onlineFilterButton.setTitleColor(.white, for: .normal)
         } else {
             onlineFilterButton.setTitle("筛选▾", for: .normal)
@@ -1590,6 +1606,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                     if firstShared <= 0, let r = rec, r.firstSharedAtMs > 0 {
                         firstShared = r.firstSharedAtMs
                     }
+                    let lastUsed = max(w.lastUsedAtMs, rec?.lastUsedAtMs ?? 0, firstShared)
                     let updated = OnlineWorkEntry(
                         id: w.id, title: w.title, destination: w.destination, stage: w.stage,
                         useCount: usedCount, maxUses: w.maxUses, used: w.used || usedCount > 0,
@@ -1598,7 +1615,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                         images: w.images, imageCount: w.imageCount, copyText: w.copyText,
                         hasCopyText: w.hasCopyText, dispatchedTo: mergedDisp,
                         updatedAt: w.updatedAt, garbage: w.garbage, garbageRemark: w.garbageRemark,
-                        path: w.path, firstSharedAtMs: firstShared, expireAtMs: expireAt,
+                        path: w.path, firstSharedAtMs: firstShared, expireAtMs: expireAt, lastUsedAtMs: lastUsed,
                         originDevice: w.originDevice, dispatchedVersions: mergedVers,
                         season: w.season, flowType: w.flowType, tags: w.tags, workLabels: w.workLabels,
                         sourceImages: w.sourceImages, sourceNames: w.sourceNames,
@@ -1618,9 +1635,13 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 self.renderOnlineUI()
             case .failure(let err):
                 if OnlineGalleryClient.requiresApproval(err) {
-                    self.onlineStatusOverride = "○ 设备未授权"
+                    let banned = OnlineGalleryClient.isBanned(err)
+                    self.onlineStatusOverride = banned ? "○ 设备已被禁用" : "○ 设备未授权"
                     if !silent {
-                        self.showToast(self.onlineWorks.isEmpty ? "请在电脑相册批准设备" : "设备未授权 · 正在查看本地快照")
+                        let msg = banned
+                            ? "当前设备已被电脑禁用，请在电脑已配对设备恢复"
+                            : (self.onlineWorks.isEmpty ? "请在电脑相册批准设备" : "设备未授权 · 正在查看本地快照")
+                        self.showToast(msg)
                     }
                     self.renderOnlineUI()
                     return
@@ -1817,6 +1838,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let sentTitle = sentCnt > 0 ? "♻️ 已发送 \(sentCnt)" : "♻️ 已发送"
         let sentBtn = createFilterButton(key: "RECYCLE_SENT", display: "已发送", fullTitle: sentTitle,
                                          isSelected: false, isPinned: false)
+        sentBtn.removeTarget(self, action: #selector(filterButtonTapped(_:)), for: .touchUpInside)
         sentBtn.addTarget(self, action: #selector(openTrash), for: .touchUpInside)
         filterStackView.addArrangedSubview(sentBtn)
 
@@ -2122,7 +2144,6 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 }
             }
         }
-        OnlineWorkLifecycle.markUsed(work: entry)
         if !entry.videoFilename.isEmpty {
             openOrShareOnlineVideo(entry: entry, shareSource: source)
             return
@@ -2542,6 +2563,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                     path: w.path,
                     firstSharedAtMs: w.firstSharedAtMs,
                     expireAtMs: w.expireAtMs,
+                    lastUsedAtMs: w.lastUsedAtMs,
                     originDevice: w.originDevice,
                     dispatchedVersions: w.dispatchedVersions,
                     season: w.season,
@@ -2589,6 +2611,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                     path: w.path,
                     firstSharedAtMs: w.firstSharedAtMs,
                     expireAtMs: w.expireAtMs,
+                    lastUsedAtMs: w.lastUsedAtMs,
                     originDevice: w.originDevice,
                     dispatchedVersions: w.dispatchedVersions,
                     season: w.season,
@@ -3282,7 +3305,7 @@ private final class ThumbnailButton: UIButton {
         translatesAutoresizingMaskIntoConstraints = false
         layer.cornerRadius = 10
         layer.borderWidth = 1
-        layer.borderColor = AppColors.separator.cgColor
+        refreshBorderColor()
         clipsToBounds = true
         let wc = widthAnchor.constraint(equalToConstant: 84)
         let hc = heightAnchor.constraint(equalToConstant: 112)
@@ -3301,6 +3324,21 @@ private final class ThumbnailButton: UIButton {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func refreshBorderColor() {
+        if #available(iOS 13.0, *) {
+            layer.borderColor = AppColors.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            layer.borderColor = AppColors.separator.cgColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshBorderColor()
+        }
+    }
 
     func setDimensions(width: CGFloat, height: CGFloat) {
         widthConstraint?.constant = width
@@ -3419,7 +3457,7 @@ private final class ComparePairThumbView: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor(red: 0.95, green: 0.97, blue: 0.96, alpha: 1)
+        backgroundColor = AppColors.secondaryBackground
         layer.cornerRadius = 10
         // The compare preview is a content surface, not a framed card.
         layer.borderWidth = 0
@@ -3427,7 +3465,7 @@ private final class ComparePairThumbView: UIControl {
         clipsToBounds = true
 
         headerLabel.font = .boldSystemFont(ofSize: 10.5)
-        headerLabel.textColor = UIColor(red: 0.08, green: 0.45, blue: 0.30, alpha: 1)
+        headerLabel.textColor = AppColors.brandLightText
         headerLabel.textAlignment = .center
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerLabel)
@@ -3603,7 +3641,7 @@ private final class CopyPreviewViewController: UIViewController, UITextViewDeleg
         let tipSuffix = isOnline ? " · ✏️ 可直接编辑" : ""
         subtitle.text = "【\(versionLabel)】 共 \(charCount) 字\(tipSuffix)"
         subtitle.font = .systemFont(ofSize: 12)
-        subtitle.textColor = UIColor(red: 0.06, green: 0.59, blue: 0.39, alpha: 1)
+        subtitle.textColor = AppColors.brandLightText
         subtitle.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(subtitle)
 
@@ -3612,16 +3650,17 @@ private final class CopyPreviewViewController: UIViewController, UITextViewDeleg
         // Android 是 `setTextIsSelectable(true)` —— iOS 对应允许选中拷贝。
         textView.isSelectable = true
         textView.text = bodyText
+        textView.textColor = AppColors.text
         textView.delegate = self
         textView.layer.cornerRadius = 8
-        textView.backgroundColor = isOnline ? UIColor(white: 0.96, alpha: 1.0) : .clear
+        textView.backgroundColor = isOnline ? AppColors.secondaryBackground : .clear
         textView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(textView)
 
         saveButton.setTitle("💾 保存修改到电脑真源", for: .normal)
         saveButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         saveButton.setTitleColor(.white, for: .normal)
-        saveButton.backgroundColor = UIColor(red: 0.06, green: 0.59, blue: 0.39, alpha: 1)
+        saveButton.backgroundColor = AppColors.brandSolidBg
         saveButton.layer.cornerRadius = 8
         saveButton.addTarget(self, action: #selector(saveTapped), for: .touchUpInside)
         saveButton.translatesAutoresizingMaskIntoConstraints = false
@@ -3759,10 +3798,10 @@ private final class LoadMoreFooterView: UICollectionReusableView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         button.titleLabel?.font = .systemFont(ofSize: 13)
-        button.setTitleColor(UIColor(red: 0.06, green: 0.53, blue: 0.35, alpha: 1), for: .normal)
+        button.setTitleColor(AppColors.brandLightText, for: .normal)
         button.layer.cornerRadius = 14
         button.layer.borderWidth = 1
-        button.layer.borderColor = UIColor(red: 0.78, green: 0.90, blue: 0.84, alpha: 1).cgColor
+        refreshBorderColor()
         button.addTarget(self, action: #selector(tapped), for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false
         addSubview(button)
@@ -3775,6 +3814,22 @@ private final class LoadMoreFooterView: UICollectionReusableView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func refreshBorderColor() {
+        let border = AppColors.pinnedTabBorder
+        if #available(iOS 13.0, *) {
+            button.layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+        } else {
+            button.layer.borderColor = border.cgColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshBorderColor()
+        }
+    }
 
     func configure(shown: Int, total: Int) {
         button.setTitle("加载更多作品 (已显示 \(shown) / \(total) 套)", for: .normal)
@@ -3986,6 +4041,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     static let copyMissingTitle = "⚠️ 文案缺失（空壳作品，不可分发）"
     /// 本卡片当前渲染的是「在线作品」还是「手机本地作品」——决定平台按钮走哪个回调。
     private var isOnlineCard = false
+    private var isUsedCard = false
     private var currentViewMode: LibraryViewController.GalleryViewMode = .grid
     private var previewScrollHeightConstraint: NSLayoutConstraint?
 
@@ -4075,6 +4131,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         actionRow.setContentCompressionResistancePriority(.required, for: .vertical)
         platformContainer.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        workLabelsButton.tintColor = AppColors.secondaryText
         workLabelsButton.setImage(AlbumToolbarIcon.image(.tag, color: AppColors.secondaryText), for: .normal)
         workLabelsButton.setTitleColor(AppColors.secondaryText, for: .normal)
         workLabelsButton.titleLabel?.font = .systemFont(ofSize: 11)
@@ -4181,20 +4238,46 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         return ""
     }
 
+    func refreshDynamicBorders() {
+        let stroke: UIColor
+        if isOnlineCard {
+            if currentViewMode == .compare {
+                stroke = UIColor(red: 0.08, green: 0.56, blue: 0.36, alpha: 0.42)
+            } else if isUsedCard {
+                stroke = AppColors.cardUsedStroke
+            } else {
+                stroke = AppColors.onlineBlueText.withAlphaComponent(0.25)
+            }
+        } else {
+            stroke = AppColors.separator
+        }
+        if #available(iOS 13.0, *) {
+            contentView.layer.borderColor = stroke.resolvedColor(with: traitCollection).cgColor
+        } else {
+            contentView.layer.borderColor = stroke.cgColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshDynamicBorders()
+        }
+    }
+
     func configureOnline(_ entry: OnlineWorkEntry, viewMode: LibraryViewController.GalleryViewMode = .grid) {
         isOnlineCard = true
-        configureLabels(entry.workLabels)
-        applyViewModeLayout(viewMode, hasSourceCompare: entry.hasSourceCompare)
-        contentView.backgroundColor = AppColors.secondaryBackground
-        // 对比缩略图自身负责层次和留白，外层不再加浅色矩形框。
-        contentView.layer.borderWidth = viewMode == .compare ? 0 : 1
-        contentView.layer.borderColor = (viewMode == .compare)
-            ? UIColor(red: 0.08, green: 0.56, blue: 0.36, alpha: 0.42).cgColor
-            : UIColor(red: 0.15, green: 0.45, blue: 0.88, alpha: 0.25).cgColor
-
-        name.text = "[\(entry.destination)] \(entry.title)"
         let record = OnlineWorkLifecycle.getRecord(id: entry.id)
         let usedCount = max(entry.useCount, record?.useCount ?? 0)
+        isUsedCard = usedCount > 0 || entry.used
+        configureLabels(entry.workLabels)
+        applyViewModeLayout(viewMode, hasSourceCompare: entry.hasSourceCompare)
+        contentView.backgroundColor = isUsedCard ? AppColors.cardUsedBg : AppColors.secondaryBackground
+        // 对比缩略图自身负责层次和留白，外层不再加浅色矩形框。
+        contentView.layer.borderWidth = viewMode == .compare ? 0 : 1
+        refreshDynamicBorders()
+
+        name.text = isUsedCard ? "📌 [\(entry.destination)] \(entry.title)" : "[\(entry.destination)] \(entry.title)"
         // 日期后缀：与 Android `extractTimestampBadge` 同源同格式（MM-dd HH:mm），
         // 取作品 id/title 的 `yyyyMMdd_HHmmss` 前缀；取不到就省略（不显示占位）。
         let onlineDate = WorkCell.cardDateSuffix(entry.id, entry.title)
@@ -4231,7 +4314,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         }
         detail.text = onlineDetail
         detail.textColor = usedCount > 0
-            ? UIColor(red: 0.15, green: 0.45, blue: 0.88, alpha: 1)
+            ? AppColors.onlineBlueText
             : AppColors.secondaryText
 
         if viewMode == .compare {
@@ -4492,11 +4575,12 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
 
     func configure(_ work: WorkItem, viewMode: LibraryViewController.GalleryViewMode = .grid) {
         isOnlineCard = false
+        isUsedCard = false
         configureLabels(work.workLabels)
         applyViewModeLayout(viewMode)
         contentView.backgroundColor = AppColors.secondaryBackground
         contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = AppColors.separator.cgColor
+        refreshDynamicBorders()
 
         name.text = work.name
         // DSH-093 C9：计数口径对齐 Android —— 用「小红书 + 抖音」之和，不是 shareCount。
@@ -4638,6 +4722,8 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -4894,6 +4980,7 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
                 path: self.entry.path,
                 firstSharedAtMs: self.entry.firstSharedAtMs,
                 expireAtMs: self.entry.expireAtMs,
+                lastUsedAtMs: self.entry.lastUsedAtMs,
                 originDevice: self.entry.originDevice,
                 dispatchedVersions: self.entry.dispatchedVersions,
                 season: self.entry.season,
@@ -4984,6 +5071,7 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
                     path: self.entry.path,
                     firstSharedAtMs: self.entry.firstSharedAtMs,
                     expireAtMs: self.entry.expireAtMs,
+                    lastUsedAtMs: self.entry.lastUsedAtMs,
                     originDevice: self.entry.originDevice,
                     dispatchedVersions: self.entry.dispatchedVersions,
                     season: self.entry.season,
@@ -5206,6 +5294,7 @@ final class OnlineFilterSheetViewController: UIViewController {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = "作品标签筛选（支持多选）"
         titleLabel.font = UIFont.boldSystemFont(ofSize: 16)
+        titleLabel.textColor = AppColors.text
         titleLabel.textAlignment = .center
 
         let closeBtn = UIButton(type: .system)
@@ -5270,7 +5359,7 @@ final class OnlineFilterSheetViewController: UIViewController {
         }
 
         confirmButton.translatesAutoresizingMaskIntoConstraints = false
-        confirmButton.backgroundColor = primaryGreen
+        confirmButton.backgroundColor = AppColors.brandSolidBg
         confirmButton.setTitleColor(.white, for: .normal)
         confirmButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 16)
         confirmButton.layer.cornerRadius = 12
@@ -5350,16 +5439,32 @@ final class OnlineFilterSheetViewController: UIViewController {
         }
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshAllPillStyles()
+        }
+    }
+
     private func applyPillStyle(_ btn: UIButton, title: String, isSelected: Bool) {
         btn.setTitle(title, for: .normal)
         if isSelected {
-            btn.backgroundColor = primaryGreen
+            btn.backgroundColor = AppColors.brandSolidBg
             btn.setTitleColor(.white, for: .normal)
-            btn.layer.borderColor = primaryGreen.cgColor
+            if #available(iOS 13.0, *) {
+                btn.layer.borderColor = AppColors.brandSolidBg.resolvedColor(with: traitCollection).cgColor
+            } else {
+                btn.layer.borderColor = AppColors.brandSolidBg.cgColor
+            }
         } else {
             btn.backgroundColor = AppColors.secondaryBackground
             btn.setTitleColor(UIColor.labelCompatible, for: .normal)
-            btn.layer.borderColor = UIColor.lightGray.withAlphaComponent(0.35).cgColor
+            let border = AppColors.secondaryText.withAlphaComponent(0.32)
+            if #available(iOS 13.0, *) {
+                btn.layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+            } else {
+                btn.layer.borderColor = border.cgColor
+            }
         }
     }
 
@@ -5461,6 +5566,8 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -5857,6 +5964,7 @@ final class OnlineComparePreviewController: UIViewController, UIScrollViewDelega
                 path: self.entry.path,
                 firstSharedAtMs: self.entry.firstSharedAtMs,
                 expireAtMs: self.entry.expireAtMs,
+                lastUsedAtMs: self.entry.lastUsedAtMs,
                 originDevice: self.entry.originDevice,
                 dispatchedVersions: self.entry.dispatchedVersions,
                 season: self.entry.season,
@@ -6163,9 +6271,12 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         NotificationCenter.default.removeObserver(self)
     }
 
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 12/255, green: 12/255, blue: 14/255, alpha: 0.96)
+        if #available(iOS 13.0, *) { overrideUserInterfaceStyle = .dark }
         setupLayout()
         NotificationCenter.default.addObserver(
             self,
@@ -6285,6 +6396,7 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
         promptTextView.isSelectable = true
         promptTextView.layer.cornerRadius = 12
         promptTextView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        promptTextView.keyboardAppearance = .dark
         promptTextView.delegate = self
         promptTextView.translatesAutoresizingMaskIntoConstraints = false
         let focusTap = UITapGestureRecognizer(target: self, action: #selector(focusPromptInput))
@@ -6403,9 +6515,10 @@ final class OnlineAiEditSheetController: UIViewController, UITextViewDelegate {
     }
 
     private func loadPresets() {
-        OnlineGalleryClient.shared.fetchAiEditPresets { [weak self] json in
+        OnlineGalleryClient.shared.fetchAiEditPresetsResult { [weak self] json, err in
             guard let self = self, let json = json else {
-                self?.routeLabel.text = "无法连接电脑改图服务（请确认电脑在同一 Wi-Fi）· P\(self?.pageIndex ?? 1)"
+                let reason = (err?.isEmpty == false) ? err! : "无法连接电脑改图服务（请确认电脑在同一 Wi-Fi）"
+                self?.routeLabel.text = "\(reason) · P\(self?.pageIndex ?? 1)"
                 self?.retryConnectButton.isHidden = false
                 return
             }
@@ -6596,6 +6709,7 @@ final class OnlineAiEditChatController: UIViewController {
     private var activeTaskId: String = ""
     private var isPolling: Bool = false
     private var pollGeneration: Int = 0
+    private var pollFailCount: Int = 0
 
     init(workId: String, workTitle: String, pageIndex: Int, activeImageToken: String, initialPrompt: String?) {
         self.workId = workId
@@ -6613,9 +6727,12 @@ final class OnlineAiEditChatController: UIViewController {
         pollGeneration += 1
     }
 
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 12/255, green: 12/255, blue: 14/255, alpha: 1.0)
+        if #available(iOS 13.0, *) { overrideUserInterfaceStyle = .dark }
         setupUI()
         NotificationCenter.default.addObserver(
             self,
@@ -6665,6 +6782,7 @@ final class OnlineAiEditChatController: UIViewController {
         topBar.addSubview(compareBtn)
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.keyboardDismissMode = .interactive
         view.addSubview(scrollView)
 
         threadStack.axis = .vertical
@@ -6683,6 +6801,7 @@ final class OnlineAiEditChatController: UIViewController {
         inputViewBox.font = .systemFont(ofSize: 14)
         inputViewBox.layer.cornerRadius = 10
         inputViewBox.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        inputViewBox.keyboardAppearance = .dark
         inputViewBox.translatesAutoresizingMaskIntoConstraints = false
         footer.addSubview(inputViewBox)
 
@@ -6997,13 +7116,17 @@ final class OnlineAiEditChatController: UIViewController {
 
     @objc private func sendTapped() {
         let ptxt = inputViewBox.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ptxt.isEmpty else { return }
+        guard !ptxt.isEmpty else {
+            taskStatusLabel.text = "请输入修改要求后再发送"
+            return
+        }
         inputViewBox.text = ""
         dispatchGenerate(prompt: ptxt)
     }
 
     private func dispatchGenerate(prompt: String) {
         isPolling = true
+        pollFailCount = 0
         sendButton.isEnabled = false
         confirmButton.isEnabled = false
         confirmButton.alpha = 0.45
@@ -7023,6 +7146,9 @@ final class OnlineAiEditChatController: UIViewController {
             } else {
                 self.isPolling = false
                 self.sendButton.isEnabled = true
+                let hasCand = (self.selectedCandidateId?.isEmpty == false)
+                self.confirmButton.isEnabled = hasCand
+                self.confirmButton.alpha = hasCand ? 1.0 : 0.45
                 self.taskStatusLabel.text = "提交失败：\(err ?? "未知错误")"
             }
         }
@@ -7034,7 +7160,23 @@ final class OnlineAiEditChatController: UIViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, self.pollGeneration == gen, !self.activeTaskId.isEmpty else { return }
             OnlineGalleryClient.shared.pollAiEditTask(taskId: self.activeTaskId) { [weak self] t in
-                guard let self = self, self.pollGeneration == gen, let t = t else { return }
+                guard let self = self, self.pollGeneration == gen else { return }
+                guard let t = t else {
+                    self.pollFailCount += 1
+                    if self.pollFailCount <= 3 {
+                        self.taskStatusLabel.text = "轮询暂时中断，正在重试 (\(self.pollFailCount)/3)…"
+                        self.schedulePoll(delay: 1.5)
+                    } else {
+                        self.isPolling = false
+                        self.sendButton.isEnabled = true
+                        let hasCand = (self.selectedCandidateId?.isEmpty == false)
+                        self.confirmButton.isEnabled = hasCand
+                        self.confirmButton.alpha = hasCand ? 1.0 : 0.45
+                        self.taskStatusLabel.text = "轮询超时，请重新发送或关闭后重进恢复"
+                    }
+                    return
+                }
+                self.pollFailCount = 0
                 let st = (t["status"] as? String) ?? ""
                 let sec = (t["elapsedSec"] as? Double) ?? 0.0
                 if st == "queued" || st == "running" {
@@ -7137,6 +7279,8 @@ final class OnlineAiComparePairController: UIViewController {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()

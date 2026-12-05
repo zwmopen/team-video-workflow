@@ -59,4 +59,16 @@ public final class WorkSearchFilterTest {
         assertTrue(MainActivity.matchesSearchTokens(null, "安吉", new String[]{"安吉"}));
         assertTrue(MainActivity.matchesSearchTokens("安吉团建", null, new String[]{"安吉"}));
     }
+
+    @Test
+    public void normalizeSeasonLabelMapsEnglishAndInfersChinese() {
+        org.junit.Assert.assertEquals("冬季", MainActivity.normalizeSeasonLabel("winter", ""));
+        org.junit.Assert.assertEquals("冬季", MainActivity.normalizeSeasonLabel("WINTER", ""));
+        org.junit.Assert.assertEquals("秋季", MainActivity.normalizeSeasonLabel("autumn", ""));
+        org.junit.Assert.assertEquals("秋季", MainActivity.normalizeSeasonLabel("fall", ""));
+        org.junit.Assert.assertEquals("春季", MainActivity.normalizeSeasonLabel("spring", ""));
+        org.junit.Assert.assertEquals("夏季", MainActivity.normalizeSeasonLabel("summer", ""));
+        org.junit.Assert.assertEquals("四季通用", MainActivity.normalizeSeasonLabel("all_season", ""));
+        org.junit.Assert.assertEquals("冬季", MainActivity.normalizeSeasonLabel(null, "安吉滑雪团建"));
+    }
 }

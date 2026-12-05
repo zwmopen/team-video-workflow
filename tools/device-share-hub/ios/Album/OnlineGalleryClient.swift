@@ -735,7 +735,7 @@ public final class OnlineGalleryClient {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let device = (remoteDevice?.isEmpty == false ? remoteDevice! : DeviceIdentity.id)
         guard let host = url.host, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              host.range(of: #"^(10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+)$"#,
+              host.range(of: #"^(127\.0\.0\.1|localhost|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+)$"#,
                          options: .regularExpression) != nil,
               !device.isEmpty else { return request }
         let time = Int64(Date().timeIntervalSince1970 * 1000)
@@ -847,7 +847,7 @@ public final class OnlineGalleryClient {
             DispatchQueue.main.async { completion(false, "地址格式无效，请输入如 192.168.1.2:45835") }
             return
         }
-        var request = URLRequest(url: url)
+        var request = galleryRead(url)
         request.timeoutInterval = 3.5
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let startedAt = Date()
@@ -973,7 +973,7 @@ public final class OnlineGalleryClient {
             tryCandidates(list, index: index + 1, completion: completion)
             return
         }
-        var request = URLRequest(url: url)
+        var request = galleryRead(url)
         request.timeoutInterval = 3
         session.dataTask(with: galleryTimedRequest(request)) { [weak self] _, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
@@ -1011,7 +1011,7 @@ public final class OnlineGalleryClient {
             completion?(nil)
             return
         }
-        var request = URLRequest(url: url)
+        var request = galleryRead(url)
         request.timeoutInterval = 3
         session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, _, _ in
             guard let data = data,
@@ -1039,15 +1039,16 @@ public final class OnlineGalleryClient {
         if nowMs > lastKnownViewStateUpdatedAt {
             lastKnownViewStateUpdatedAt = nowMs
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 3
         let payload: [String: Any] = [
             "viewMode": viewMode,
             "device": UIDevice.current.name
         ]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(nil)
+            return
+        }
+        var request = galleryRead(url, body: bodyData)
+        request.timeoutInterval = 3
         session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1221,7 +1222,8 @@ public final class OnlineGalleryClient {
             let statusCode = (response as? HTTPURLResponse)?.statusCode
             let httpOK = statusCode.map { (200..<300).contains($0) } ?? false
             if statusCode == 403 {
-                DispatchQueue.main.async { completion(.failure(RemoteRelayError.approvalRequired)) }
+                let err = Self.parse403Error(data: data)
+                DispatchQueue.main.async { completion(.failure(err)) }
                 return
             }
             if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
@@ -1350,8 +1352,45 @@ public final class OnlineGalleryClient {
 
     static func requiresApproval(_ error: Error) -> Bool {
         guard let relayError = error as? RemoteRelayError else { return false }
-        if case .approvalRequired = relayError { return true }
+        switch relayError {
+        case .approvalRequired, .deviceBanned:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isBanned(_ error: Error) -> Bool {
+        guard let relayError = error as? RemoteRelayError else { return false }
+        if case .deviceBanned = relayError { return true }
         return false
+    }
+
+    static func parse403Error(data: Data?) -> RemoteRelayError {
+        let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let code = ((json?["code"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let msg = ((json?["message"] as? String) ?? (json?["error"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if code == "device_readonly" {
+            return .deviceReadonly(msg.isEmpty ? "本机当前为「只读」权限，请在电脑「设备权限」改为「可读可写」" : msg)
+        }
+        if code == "device_banned" || code == "device_revoked" {
+            return .deviceBanned(msg)
+        }
+        return .approvalRequired
+    }
+
+    static func parseFriendly403Message(data: Data?, defaultMessage: String) -> String {
+        let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let code = ((json?["code"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let serverMsg = ((json?["message"] as? String) ?? (json?["error"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if code == "device_readonly" {
+            return serverMsg.isEmpty ? "本机当前为「只读」权限，请在电脑「设备权限」改为「可读可写」后重试" : serverMsg
+        }
+        if code == "device_banned" || code == "device_revoked" || code == "device_approval_required"
+            || code == "device_key_mismatch" || code == "approval_pending" || code.isEmpty {
+            return serverMsg.isEmpty ? "需在电脑相册「设备权限」批准本机为「可读可写」后重试" : serverMsg
+        }
+        return serverMsg.isEmpty ? defaultMessage : serverMsg
     }
 
     private func performFetchWorksLanTask(
@@ -1400,7 +1439,13 @@ public final class OnlineGalleryClient {
                     self.markLoopbackFailed()
                 }
                 let deniedLocally = statusCode == 403
-                let lanError: Error = deniedLocally || deniedRemotely ? RemoteRelayError.approvalRequired : error
+                let lanError: Error = deniedLocally
+                    ? Self.parse403Error(data: data)
+                    : (deniedRemotely ? RemoteRelayError.approvalRequired : error)
+                if deniedLocally {
+                    DispatchQueue.main.async { completion(.failure(lanError)) }
+                    return
+                }
                 if RemoteRelayProfile.load() != nil {
                     DispatchQueue.global(qos: .userInitiated).async {
                         do {
@@ -2495,11 +2540,12 @@ public final class OnlineGalleryClient {
             completion?(false)
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let payload: [String: Any] = ["text": trimmed]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion?(false)
+            return
+        }
+        let request = galleryRead(url, body: bodyData)
 
         session.dataTask(with: galleryTimedRequest(request)) { data, _, _ in
             guard let data = data,
@@ -2535,6 +2581,11 @@ public final class OnlineGalleryClient {
 
         session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "需在电脑相册「设备权限」批准本机为「可读可写」后重试")
+                DispatchQueue.main.async { completion?(false, msg) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 let errMsg = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "网络请求失败")
@@ -2565,9 +2616,14 @@ public final class OnlineGalleryClient {
 
         session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "请确认这台手机已获电脑相册「可读可写」授权")
+                DispatchQueue.main.async { completion?(false, msg) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                let fallback = code.map { $0 == 403 ? "请确认这台手机已获电脑相册「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
                 DispatchQueue.main.async { completion?(false, fallback) }
                 return
             }
@@ -2597,9 +2653,14 @@ public final class OnlineGalleryClient {
 
         session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "请确认这台手机已获电脑相册「可读可写」授权")
+                DispatchQueue.main.async { completion?(false, msg, []) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                let fallback = code.map { $0 == 403 ? "请确认这台手机已获电脑相册「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
                 DispatchQueue.main.async { completion?(false, fallback, []) }
                 return
             }
@@ -2624,14 +2685,7 @@ public final class OnlineGalleryClient {
             let code = (response as? HTTPURLResponse)?.statusCode
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             if code == 403 {
-                let errCode = (json?["code"] as? String) ?? ""
-                let serverMsg = (json?["message"] as? String) ?? (json?["error"] as? String) ?? ""
-                let friendly: String
-                if errCode == "device_readonly" {
-                    friendly = serverMsg.isEmpty ? "当前设备为只读权限，请在电脑相册改为可读可写" : serverMsg
-                } else {
-                    friendly = serverMsg.isEmpty ? "请在电脑相册的「设备权限」中批准这台手机，再重试重置" : serverMsg
-                }
+                let friendly = Self.parseFriendly403Message(data: data, defaultMessage: "请在电脑相册的「设备权限」中批准这台手机，再重试重置")
                 DispatchQueue.main.async { completion?(false, friendly) }
                 return
             }
@@ -2675,9 +2729,21 @@ public final class OnlineGalleryClient {
                                         userInfo: [NSLocalizedDescriptionKey: "URL 构造失败"])))
             return
         }
-        session.dataTask(with: galleryTimedRequest(URLRequest(url: url))) { data, _, error in
+        session.dataTask(with: galleryTimedRequest(galleryRead(url))) { data, response, error in
             if let error = error {
                 DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            if statusCode == 403 {
+                DispatchQueue.main.async { completion(.failure(Self.parse403Error(data: data))) }
+                return
+            }
+            if let code = statusCode, !(200..<300).contains(code) {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "OnlineGallery", code: code,
+                                                userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"])))
+                }
                 return
             }
             guard let data = data,
@@ -2741,9 +2807,14 @@ public final class OnlineGalleryClient {
 
         session.dataTask(with: galleryTimedRequest(request)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "请确认这台手机已获电脑相册「可读可写」授权")
+                DispatchQueue.main.async { completion?(false, msg) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                let fallback = code.map { $0 == 403 ? "请确认这台手机已获电脑相册「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
                 DispatchQueue.main.async { completion?(false, fallback) }
                 return
             }
@@ -2758,10 +2829,8 @@ public final class OnlineGalleryClient {
         guard !trimmed.isEmpty else { return }
         let baseUrl = resolveBaseUrl()
         guard let url = URL(string: "\(baseUrl)/api/online/live-config") else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["mode": trimmed])
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: ["mode": trimmed]) else { return }
+        let request = galleryRead(url, body: bodyData)
         session.dataTask(with: galleryTimedRequest(request)) { _, _, _ in }.resumeGalleryDirect()
     }
 
@@ -2783,7 +2852,7 @@ public final class OnlineGalleryClient {
         let baseUrl = resolveBaseUrl()
         let urlStr = "\(baseUrl)/api/online/live-engine-status" + (forceRefresh ? "?refresh=1" : "")
         guard let url = URL(string: urlStr) else { return .offline }
-        var req = URLRequest(url: url)
+        var req = galleryRead(url)
         req.timeoutInterval = 35
         let sem = DispatchSemaphore(value: 0)
         var out: LiveEngineStatusSnapshot = .offline
@@ -2820,11 +2889,12 @@ public final class OnlineGalleryClient {
             completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效地址"])))
             return
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: ["zhipuApiKey": apiKey.trimmingCharacters(in: .whitespacesAndNewlines)]) else {
+            completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "请求构造失败"])))
+            return
+        }
+        var req = galleryRead(url, body: bodyData)
         req.timeoutInterval = 15
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["zhipuApiKey": apiKey.trimmingCharacters(in: .whitespacesAndNewlines)])
         session.dataTask(with: galleryTimedRequest(req)) { data, _, error in
             if let error = error {
                 DispatchQueue.main.async { completion(.failure(error)) }
@@ -2863,10 +2933,6 @@ public final class OnlineGalleryClient {
         guard preference != .localOnly, !imageData.isEmpty else { return nil }
         let baseUrl = resolveBaseUrl()
         guard let url = URL(string: "\(baseUrl)/api/online/live-generate") else { return nil }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 185
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "engine": preference.rawValue,
             "imageBase64": imageData.base64EncodedString(),
@@ -2874,7 +2940,9 @@ public final class OnlineGalleryClient {
             "mode": mode,
             "duration": duration
         ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = galleryRead(url, body: bodyData)
+        req.timeoutInterval = 185
         let sem = DispatchSemaphore(value: 0)
         var mp4Out: Data?
         fullImageSession.dataTask(with: galleryTimedRequest(req)) { data, _, _ in
@@ -2988,14 +3056,19 @@ public final class OnlineGalleryClient {
             req.timeoutInterval = 20
             self.session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
                 let code = (response as? HTTPURLResponse)?.statusCode
+                if code == 403 {
+                    let msg = Self.parseFriendly403Message(data: data, defaultMessage: "需在电脑相册「设备权限」批准本机为「可读可写」后重试")
+                    DispatchQueue.main.async { completion(nil, msg) }
+                    return
+                }
                 guard let data = data,
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    let fallback = code.map { $0 == 403 ? "请确认手机已获「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请先连接电脑局域网")
+                    let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "无法连接电脑局域网服务（请确认电脑相册已启动且在同一 Wi-Fi）")
                     DispatchQueue.main.async { completion(nil, fallback) }
                     return
                 }
                 let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
-                let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "上传失败")
+                let errMsg = ok ? nil : ((json["message"] as? String) ?? (json["error"] as? String) ?? "上传失败")
                 DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
             }.resumeGalleryDirect()
         }
@@ -3005,33 +3078,64 @@ public final class OnlineGalleryClient {
         fetchAiEditPresetsAttempt(allowRecover: true, completion: completion)
     }
 
-    private func fetchAiEditPresetsAttempt(allowRecover: Bool, completion: @escaping ([String: Any]?) -> Void) {
+    public func fetchAiEditPresetsResult(completion: @escaping ([String: Any]?, String?) -> Void) {
+        fetchAiEditPresetsAttempt(allowRecover: true, resultCompletion: completion)
+    }
+
+    private func fetchAiEditPresetsAttempt(
+        allowRecover: Bool,
+        completion: (([String: Any]?) -> Void)? = nil,
+        resultCompletion: (([String: Any]?, String?) -> Void)? = nil
+    ) {
         let baseUrl = resolveBaseUrl()
         guard let url = URL(string: "\(baseUrl)/api/online/ai-edit/presets") else {
-            DispatchQueue.main.async { completion(nil) }
+            DispatchQueue.main.async {
+                completion?(nil)
+                resultCompletion?(nil, "地址无效")
+            }
             return
         }
         var req = galleryRead(url)
         req.timeoutInterval = 8
-        session.dataTask(with: galleryTimedRequest(req)) { [weak self] data, response, _ in
+        session.dataTask(with: galleryTimedRequest(req)) { [weak self] data, response, err in
             guard let self = self else { return }
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "需在电脑相册「设备权限」批准本机为「可读可写」后重试")
+                DispatchQueue.main.async {
+                    completion?(nil)
+                    resultCompletion?(nil, msg)
+                }
+                return
+            }
             if let data = data,
-               let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+               let st = status, (200..<300).contains(st),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                DispatchQueue.main.async { completion(obj) }
+                DispatchQueue.main.async {
+                    completion?(obj)
+                    resultCompletion?(obj, nil)
+                }
                 return
             }
             if allowRecover {
                 self.recoverDirectBaseUrl(excluding: baseUrl) { [weak self] newBase in
                     if newBase != nil {
-                        self?.fetchAiEditPresetsAttempt(allowRecover: false, completion: completion)
+                        self?.fetchAiEditPresetsAttempt(allowRecover: false, completion: completion, resultCompletion: resultCompletion)
                     } else {
-                        DispatchQueue.main.async { completion(nil) }
+                        let fallback = err?.localizedDescription ?? "无法连接电脑改图服务（请确认电脑在同一 Wi-Fi）"
+                        DispatchQueue.main.async {
+                            completion?(nil)
+                            resultCompletion?(nil, fallback)
+                        }
                     }
                 }
                 return
             }
-            DispatchQueue.main.async { completion(nil) }
+            let fallback = status.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "无法连接电脑改图服务（请确认电脑在同一 Wi-Fi）")
+            DispatchQueue.main.async {
+                completion?(nil)
+                resultCompletion?(nil, fallback)
+            }
         }.resumeGalleryDirect()
     }
 
@@ -3046,14 +3150,19 @@ public final class OnlineGalleryClient {
         req.timeoutInterval = 12
         session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "需在电脑相册「设备权限」批准本机为「可读可写」后重试")
+                DispatchQueue.main.async { completion(nil, msg) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                let fallback = code.map { $0 == 403 ? "请先在电脑相册授予「可读可写」权限" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
                 DispatchQueue.main.async { completion(nil, fallback) }
                 return
             }
             let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
-            let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "保存失败")
+            let errMsg = ok ? nil : ((json["message"] as? String) ?? (json["error"] as? String) ?? "保存失败")
             DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
         }.resumeGalleryDirect()
     }
@@ -3109,14 +3218,19 @@ public final class OnlineGalleryClient {
         req.timeoutInterval = 20
         session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "需在电脑相册「设备权限」批准本机为「可读可写」后重试")
+                DispatchQueue.main.async { completion(nil, msg) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                let fallback = code.map { $0 == 403 ? "请确认手机已获「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
                 DispatchQueue.main.async { completion(nil, fallback) }
                 return
             }
             let ok = ((json["ok"] as? Bool) ?? true) && (code.map { (200...299).contains($0) } ?? true)
-            let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "提交失败")
+            let errMsg = ok ? nil : ((json["message"] as? String) ?? (json["error"] as? String) ?? "提交失败")
             DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
         }.resumeGalleryDirect()
     }
@@ -3169,14 +3283,19 @@ public final class OnlineGalleryClient {
         req.timeoutInterval = 20
         session.dataTask(with: galleryTimedRequest(req)) { data, response, err in
             let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 403 {
+                let msg = Self.parseFriendly403Message(data: data, defaultMessage: "需在电脑相册「设备权限」批准本机为「可读可写」后重试")
+                DispatchQueue.main.async { completion(nil, msg) }
+                return
+            }
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                let fallback = code.map { $0 == 403 ? "请确认手机已获「可读可写」授权" : "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
+                let fallback = code.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "请求失败")
                 DispatchQueue.main.async { completion(nil, fallback) }
                 return
             }
             let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
-            let errMsg = ok ? nil : ((json["error"] as? String) ?? (json["message"] as? String) ?? "确认替换失败")
+            let errMsg = ok ? nil : ((json["message"] as? String) ?? (json["error"] as? String) ?? "确认替换失败")
             DispatchQueue.main.async { completion(ok ? json : nil, errMsg) }
         }.resumeGalleryDirect()
     }

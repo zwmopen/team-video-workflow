@@ -522,9 +522,12 @@ public final class SettingsActivity extends Activity {
                 int devCount = devs != null ? devs.length() : 0;
                 if (alert80) {
                     statsValueText.setText("⚠️ 免费额度已达 80%！点击查看");
-                    statsValueText.setTextColor(Color.rgb(217, 72, 15));
-                } else if (devCount > 0) {
-                    statsValueText.setText("已记录 " + devCount + " 台设备 · 点击看明细");
+                    statsValueText.setTextColor(ThemePalette.getWarnBadgeText(SettingsActivity.this));
+                } else {
+                    statsValueText.setTextColor(ThemePalette.getTextSecondary(SettingsActivity.this));
+                    if (devCount > 0) {
+                        statsValueText.setText("已记录 " + devCount + " 台设备 · 点击看明细");
+                    }
                 }
             }
             @Override public void onError(Exception error) {}
@@ -738,7 +741,9 @@ public final class SettingsActivity extends Activity {
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_NUMBER);
         field.setText(value);
-        field.setBackground(round(ThemePalette.getCardBg(this), 14));
+        field.setBackground(ThemePalette.roundWithStroke(
+                ThemePalette.getBgPrimary(this), 14, ThemePalette.getCardStroke(this), 1,
+                getResources().getDisplayMetrics().density));
         field.setTextColor(ThemePalette.getTextPrimary(this));
         field.setPadding(dp(14), 0, dp(14), 0);
         return field;
@@ -1066,9 +1071,8 @@ public final class SettingsActivity extends Activity {
             copy.addView(titleView, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
             detailParams.setMargins(0, dp(2), 0, 0);
-            if (detail != null && !detail.isEmpty()) {
-                copy.addView(detailView, detailParams);
-            }
+            copy.addView(detailView, detailParams);
+            detailView.setVisibility(detail != null && !detail.isEmpty() ? View.VISIBLE : View.GONE);
             addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
 
             control = new IOSSwitch();
@@ -1084,7 +1088,8 @@ public final class SettingsActivity extends Activity {
         }
 
         void setDetail(String detail) {
-            detailView.setText(detail);
+            detailView.setText(detail != null ? detail : "");
+            detailView.setVisibility(detail != null && !detail.isEmpty() ? View.VISIBLE : View.GONE);
         }
 
         void setOnRowBodyClickListener(View.OnClickListener bodyListener) {

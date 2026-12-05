@@ -232,6 +232,9 @@ public final class ConnectionModeActivity extends Activity {
         SeekBar seek = new SeekBar(this);
         seek.setMax(57);
         seek.setProgress(Math.max(0, Math.min(57, curSec - 3)));
+        android.content.res.ColorStateList accentTint = android.content.res.ColorStateList.valueOf(ThemePalette.getBrandLightText(this));
+        seek.setThumbTintList(accentTint);
+        seek.setProgressTintList(accentTint);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 secLabel.setText("连接超时：" + (progress + 3) + " 秒（范围 3–60 秒）");

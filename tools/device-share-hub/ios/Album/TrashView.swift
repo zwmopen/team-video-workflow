@@ -169,7 +169,7 @@ final class TrashViewController: UITableViewController {
             cell.textLabel?.text = item.title
             cell.textLabel?.font = .boldSystemFont(ofSize: 16)
             cell.detailTextLabel?.text = "💻 电脑在线作品 · [\(item.destination)] · 已使用 \(item.useCount) 次 · 点一下恢复"
-            cell.detailTextLabel?.textColor = UIColor(red: 0.15, green: 0.45, blue: 0.85, alpha: 1)
+            cell.detailTextLabel?.textColor = AppColors.onlineBlueText
             cell.detailTextLabel?.numberOfLines = 0
             cell.accessoryType = .disclosureIndicator
             return cell
@@ -182,7 +182,7 @@ final class TrashViewController: UITableViewController {
         if item.isGarbage {
             // DSH-093 C11：称呼统一 —— Android 叫「垃圾备注：」，这里原本叫「备注：」
             detail += " · 🗑️ 垃圾样本\n垃圾备注：\(item.garbageRemark ?? "（未填写）")"
-            cell.detailTextLabel?.textColor = UIColor(red: 0.66, green: 0.24, blue: 0.20, alpha: 1)
+            cell.detailTextLabel?.textColor = AppColors.albumCopyRedText
         } else {
             cell.detailTextLabel?.textColor = AppColors.secondaryText
         }

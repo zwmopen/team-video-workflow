@@ -328,7 +328,10 @@ final class PhoneGalleryPane {
                         chosen -> startBatchConvert(chosen, false));
             } else if (idx == 2) {
                 confirmWithinShareLimit(new ArrayList<>(selectedUris), "分享原图",
-                        chosen -> launchSystemShare(chosen, "分享原图"));
+                        chosen -> {
+                            exitSelectionMode();
+                            launchSystemShare(chosen, "分享原图");
+                        });
             } else if (idx == 3) {
                 confirmWithinShareLimit(new ArrayList<>(selectedUris), "分享实况",
                         chosen -> startBatchConvert(chosen, true));
@@ -1772,7 +1775,7 @@ final class PhoneGalleryPane {
             vh.badge.setText(String.valueOf(selIdx + 1));
             GradientDrawable filled = new GradientDrawable();
             filled.setShape(GradientDrawable.OVAL);
-            filled.setColor(ThemePalette.getBrandLightText(activity));
+            filled.setColor(ThemePalette.getPillSelectedBg());
             vh.badge.setBackground(filled);
             vh.border.setVisibility(View.VISIBLE);
         } else {

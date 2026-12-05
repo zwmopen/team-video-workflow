@@ -598,6 +598,8 @@ enum RemoteRelayError: LocalizedError {
     case responseTooLarge
     case endpointUnavailable
     case approvalRequired
+    case deviceBanned(String)
+    case deviceReadonly(String)
     case catalogThumbnailMissing
     case catalogPullNotReady
     case remote(String)
@@ -605,6 +607,8 @@ enum RemoteRelayError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .approvalRequired: return "设备未授权，请在电脑相册的设备权限中批准"
+        case .deviceBanned(let detail): return detail.isEmpty ? "这台手机已被禁止访问或重装待重新批准，请在电脑「设备权限」启用" : detail
+        case .deviceReadonly(let detail): return detail.isEmpty ? "本机当前为「只读」权限，请在电脑「设备权限」改为「可读可写」" : detail
         case .httpsRequired: return "远程服务必须使用 HTTPS。"
         case .invalidURL: return "远程服务地址无效。"
         case .invalidCertificate: return "远程设备凭证不完整。"

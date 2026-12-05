@@ -43,6 +43,10 @@ public final class LiveQuickMenu {
     public LiveQuickMenu(Activity activity) { this.activity = activity; }
     private int dp(float value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
     private boolean dark() {
+        int mode = activity.getSharedPreferences("device_share", android.content.Context.MODE_PRIVATE)
+                .getInt("pref_theme_mode", 0);
+        if (mode == 1) return false;
+        if (mode == 2) return true;
         return (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
     }
@@ -186,6 +190,9 @@ public final class LiveQuickMenu {
         current = selected; selection = onSelect;
         boolean night = dark();
         overlay = new FrameLayout(activity);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            overlay.setForceDarkAllowed(false);
+        }
         overlay.setClickable(true);
         overlay.setOnClickListener(v -> close());
         overlay.setBackgroundColor(0x0A000000);

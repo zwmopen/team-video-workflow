@@ -72,9 +72,9 @@ final class TransferViewController: UIViewController, UITableViewDataSource, UIT
         view.addSubview(progress)
         status.text = "正在发现附近设备…"
         status.textAlignment = .center
-        status.numberOfLines = 2
+        status.numberOfLines = 0
         status.font = .systemFont(ofSize: 13)
-        status.textColor = UIColor(red: 0.28, green: 0.43, blue: 0.34, alpha: 1)
+        status.textColor = AppColors.brandLightText
         status.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(status)
 
@@ -128,7 +128,7 @@ final class TransferViewController: UIViewController, UITableViewDataSource, UIT
         cell.textLabel?.text = peer.workCount >= 0 ? "\(baseName)（作品数 \(peer.workCount)）" : baseName
         cell.detailTextLabel?.text = "\(peer.model)  ·  WiFi"
         cell.textLabel?.font = .boldSystemFont(ofSize: 16)
-        cell.backgroundColor = peer.id == selectedID ? view.tintColor.withAlphaComponent(0.14) : .white
+        cell.backgroundColor = peer.id == selectedID ? view.tintColor.withAlphaComponent(0.14) : AppColors.secondaryBackground
         cell.layer.cornerRadius = 15
         cell.layer.masksToBounds = true
         cell.accessoryType = peer.id == selectedID ? .checkmark : .none

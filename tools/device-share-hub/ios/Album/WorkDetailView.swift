@@ -112,18 +112,18 @@ final class WorkDetailViewController: UIViewController, UICollectionViewDataSour
 
         // 多选状态：呈现【移到回收站】、【分享所选 N 张】、【传送其他设备】（对齐 Android 三个入口）
         let deleteBtn = iconActionButton(.trash, label: "移到回收站",
-                                         background: UIColor(red: 1, green: 0.92, blue: 0.91, alpha: 1),
-                                         foreground: UIColor(red: 0.74, green: 0.22, blue: 0.2, alpha: 1),
+                                         background: AppColors.albumCopyRedBackground,
+                                         foreground: AppColors.albumCopyRedText,
                                          action: #selector(deleteImages))
 
         let publishBtn = actionButton("分享所选 \(selected.count) 张",
-                                      background: UIColor(red: 0.15, green: 0.57, blue: 0.37, alpha: 1),
+                                      background: AppColors.brandSolidBg,
                                       foreground: .white,
                                       action: #selector(publishSelectedImages))
 
         let sendBtn = iconActionButton(.plane, label: "传送其他设备",
-                                       background: UIColor(red: 0.94, green: 0.96, blue: 0.95, alpha: 1),
-                                       foreground: UIColor(red: 0.21, green: 0.34, blue: 0.28, alpha: 1),
+                                       background: AppColors.secondaryBackground,
+                                       foreground: AppColors.brandLightText,
                                        action: #selector(sendImages))
 
         actions.addArrangedSubview(deleteBtn)
@@ -449,20 +449,20 @@ private final class WorkTextCardCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 18
         contentView.clipsToBounds = true
-        contentView.backgroundColor = .white
+        contentView.backgroundColor = AppColors.secondaryBackground
         contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = UIColor(red: 0.90, green: 0.93, blue: 0.91, alpha: 1).cgColor
+        refreshBorderColor()
 
         titleLabel.font = .boldSystemFont(ofSize: 15)
-        titleLabel.textColor = UIColor(red: 0.21, green: 0.41, blue: 0.32, alpha: 1)
+        titleLabel.textColor = AppColors.brandLightText
         titleLabel.text = "📝 文案.txt"
 
         hintLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        hintLabel.textColor = UIColor(red: 0.39, green: 0.55, blue: 0.47, alpha: 1)
+        hintLabel.textColor = AppColors.secondaryText
         hintLabel.text = "(点按一键复制)"
 
         bodyLabel.font = .systemFont(ofSize: 13)
-        bodyLabel.textColor = UIColor(red: 0.36, green: 0.35, blue: 0.33, alpha: 1)
+        bodyLabel.textColor = AppColors.text
         bodyLabel.numberOfLines = 3
 
         let headerStack = UIStackView(arrangedSubviews: [titleLabel, hintLabel])
@@ -485,6 +485,21 @@ private final class WorkTextCardCell: UICollectionViewCell {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func refreshBorderColor() {
+        if #available(iOS 13.0, *) {
+            contentView.layer.borderColor = AppColors.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            contentView.layer.borderColor = AppColors.separator.cgColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshBorderColor()
+        }
+    }
+
     func configure(_ url: URL) {
         let content = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         bodyLabel.text = content.isEmpty ? "没有文案内容" : content
@@ -499,7 +514,7 @@ private final class WorkImageCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 18
         contentView.clipsToBounds = true
-        contentView.backgroundColor = .white
+        contentView.backgroundColor = AppColors.secondaryBackground
         image.contentMode = .scaleAspectFill
         image.clipsToBounds = true
         image.translatesAutoresizingMaskIntoConstraints = false
@@ -545,12 +560,12 @@ private final class WorkFileCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 14
         contentView.clipsToBounds = true
-        contentView.backgroundColor = .white
+        contentView.backgroundColor = AppColors.secondaryBackground
 
         typeBadge.font = .boldSystemFont(ofSize: 12)
         typeBadge.textAlignment = .center
-        typeBadge.textColor = UIColor(red: 0.21, green: 0.41, blue: 0.32, alpha: 1)
-        typeBadge.backgroundColor = UIColor(red: 0.90, green: 0.94, blue: 0.91, alpha: 1)
+        typeBadge.textColor = AppColors.brandLightText
+        typeBadge.backgroundColor = AppColors.brandLightBg
         typeBadge.layer.cornerRadius = 10
         typeBadge.clipsToBounds = true
         typeBadge.translatesAutoresizingMaskIntoConstraints = false
@@ -560,7 +575,7 @@ private final class WorkFileCell: UICollectionViewCell {
         nameLabel.numberOfLines = 1
 
         sizeLabel.font = .systemFont(ofSize: 12)
-        sizeLabel.textColor = .gray
+        sizeLabel.textColor = AppColors.secondaryText
 
         let infoStack = UIStackView(arrangedSubviews: [nameLabel, sizeLabel])
         infoStack.axis = .vertical
@@ -599,12 +614,16 @@ private final class WorkTrashRestoreCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 14
         contentView.clipsToBounds = true
-        contentView.backgroundColor = .white
+        contentView.backgroundColor = AppColors.secondaryBackground
         contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = UIColor(red: 0.85, green: 0.90, blue: 0.87, alpha: 1).cgColor
+        if #available(iOS 13.0, *) {
+            contentView.layer.borderColor = AppColors.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            contentView.layer.borderColor = AppColors.separator.cgColor
+        }
 
         titleLabel.font = .boldSystemFont(ofSize: 14)
-        titleLabel.textColor = UIColor(red: 0.28, green: 0.41, blue: 0.34, alpha: 1)
+        titleLabel.textColor = AppColors.brandLightText
         titleLabel.textAlignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(titleLabel)

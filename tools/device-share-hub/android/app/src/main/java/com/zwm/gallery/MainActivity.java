@@ -333,6 +333,28 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    static void clearThumbnailCache() {
+        THUMBNAIL_CACHE.evictAll();
+    }
+
+    static String normalizeSeasonLabel(String raw, String fallbackText) {
+        if (raw != null) {
+            String trimmed = raw.trim();
+            if (!trimmed.isEmpty()) {
+                String low = trimmed.toLowerCase(java.util.Locale.ROOT);
+                if ("winter".equals(low) || "冬".equals(low) || "冬季".equals(low)) return "冬季";
+                if ("autumn".equals(low) || "fall".equals(low) || "秋".equals(low) || "秋季".equals(low)) return "秋季";
+                if ("summer".equals(low) || "夏".equals(low) || "夏季".equals(low)) return "夏季";
+                if ("spring".equals(low) || "春".equals(low) || "春季".equals(low)) return "春季";
+                if ("all".equals(low) || "all_season".equals(low) || "all-season".equals(low)
+                        || "allseason".equals(low) || "general".equals(low)
+                        || "四季".equals(low) || "四季通用".equals(low)) return "四季通用";
+                return trimmed;
+            }
+        }
+        return inferWorkSeason(fallbackText);
+    }
+
     private void hideKeyboard(View view) {
         if (view == null) return;
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -761,7 +783,8 @@ public final class MainActivity extends Activity {
         viewModeButton.setContentDescription("视图切换 (图标/列表/对比)");
         updateViewModeButtonStyle();
         LinearLayout.LayoutParams sViewModeParams = new LinearLayout.LayoutParams(
-                dp(44), dp(25));
+                -2, dp(25));
+        viewModeButton.setMinWidth(dp(44));
         sViewModeParams.setMargins(dp(2), 0, dp(2), 0);
         liveQuickMenu.attachTapAndHold(viewModeButton, this::showViewModeMenu);
         searchBar.addView(viewModeButton, sViewModeParams);
@@ -771,7 +794,8 @@ public final class MainActivity extends Activity {
         filterButton.setContentDescription("作品标签筛选 (春夏秋冬/流量场景)");
         updateFilterButtonStyle();
         LinearLayout.LayoutParams sFilterParams = new LinearLayout.LayoutParams(
-                dp(46), dp(25));
+                -2, dp(25));
+        filterButton.setMinWidth(dp(46));
         sFilterParams.setMargins(dp(1), 0, dp(2), 0);
         filterButton.setOnClickListener(v -> showOnlineFilterDialog());
         searchBar.addView(filterButton, sFilterParams);
@@ -783,7 +807,8 @@ public final class MainActivity extends Activity {
         sortKeyButton.setContentDescription("排序方式（DSH-109）");
         updateSortKeyButtonStyle();
         LinearLayout.LayoutParams sSortParams = new LinearLayout.LayoutParams(
-                dp(44), dp(25));
+                -2, dp(25));
+        sortKeyButton.setMinWidth(dp(44));
         sSortParams.setMargins(dp(1), 0, dp(1), 0);
         liveQuickMenu.attachTapAndHold(sortKeyButton, this::showSortKeyMenu);
         searchBar.addView(sortKeyButton, sSortParams);
@@ -896,11 +921,13 @@ public final class MainActivity extends Activity {
         contentScroll.setSwipeListener(new SpringScrollView.SwipeListener() {
             @Override public void onSwipeLeft() {
                 if (showingOnlineRecycle) selectOnlineRecycleTab("garbage");
+                else if (showingTrash) selectLocalTrashTab("garbage");
                 else if (isOnlineMode) switchToNextOnlineCategory();
                 else switchToNextCategory();
             }
             @Override public void onSwipeRight() {
                 if (showingOnlineRecycle) selectOnlineRecycleTab("sent");
+                else if (showingTrash) selectLocalTrashTab("deleted");
                 else if (isOnlineMode) switchToPreviousOnlineCategory();
                 else switchToPreviousCategory();
             }
@@ -1227,6 +1254,11 @@ public final class MainActivity extends Activity {
         rightModeButton.setImageResource(R.drawable.ic_album_trash);
         rightModeButton.setContentDescription("回收站");
         headingText.setText("");
+        if (isOnlineMode) {
+            footerNote.setText("💻 电脑在线作品：实时读取电脑首发成品，点击文案复制并唤起分享；长按文案按钮可全屏预览。");
+        } else {
+            footerNote.setText("📱 手机本地作品：点击文案复制并唤起分享；长按文案按钮可全屏预览。");
+        }
         if (enteredTrashFromOnline) {
             enteredTrashFromOnline = false;
             switchToOnlineMode();
@@ -1328,6 +1360,60 @@ public final class MainActivity extends Activity {
         renderWorks(entries, false);
     }
 
+    private List<WorkLibrary.WorkEntry> filterAndSortLocalWorks(
+            List<WorkLibrary.WorkEntry> source, String folderKey, String queryRaw, String sortKey) {
+        String query = queryRaw == null ? "" : queryRaw.trim().toLowerCase(Locale.ROOT);
+        String[] tokens = query.isEmpty() ? new String[0] : query.split("\\s+");
+        List<WorkLibrary.WorkEntry> result = new ArrayList<>();
+        if (source == null) return result;
+        for (WorkLibrary.WorkEntry entry : source) {
+            if (!showingTrash && !pendingTrashIds.contains(entry.id)
+                    && !WorkCategory.ALL.equals(folderKey) && !folderKey.equals(entry.getFolderName())) {
+                continue;
+            }
+            if (!showingTrash && pendingTrashIds.contains(entry.id)) continue;
+            if (!showingTrash && !selectedSeasons.isEmpty()) {
+                String s = normalizeSeasonLabel(null, entry.name + " " + entry.getFolderName());
+                if (!selectedSeasons.contains(s)) continue;
+            }
+            if (!showingTrash && !selectedFlowTypes.isEmpty()) {
+                String f = inferWorkFlowType(entry.name + " " + entry.getFolderName());
+                if (!selectedFlowTypes.contains(f)) continue;
+            }
+            if (!showingTrash && tokens.length > 0 && !matchesSearchTokens(entry.name, entry.getFolderName(), tokens)) {
+                continue;
+            }
+            result.add(entry);
+        }
+        if (!showingTrash && result.size() > 1) {
+            Collections.sort(result, (a, b) -> {
+                if (a.used != b.used) return a.used ? -1 : 1;
+                long ta = a.firstSharedAtMs > 0L ? a.firstSharedAtMs : (a.directory != null ? a.directory.lastModified() : 0L);
+                long tb = b.firstSharedAtMs > 0L ? b.firstSharedAtMs : (b.directory != null ? b.directory.lastModified() : 0L);
+                if ("time_asc".equals(sortKey)) {
+                    int cmp = Long.compare(ta, tb);
+                    return cmp != 0 ? cmp : WorkRules.compareNatural(a.name, b.name);
+                } else if ("time_desc".equals(sortKey)) {
+                    int cmp = Long.compare(tb, ta);
+                    return cmp != 0 ? cmp : WorkRules.compareNatural(a.name, b.name);
+                } else if ("name_asc".equals(sortKey)) {
+                    return WorkRules.compareNatural(a.name, b.name);
+                } else if ("name_desc".equals(sortKey)) {
+                    return WorkRules.compareNatural(b.name, a.name);
+                } else if ("size_desc".equals(sortKey)) {
+                    int cmp = Integer.compare(b.images.size(), a.images.size());
+                    return cmp != 0 ? cmp : Long.compare(tb, ta);
+                } else if ("size_asc".equals(sortKey)) {
+                    int cmp = Integer.compare(a.images.size(), b.images.size());
+                    return cmp != 0 ? cmp : Long.compare(tb, ta);
+                }
+                int cmp = Long.compare(tb, ta);
+                return cmp != 0 ? cmp : WorkRules.compareNatural(a.name, b.name);
+            });
+        }
+        return result;
+    }
+
     private void renderWorks(List<WorkLibrary.WorkEntry> entries, boolean animate) {
         if (fileMode) return;
         if (isOnlineMode && !showingTrash) return;
@@ -1341,18 +1427,9 @@ public final class MainActivity extends Activity {
             statusText.setText("📱 手机本地作品 · 共 " + cleanEntries.size() + " 套");
         }
         if (!showingTrash) updateCategoryCounts(cleanEntries);
-        String query = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
-        String[] tokens = query.isEmpty() ? new String[0] : query.split("\\s+");
-        List<WorkLibrary.WorkEntry> displayEntries = new ArrayList<>();
-        for (WorkLibrary.WorkEntry entry : cleanEntries) {
-            if (!showingTrash && !WorkCategory.ALL.equals(selectedCategory) && !selectedCategory.equals(entry.getFolderName())) {
-                continue;
-            }
-            if (!showingTrash && tokens.length > 0 && !matchesSearchTokens(entry.name, entry.getFolderName(), tokens)) {
-                continue;
-            }
-            displayEntries.add(entry);
-        }
+        List<WorkLibrary.WorkEntry> displayEntries = showingTrash
+                ? new ArrayList<>(cleanEntries)
+                : filterAndSortLocalWorks(cleanEntries, selectedCategory, searchQuery, currentSortKey);
         renderWorksCards(displayEntries, animate);
     }
 
@@ -1420,22 +1497,45 @@ public final class MainActivity extends Activity {
         rightModeButton.setEnabled(!clearingTrash);
         rightModeButton.setAlpha(rightModeButton.isEnabled() ? 1f : 0.45f);
         if (totalCount == 0) {
+            boolean hasActiveLocalFilter = !showingTrash
+                    && (!selectedSeasons.isEmpty() || !selectedFlowTypes.isEmpty()
+                    || (searchQuery != null && !searchQuery.trim().isEmpty()));
             String emptyMsg;
             if (showingTrash) {
                 emptyMsg = "garbage".equals(localTrashTab)
                         ? "本地「已标记垃圾」暂为空\n左滑或点卡片「备注」填写垃圾原因的作品会归到这里。"
                         : "回收站是空的";
-            } else if (searchQuery != null && !searchQuery.trim().isEmpty()) {
-                emptyMsg = "未找到匹配「" + searchQuery.trim() + "」的作品\n请尝试搜索其他标题或文件夹关键字";
+            } else if (hasActiveLocalFilter) {
+                emptyMsg = "当前筛选条件暂无匹配作品";
             } else {
                 emptyMsg = "还没有作品\n从电脑拖入 ZIP，或选择手机里的 Lark 文件夹";
             }
+            LinearLayout emptyWrap = new LinearLayout(this);
+            emptyWrap.setOrientation(LinearLayout.VERTICAL);
+            emptyWrap.setGravity(Gravity.CENTER);
+            emptyWrap.setPadding(dp(14), dp(28), dp(14), dp(24));
+            emptyWrap.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 18));
             TextView empty = text(emptyMsg, 14, false);
             empty.setGravity(Gravity.CENTER);
             empty.setTextColor(ThemePalette.getTextMuted(MainActivity.this));
-            empty.setPadding(dp(14), dp(28), dp(14), dp(28));
-            empty.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 18));
-            worksContainer.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            emptyWrap.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            if (hasActiveLocalFilter) {
+                Button clearFilterBtn = new Button(this);
+                clearFilterBtn.setText("清空筛选");
+                styleNeumorphicButton(clearFilterBtn, STYLE_PRIMARY_GREEN);
+                clearFilterBtn.setOnClickListener(v -> {
+                    selectedSeasons.clear();
+                    selectedFlowTypes.clear();
+                    if (searchInput != null) searchInput.setText("");
+                    searchQuery = "";
+                    updateFilterButtonStyle();
+                    applyCategoryFilter(WorkCategory.ALL);
+                });
+                LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-2, dp(38));
+                btnLp.setMargins(0, dp(12), 0, 0);
+                emptyWrap.addView(clearFilterBtn, btnLp);
+            }
+            worksContainer.addView(emptyWrap, new LinearLayout.LayoutParams(-1, -2));
             if (!animate) worksContainer.setLayoutTransition(transition);
             return;
         }
@@ -1698,7 +1798,7 @@ public final class MainActivity extends Activity {
 
             for (OnlineWorkEntry work : onlineWorks) {
                 if (trashedIds.contains(work.id)) continue;
-                String s = (work.season != null && !work.season.isEmpty()) ? work.season : inferWorkSeason(work.title + " " + work.destination);
+                String s = normalizeSeasonLabel(work.season, work.title + " " + work.destination);
                 String f = (work.flowType != null && !work.flowType.isEmpty()) ? work.flowType : inferWorkFlowType(work.title + " " + work.destination);
                 seasonCounts.put(s, seasonCounts.containsKey(s) ? seasonCounts.get(s) + 1 : 1);
                 flowCounts.put(f, flowCounts.containsKey(f) ? flowCounts.get(f) + 1 : 1);
@@ -1707,7 +1807,7 @@ public final class MainActivity extends Activity {
             if (renderedWorks != null) {
                 for (WorkLibrary.WorkEntry work : renderedWorks) {
                     if (pendingTrashIds.contains(work.id)) continue;
-                    String s = inferWorkSeason(work.name + " " + work.getFolderName());
+                    String s = normalizeSeasonLabel(null, work.name + " " + work.getFolderName());
                     String f = inferWorkFlowType(work.name + " " + work.getFolderName());
                     seasonCounts.put(s, seasonCounts.containsKey(s) ? seasonCounts.get(s) + 1 : 1);
                     flowCounts.put(f, flowCounts.containsKey(f) ? flowCounts.get(f) + 1 : 1);
@@ -1918,7 +2018,7 @@ public final class MainActivity extends Activity {
             if (totalActive == 0) {
                 toast("已重置标签筛选，显示全部作品");
             } else {
-                int matchedCount = isOnlineMode ? currentOnlineFilteredEntries.size() : (renderedWorks != null ? renderedWorks.size() : 0);
+                int matchedCount = isOnlineMode ? currentOnlineFilteredEntries.size() : worksContainer.getChildCount();
                 toast("筛选已生效：匹配 " + matchedCount + " 套作品");
             }
             dialog.dismiss();
@@ -2057,25 +2157,8 @@ public final class MainActivity extends Activity {
             }
         }
 
-        List<WorkLibrary.WorkEntry> filtered = new ArrayList<>();
-        for (WorkLibrary.WorkEntry entry : renderedWorks) {
-            if (pendingTrashIds.contains(entry.id)) continue;
-            if (!WorkCategory.ALL.equals(folderKey) && !folderKey.equals(entry.getFolderName())) {
-                continue;
-            }
-            if (!selectedSeasons.isEmpty()) {
-                String s = inferWorkSeason(entry.name + " " + entry.getFolderName());
-                if (!selectedSeasons.contains(s)) continue;
-            }
-            if (!selectedFlowTypes.isEmpty()) {
-                String f = inferWorkFlowType(entry.name + " " + entry.getFolderName());
-                if (!selectedFlowTypes.contains(f)) continue;
-            }
-            if (tokens.length > 0 && !matchesSearchTokens(entry.name, entry.getFolderName(), tokens)) {
-                continue;
-            }
-            filtered.add(entry);
-        }
+        List<WorkLibrary.WorkEntry> filtered = filterAndSortLocalWorks(
+                renderedWorks, folderKey, searchQuery, currentSortKey);
 
         renderWorksCards(filtered, false);
         if (contentScroll != null) {
@@ -2228,8 +2311,8 @@ public final class MainActivity extends Activity {
                     openShare(work, item.buttonLabel, copyForPlatform);
                 });
                 btn.setOnLongClickListener(v -> {
-                    showCopyPreviewDialog(work.name, item.buttonLabel, copyForPlatform, () -> {
-                            openShare(work, item.buttonLabel, copyForPlatform);
+                    showCopyPreviewDialog(work.name, item.buttonLabel, copyForPlatform, null, updatedCopy -> {
+                            openShare(work, item.buttonLabel, updatedCopy);
                     });
                     return true;
                 });
@@ -2570,7 +2653,10 @@ public final class MainActivity extends Activity {
 
     /** 「备注并删除」（本地）：与在线 `promptRemarkThenDeleteOnlineWork` 交互 1:1 对齐。 */
     private void promptRemarkThenMoveToTrash(String id) {
-        final android.widget.EditText input = new android.widget.EditText(this);
+        final android.widget.EditText input = new android.widget.EditText(
+                new android.view.ContextThemeWrapper(this, ThemePalette.dialogThemeRes(this)));
+        input.setTextColor(ThemePalette.getTextPrimary(this));
+        input.setHintTextColor(ThemePalette.getTextMuted(this));
         input.setHint("例如：文案公文味重 / 图片 AI 味浓 / 选题不合适");
         input.setSingleLine(false);
         input.setMaxLines(3);
@@ -2602,7 +2688,10 @@ public final class MainActivity extends Activity {
      * 直接复用已删除作品的 id，不需要电脑端 workId —— 本地作品备注落在手机本地 .meta。
      */
     private void promptRemarkLocalTrash(WorkLibrary.WorkEntry work) {
-        final android.widget.EditText input = new android.widget.EditText(this);
+        final android.widget.EditText input = new android.widget.EditText(
+                new android.view.ContextThemeWrapper(this, ThemePalette.dialogThemeRes(this)));
+        input.setTextColor(ThemePalette.getTextPrimary(this));
+        input.setHintTextColor(ThemePalette.getTextMuted(this));
         input.setHint("例如：文案公文味重 / 图片 AI 味浓 / 选题不合适");
         input.setText(work.garbageRemark == null ? "" : work.garbageRemark);
         input.setSingleLine(false);
@@ -2703,6 +2792,8 @@ public final class MainActivity extends Activity {
         quickTrashButton.setVisibility(View.GONE);
         showingTrash = false;
         fileMode = true;
+        if (onlineRecycleTabBar != null) onlineRecycleTabBar.setVisibility(View.GONE);
+        if (localTrashTabBar != null) localTrashTabBar.setVisibility(View.GONE);
         if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
         if (collapsibleHeader != null) collapsibleHeader.setVisibility(View.GONE);
         if (searchBar != null) searchBar.setVisibility(View.GONE);
@@ -3958,6 +4049,7 @@ public final class MainActivity extends Activity {
         isOnlineMode = true;
         applyPhoneGallerySurface(false);
         startOnlineBeaconListener();
+        startOnlineAutoRefresh();
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putInt(PREF_SOURCE_MODE, SOURCE_ONLINE)
                 .putBoolean(PREF_IS_ONLINE_MODE, true)
@@ -4218,8 +4310,13 @@ public final class MainActivity extends Activity {
                 applyOnlineCategoryFilter(selectedOnlineCategory);
                 String modeBanner = onlineClient.isRemoteCatalogActive()
                         ? "● 远程已连接" : "● 局域网已连接";
-                statusText.setText(modeBanner);
+                android.text.SpannableString coloredBanner = new android.text.SpannableString(modeBanner);
+                coloredBanner.setSpan(
+                        new android.text.style.ForegroundColorSpan(ThemePalette.getBrandLightText(MainActivity.this)),
+                        0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                statusText.setText(coloredBanner);
                 statusText.setContentDescription(null);
+                statusText.setClickable(false);
                 finishVisibleRefresh(modeBanner);
                 refreshOnlineCategoriesAfterWorks(userInitiated);
             }
@@ -4763,7 +4860,7 @@ public final class MainActivity extends Activity {
             loadMoreBtn.setText("加载更多 (已显示 " + showCount + " / " + onlineRecycleWorks.size() + " 套)");
             loadMoreBtn.setAllCaps(false);
             loadMoreBtn.setTextSize(13);
-            loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg());
+            loadMoreBtn.setTextColor(ThemePalette.getBrandLightText(MainActivity.this));
             loadMoreBtn.setBackground(roundWithStroke(ThemePalette.getCardBg(MainActivity.this), 14, ThemePalette.getBrandSoftStroke(MainActivity.this)));
             loadMoreBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
             loadMoreBtn.setOnClickListener(v -> {
@@ -4942,7 +5039,10 @@ public final class MainActivity extends Activity {
     }
 
     private void promptRemarkOnlineRecycle(OnlineWorkEntry work) {
-        final EditText input = new EditText(this);
+        final EditText input = new EditText(
+                new android.view.ContextThemeWrapper(this, ThemePalette.dialogThemeRes(this)));
+        input.setTextColor(ThemePalette.getTextPrimary(this));
+        input.setHintTextColor(ThemePalette.getTextMuted(this));
         input.setHint("例如：文案公文味重 / 图片 AI 味浓 / 选题不合适");
         input.setText(work.garbageRemark);
         input.setSingleLine(false);
@@ -5047,7 +5147,7 @@ public final class MainActivity extends Activity {
                 if (!matchesCategory) continue;
             }
             if (!selectedSeasons.isEmpty()) {
-                String s = (work.season != null && !work.season.isEmpty()) ? work.season : inferWorkSeason(work.title + " " + work.destination);
+                String s = normalizeSeasonLabel(work.season, work.title + " " + work.destination);
                 if (!selectedSeasons.contains(s)) continue;
             }
             if (!selectedFlowTypes.isEmpty()) {
@@ -5244,7 +5344,7 @@ public final class MainActivity extends Activity {
         loadMoreBtn.setText(onlineLoadMoreLabel(shown, total));
         loadMoreBtn.setAllCaps(false);
         loadMoreBtn.setTextSize(13);
-        loadMoreBtn.setTextColor(ThemePalette.getPillSelectedBg());
+        loadMoreBtn.setTextColor(ThemePalette.getBrandLightText(MainActivity.this));
         loadMoreBtn.setBackground(roundWithStroke(ThemePalette.getCardBg(MainActivity.this), 14, ThemePalette.getBrandSoftStroke(MainActivity.this)));
         loadMoreBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
         loadMoreBtn.setOnClickListener(v -> expandOnlinePageLimit("click"));
@@ -5519,7 +5619,9 @@ public final class MainActivity extends Activity {
         if (work.destination != null && !work.destination.isEmpty() && !"其他".equals(work.destination)) {
             TextView destBadge = text(work.destination, 11, true);
             destBadge.setTextColor(ThemePalette.getBrandLightText(MainActivity.this));
-            destBadge.setBackground(round(ThemePalette.getBrandLightBg(MainActivity.this), 8));
+            destBadge.setBackground(isUsed
+                    ? roundWithStroke(ThemePalette.getBrandLightBg(MainActivity.this), 8, ThemePalette.getBrandSoftStroke(MainActivity.this))
+                    : round(ThemePalette.getBrandLightBg(MainActivity.this), 8));
             destBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
             LinearLayout.LayoutParams destParams = new LinearLayout.LayoutParams(-2, -2);
             destParams.setMargins(0, 0, dp(6), 0);
@@ -5587,7 +5689,7 @@ public final class MainActivity extends Activity {
             }
         }
         TextView meta = text(detail.toString(), 12, false);
-        meta.setTextColor(work.useCount == 0 ? ThemePalette.getTextSecondary(MainActivity.this) : ThemePalette.getTextMuted(MainActivity.this));
+        meta.setTextColor(ThemePalette.getTextSecondary(MainActivity.this));
         LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(-1, -2);
         metaParams.setMargins(0, dp(3), 0, dp(5));
         card.addView(meta, metaParams);
@@ -5729,12 +5831,13 @@ public final class MainActivity extends Activity {
                                     if (old.id.equals(workId) || (workId.contains("__link_") && old.id.equals(workId.split("__link_")[0]))) {
                                         OnlineWorkEntry updated = new OnlineWorkEntry(
                                                 old.id, old.title, old.destination, "已发送0次",
-                                                0, old.maxUses, false, 2, "",
+                                                0, old.maxUses, false, old.maxUses > 0 ? old.maxUses : 10, "",
                                                 old.images, old.imageCount, old.copyText, old.hasCopyText,
                                                 new ArrayList<>(), System.currentTimeMillis(), old.garbage, old.garbageRemark,
-                                                old.path, 0L, 0L, "", Collections.emptyList(),
+                                                old.path, 0L, 0L, 0L, "", Collections.emptyList(),
                                                 old.season, old.flowType, old.tags, old.sourceImages, old.sourceNames,
-                                                old.hasSourceCompare, old.maxSimilarity, old.similarityTag
+                                                old.hasSourceCompare, old.maxSimilarity, old.similarityTag,
+                                                old.pipelineBadge, old.formattedDate, old.imageCountText
                                         );
                                         updated.videoFilename = old.videoFilename;
                                         updated.livePhotos = old.livePhotos;
@@ -5772,7 +5875,10 @@ public final class MainActivity extends Activity {
     }
 
     private void promptRemarkThenDeleteOnlineWork(OnlineWorkEntry work) {
-        final android.widget.EditText input = new android.widget.EditText(this);
+        final android.widget.EditText input = new android.widget.EditText(
+                new android.view.ContextThemeWrapper(this, ThemePalette.dialogThemeRes(this)));
+        input.setTextColor(ThemePalette.getTextPrimary(this));
+        input.setHintTextColor(ThemePalette.getTextMuted(this));
         input.setHint("例如：文案公文味重 / 图片 AI 味浓 / 选题不合适");
         input.setSingleLine(false);
         input.setMaxLines(3);
@@ -5911,13 +6017,28 @@ public final class MainActivity extends Activity {
 
         Button restoreBtn = smallButton("恢复", false);
         restoreBtn.setOnClickListener(v -> {
-            boolean ok = OnlineWorkLifecycle.restoreFromTrash(this, item.id);
-            if (ok) {
-                toast("已恢复到电脑在线相册");
-                refreshWorks();
-            } else {
-                toast("恢复失败");
-            }
+            restoreBtn.setEnabled(false);
+            toast("正在从电脑回收站恢复…");
+            onlineClient.restoreWork(item.id, new OnlineGalleryClient.Callback<OnlineGalleryClient.ActionResult>() {
+                @Override
+                public void onSuccess(OnlineGalleryClient.ActionResult res) {
+                    restoreBtn.setEnabled(true);
+                    if (res != null && res.ok) {
+                        OnlineWorkLifecycle.restoreFromTrash(MainActivity.this, item.id);
+                        toast("已恢复到电脑在线相册");
+                        refreshWorks();
+                        if (isOnlineMode) refreshOnlineWorks(true);
+                    } else {
+                        String msg = res != null && !res.message.isEmpty() ? res.message : "电脑端恢复失败";
+                        toast(msg);
+                    }
+                }
+                @Override
+                public void onError(Exception error) {
+                    restoreBtn.setEnabled(true);
+                    toast("恢复失败（请确认电脑在线并有读写权限）：" + OnlineGalleryClient.userFacingErrorMessage(error));
+                }
+            });
         });
         btnRow.addView(restoreBtn, new LinearLayout.LayoutParams(0, dp(40), 1));
 
@@ -6395,8 +6516,8 @@ public final class MainActivity extends Activity {
         rProgParams.setMargins(0, 0, dp(8), dp(8));
         rightFrame.addView(rightProgress, rProgParams);
 
-        // 底部控制栏（预留导航栏/手势条安全区，防止误触或拦截 ‹ / › 翻页）
-        final int compareSafeBottom = Math.max(dp(18), ScreenInsets.getNavigationBarHeight(this) + dp(12));
+        // 底部控制栏（Insets 监听已处理导航栏底部安全区，这里仅留基础内边距）
+        final int compareSafeBottom = dp(12);
         LinearLayout bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER);
@@ -6556,6 +6677,45 @@ public final class MainActivity extends Activity {
         });
 
         // 刷新单页内容
+        final org.json.JSONObject[] cachedSim = {null};
+        final Runnable applySimBadge = () -> {
+            if (!dialog.isShowing()) return;
+            org.json.JSONObject sim = cachedSim[0];
+            if (sim == null || !sim.optBoolean("ok", false)) {
+                simBadge.setVisibility(View.GONE);
+                return;
+            }
+            org.json.JSONArray pagesArr = sim.optJSONArray("pages");
+            int curIdx = currentIndex[0];
+            String label = "";
+            if (pagesArr != null && curIdx >= 0 && curIdx < pagesArr.length()) {
+                org.json.JSONObject pObj = pagesArr.optJSONObject(curIdx);
+                if (pObj != null && "ok".equals(pObj.optString("status"))) {
+                    int blk = (int) Math.round(pObj.optDouble("blockMaxSim", 0) * 100);
+                    int dh = (int) Math.round(pObj.optDouble("dhashSim", 0) * 100);
+                    label = "参考相似度 · 块" + blk + "%";
+                    if ("近重复提醒".equals(pObj.optString("advisoryLabel"))) {
+                        label = "⚠️ " + label + "（全图" + dh + "%）";
+                        simBadge.setTextColor(Color.rgb(255, 200, 90));
+                    } else {
+                        simBadge.setTextColor(Color.rgb(120, 230, 175));
+                    }
+                } else if (pObj != null && "no_source".equals(pObj.optString("status"))) {
+                    label = "无原图";
+                    simBadge.setTextColor(Color.LTGRAY);
+                }
+            } else if (sim.optDouble("maxBlockSim", -1) >= 0) {
+                label = "参考块 " + (int) Math.round(sim.optDouble("maxBlockSim") * 100) + "%";
+                simBadge.setTextColor(Color.rgb(120, 230, 175));
+            }
+            if (!label.isEmpty()) {
+                simBadge.setText(label);
+                simBadge.setVisibility(View.VISIBLE);
+                simBadge.setOnClickListener(v -> toast("T15 辅助参考（v1）：仅供核验参考，不替代授权与完整质检"));
+            } else {
+                simBadge.setVisibility(View.GONE);
+            }
+        };
         Runnable renderPage = () -> {
             int idx = currentIndex[0];
             final int requestGeneration = ++pageGeneration[0];
@@ -6569,6 +6729,7 @@ public final class MainActivity extends Activity {
             rightBadge.setVisibility(View.GONE);
             leftProgress.setVisibility(View.GONE);
             rightProgress.setVisibility(View.GONE);
+            applySimBadge.run();
             pageText.setText("P" + (idx + 1) + " / P" + total);
             prevBtn.setEnabled(idx > 0);
             prevBtn.setAlpha(idx > 0 ? 1f : 0.4f);
@@ -6883,33 +7044,8 @@ public final class MainActivity extends Activity {
                 @Override
                 public void onSuccess(org.json.JSONObject sim) {
                     if (!dialog.isShowing() || sim == null || !sim.optBoolean("ok", false)) return;
-                    org.json.JSONArray pagesArr = sim.optJSONArray("pages");
-                    int curIdx = currentIndex[0];
-                    String label = "";
-                    if (pagesArr != null && curIdx >= 0 && curIdx < pagesArr.length()) {
-                        org.json.JSONObject pObj = pagesArr.optJSONObject(curIdx);
-                        if (pObj != null && "ok".equals(pObj.optString("status"))) {
-                            int blk = (int) Math.round(pObj.optDouble("blockMaxSim", 0) * 100);
-                            int dh = (int) Math.round(pObj.optDouble("dhashSim", 0) * 100);
-                            label = "参考相似度 · 块" + blk + "%";
-                            if ("近重复提醒".equals(pObj.optString("advisoryLabel"))) {
-                                label = "⚠️ " + label + "（全图" + dh + "%）";
-                                simBadge.setTextColor(Color.rgb(255, 200, 90));
-                            } else {
-                                simBadge.setTextColor(Color.rgb(120, 230, 175));
-                            }
-                        } else if (pObj != null && "no_source".equals(pObj.optString("status"))) {
-                            label = "无原图";
-                            simBadge.setTextColor(Color.LTGRAY);
-                        }
-                    } else if (sim.optDouble("maxBlockSim", -1) >= 0) {
-                        label = "参考块 " + (int) Math.round(sim.optDouble("maxBlockSim") * 100) + "%";
-                    }
-                    if (!label.isEmpty()) {
-                        simBadge.setText(label);
-                        simBadge.setVisibility(View.VISIBLE);
-                        simBadge.setOnClickListener(v -> toast("T15 辅助参考（v1）：仅供核验参考，不替代授权与完整质检"));
-                    }
+                    cachedSim[0] = sim;
+                    applySimBadge.run();
                 }
                 @Override public void onError(Exception e) {}
             });
@@ -7618,11 +7754,15 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, aiDp(host, 34));
                 clp.rightMargin = aiDp(host, 6);
                 chip.setOnClickListener(v -> {
-                    String currentText = promptInput.getText().toString();
+                    String remaining = promptInput.getText().toString();
+                    for (String presetPrompt : allPresetPrompts) {
+                        if (presetPrompt != null && !presetPrompt.isEmpty()) {
+                            remaining = remaining.replace(presetPrompt, "");
+                        }
+                    }
                     java.util.List<String> manualLines = new java.util.ArrayList<>();
-                    for (String line : currentText.split("\\r?\\n")) {
-                        String trimmed = line.trim();
-                        if (!trimmed.isEmpty() && !allPresetPrompts.contains(trimmed)) {
+                    for (String line : remaining.split("\\r?\\n")) {
+                        if (!line.trim().isEmpty()) {
                             manualLines.add(line);
                         }
                     }
@@ -7671,9 +7811,13 @@ public final class MainActivity extends Activity {
                 LinearLayout box = new LinearLayout(host);
                 box.setOrientation(LinearLayout.VERTICAL);
                 box.setPadding(aiDp(host, 20), aiDp(host, 10), aiDp(host, 20), aiDp(host, 4));
-                EditText nameEd = new EditText(host);
+                EditText nameEd = new EditText(new android.view.ContextThemeWrapper(host, ThemePalette.dialogThemeRes(host)));
+                nameEd.setTextColor(ThemePalette.getTextPrimary(host));
+                nameEd.setHintTextColor(ThemePalette.getTextMuted(host));
                 nameEd.setHint("预设名称（如：去路人）");
-                EditText promptEd = new EditText(host);
+                EditText promptEd = new EditText(new android.view.ContextThemeWrapper(host, ThemePalette.dialogThemeRes(host)));
+                promptEd.setTextColor(ThemePalette.getTextPrimary(host));
+                promptEd.setHintTextColor(ThemePalette.getTextMuted(host));
                 promptEd.setHint("完整修改指令");
                 box.addView(nameEd);
                 box.addView(promptEd);
@@ -8026,6 +8170,10 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {}
             });
             cmpD.setContentView(cl);
+            if (cmpD.getWindow() != null) {
+                cmpD.getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+                cmpD.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            }
             cmpD.show();
         };
         compareBtn.setOnClickListener(v -> showComparePair.run());
@@ -8200,6 +8348,9 @@ public final class MainActivity extends Activity {
                     if (chatDlg.isShowing()) {
                         polling[0] = false;
                         sendBtn.setEnabled(true);
+                        boolean hasCand = selectedCandId[0] != null && !selectedCandId[0].isEmpty();
+                        confirmBtn.setEnabled(hasCand);
+                        confirmBtn.setAlpha(hasCand ? 1f : 0.45f);
                         taskStatusTv.setText("轮询出错：" + e.getMessage());
                     }
                 }
@@ -8208,7 +8359,10 @@ public final class MainActivity extends Activity {
 
         Runnable dispatchPrompt = () -> {
             String ptxt = followInput.getText().toString().trim();
-            if (ptxt.isEmpty()) return;
+            if (ptxt.isEmpty()) {
+                Toast.makeText(host, "请输入修改要求", Toast.LENGTH_SHORT).show();
+                return;
+            }
             followInput.setText("");
             polling[0] = true;
             sendBtn.setEnabled(false);
@@ -8225,6 +8379,9 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {
                     polling[0] = false;
                     sendBtn.setEnabled(true);
+                    boolean hasCand = selectedCandId[0] != null && !selectedCandId[0].isEmpty();
+                    confirmBtn.setEnabled(hasCand);
+                    confirmBtn.setAlpha(hasCand ? 1f : 0.45f);
                     String friendlyMsg = OnlineGalleryClient.formatAiEditErrorMessage(e);
                     taskStatusTv.setText(friendlyMsg);
                     Toast.makeText(host, friendlyMsg, Toast.LENGTH_LONG).show();
@@ -8286,7 +8443,9 @@ public final class MainActivity extends Activity {
                                 chatDlg.dismiss();
                             }
                             @Override public void onError(Exception e) {
-                                Toast.makeText(host, "确认替换失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                String msg = OnlineGalleryClient.formatAiEditErrorMessage(e);
+                                taskStatusTv.setText(msg);
+                                Toast.makeText(host, "确认替换失败: " + msg, Toast.LENGTH_SHORT).show();
                                 confirmBtn.setEnabled(true);
                             }
                         });
@@ -8663,14 +8822,20 @@ public final class MainActivity extends Activity {
         dlCounter.setGravity(Gravity.END);
         dlLayout.addView(dlCounter, margins(0, dp(6), 0, 0));
 
+        final boolean[] downloadCancelled = {false};
         builder.setView(dlLayout);
-        builder.setNegativeButton("取消", (d, w) -> d.dismiss());
+        builder.setNegativeButton("取消", (d, w) -> {
+            downloadCancelled[0] = true;
+            d.dismiss();
+        });
         AlertDialog dlDialog = builder.create();
+        dlDialog.setOnCancelListener(d -> downloadCancelled[0] = true);
         dlDialog.show();
 
         onlineClient.downloadWorkImages(work.id, work.images, work.livePhotos, autoLive, liveMode, new OnlineGalleryClient.DownloadProgressCallback() {
             @Override
             public void onProgress(int downloaded, int total, String currentFileName) {
+                if (downloadCancelled[0]) return;
                 if (dlDialog.isShowing()) {
                     pb.setMax(total);
                     pb.setProgress(downloaded);
@@ -8686,6 +8851,7 @@ public final class MainActivity extends Activity {
                 if (dlDialog.isShowing()) {
                     try { dlDialog.dismiss(); } catch (Exception ignored) {}
                 }
+                if (downloadCancelled[0]) return;
                 toast("✅ 原图已全部同步到手机，正在唤起分享…");
                 launchOnlineShare(work, files, copyText, platformCode);
             }
@@ -8695,6 +8861,7 @@ public final class MainActivity extends Activity {
                 if (dlDialog.isShowing()) {
                     try { dlDialog.dismiss(); } catch (Exception ignored) {}
                 }
+                if (downloadCancelled[0]) return;
                 toast("下载图片失败: " + (error != null ? error.getMessage() : "网络超时") + "，文案已在剪贴板");
             }
         });
@@ -8743,7 +8910,7 @@ public final class MainActivity extends Activity {
         if (files == null || files.isEmpty()) return;
         if (ImageProcessing.enabled(this) && !work.hasLivePhotos()) {
             toast("正在手机上加工图片…");
-            worker.execute(() -> {
+            submitToWorker(() -> {
                 try {
                     ArrayList<java.io.File> prepared = new ArrayList<>();
                     boolean live = OnlineService.isAutoLiveOnShareEnabled(this);
@@ -9008,13 +9175,13 @@ public final class MainActivity extends Activity {
         int initialCount = copyText != null ? copyText.length() : 0;
         final String tipSuffix = (workId != null && !workId.isEmpty()) ? " · ✏️ 可直接编辑" : "";
         TextView subView = text("【" + versionLabel + "】 共 " + initialCount + " 字" + tipSuffix, 12, false);
-        subView.setTextColor(Color.rgb(16, 151, 99));
+        subView.setTextColor(ThemePalette.getBrandLightText(this));
         LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
         subParams.setMargins(0, dp(4), 0, dp(12));
         container.addView(subView, subParams);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackground(round(ThemePalette.getCardBg(this), 10));
+        scroll.setBackground(roundWithStroke(ThemePalette.getBgPrimary(this), 10, ThemePalette.getCardStroke(this)));
         scroll.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         EditText editContent = new EditText(this);
@@ -9100,9 +9267,6 @@ public final class MainActivity extends Activity {
         });
 
         AlertDialog dialog = builder.create();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(round(ThemePalette.getCardBg(MainActivity.this), 16));
-        }
         dialog.setCanceledOnTouchOutside(false);
         dialog.show();
     }
@@ -9170,16 +9334,23 @@ public final class MainActivity extends Activity {
     }
 
     private void showEditPcIpDialog() {
-        EditText input = new EditText(this);
+        EditText input = new EditText(new android.view.ContextThemeWrapper(this, ThemePalette.dialogThemeRes(this)));
+        input.setTextColor(ThemePalette.getTextPrimary(this));
+        input.setHintTextColor(ThemePalette.getTextMuted(this));
         input.setHint("例如: 192.168.1.27 或 192.168.1.27:45999");
         String current = onlineClient.resolveBaseUrl().replace("http://", "").replace(":" + OnlineGalleryClient.DEFAULT_PC_PORT, "");
         input.setText(current);
+        FrameLayout holder = new FrameLayout(this);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(20), dp(8), dp(20), 0);
+        holder.addView(input, lp);
         AlertDialog protectedInputDialog = new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
                 .setTitle("设置电脑在线相册地址")
                 .setMessage("请输入运行 online_gallery_service.py 的电脑局域网 IP；\n"
                         + "电脑那边用了别的端口就写成「IP:端口」，例如 192.168.1.27:45999。\n"
                         + "不写端口按 " + OnlineGalleryClient.DEFAULT_PC_PORT + " 连接。")
-                .setView(input)
+                .setView(holder)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("保存并连接", (dialog, which) -> {
                     String raw = input.getText().toString().trim();

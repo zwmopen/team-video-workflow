@@ -125,7 +125,11 @@ final class LiveQuickMenu: NSObject {
         glass.frame = CGRect(x: x, y: y, width: width, height: height)
         glass.layer.cornerRadius = 22
         glass.layer.borderWidth = 0.5
-        glass.layer.borderColor = separatorColor.cgColor
+        if #available(iOS 13.0, *) {
+            glass.layer.borderColor = separatorColor.resolvedColor(with: window.traitCollection).cgColor
+        } else {
+            glass.layer.borderColor = separatorColor.cgColor
+        }
         glass.clipsToBounds = true
 
         let sc = UIScrollView(frame: glass.bounds)

@@ -403,7 +403,10 @@ public final class WorkDetailActivity extends Activity {
                                                                         try (FileOutputStream fos = new FileOutputStream(file)) {
                                                                             editedBmp.compress(fmt, 95, fos);
                                                                         }
+                                                                        DETAIL_CACHE.remove(file.getAbsolutePath() + "#420");
+                                                                        DETAIL_CACHE.remove(file.getAbsolutePath() + "#1800");
                                                                         DETAIL_CACHE.remove(file.getAbsolutePath());
+                                                                        MainActivity.clearThumbnailCache();
                                                                         runOnUiThread(() -> {
                                                                             Toast.makeText(WorkDetailActivity.this, "✅ AI 改图已替换本地图片", Toast.LENGTH_SHORT).show();
                                                                             reload();
@@ -582,8 +585,9 @@ public final class WorkDetailActivity extends Activity {
             return;
         }
         String path = file.getAbsolutePath();
-        targetView.setTag(path);
-        Bitmap cached = DETAIL_CACHE.get(path);
+        String cacheKey = path + "#" + target;
+        targetView.setTag(cacheKey);
+        Bitmap cached = DETAIL_CACHE.get(cacheKey);
         if (cached != null && !cached.isRecycled()) {
             targetView.setImageBitmap(cached);
             return;
@@ -592,9 +596,9 @@ public final class WorkDetailActivity extends Activity {
         DETAIL_EXECUTOR.execute(() -> {
             Bitmap decoded = decodeThumbnail(file, target);
             if (decoded != null) {
-                DETAIL_CACHE.put(path, decoded);
+                DETAIL_CACHE.put(cacheKey, decoded);
                 runOnUiThread(() -> {
-                    if (path.equals(targetView.getTag())) {
+                    if (cacheKey.equals(targetView.getTag())) {
                         targetView.setImageBitmap(decoded);
                     }
                 });
@@ -648,6 +652,7 @@ public final class WorkDetailActivity extends Activity {
     }
     private TextView text(String value, int size, boolean bold) {
         TextView v = new TextView(this); v.setText(value); v.setTextSize(size);
+        v.setTextColor(ThemePalette.getTextPrimary(WorkDetailActivity.this));
         if (bold) v.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return v;
     }
     private GradientDrawable round(int color, int radius) {

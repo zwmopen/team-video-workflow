@@ -69,11 +69,16 @@ final class OnlineRecycleViewController: UITableViewController {
         let button = UIButton(type: .system)
         button.setTitle("📱 打开手机本地回收站", for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-        button.setTitleColor(UIColor(red: 0.35, green: 0.38, blue: 0.36, alpha: 1), for: .normal)
-        button.backgroundColor = .white
+        button.setTitleColor(AppColors.text, for: .normal)
+        button.backgroundColor = AppColors.secondaryBackground
         button.layer.cornerRadius = 14
         button.layer.borderWidth = 1
-        button.layer.borderColor = UIColor(red: 0.84, green: 0.86, blue: 0.85, alpha: 1).cgColor
+        if #available(iOS 13.0, *) {
+            button.layer.borderColor = AppColors.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            button.layer.borderColor = AppColors.separator.cgColor
+        }
+        button.tag = 9102
         button.frame = CGRect(x: 16, y: 4, width: 288, height: 44)
         button.autoresizingMask = [.flexibleWidth]
         button.addTarget(self, action: #selector(openLocalTrash), for: .touchUpInside)
@@ -83,6 +88,25 @@ final class OnlineRecycleViewController: UITableViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshFooterAppearance()
+        loadData()
+    }
+
+    private func refreshFooterAppearance() {
+        guard let footerBtn = tableView.tableFooterView?.viewWithTag(9102) else { return }
+        if #available(iOS 13.0, *) {
+            footerBtn.layer.borderColor = AppColors.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            footerBtn.layer.borderColor = AppColors.separator.cgColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshFooterAppearance()
+        }
+    }
         loadData()
     }
 
@@ -194,7 +218,7 @@ final class OnlineRecycleViewController: UITableViewController {
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             cell.textLabel?.text = "加载更多 (已显示 \(recyclePageLimit) / \(works.count) 套)"
             cell.textLabel?.font = .systemFont(ofSize: 13)
-            cell.textLabel?.textColor = UIColor(red: 0.06, green: 0.53, blue: 0.35, alpha: 1)
+            cell.textLabel?.textColor = AppColors.brandLightText
             cell.textLabel?.textAlignment = .center
             return cell
         }
@@ -208,13 +232,13 @@ final class OnlineRecycleViewController: UITableViewController {
             let remark = work.garbageRemark
             // DSH-093 C11：称呼统一 —— Android 叫「垃圾备注：」，这里原本叫「备注：」
             detail += " · 🗑️ 垃圾样本\n垃圾备注：\(remark.isEmpty ? "（未填写）" : remark)"
-            cell.detailTextLabel?.textColor = UIColor(red: 0.66, green: 0.24, blue: 0.20, alpha: 1)
+            cell.detailTextLabel?.textColor = AppColors.albumCopyRedText
         } else {
             detail += " · 已使用 \(max(1, work.useCount)) 次"
             if !work.dispatchedTo.isEmpty {
                 detail += "\n记录：\(work.dispatchedTo.joined(separator: "、"))"
             }
-            cell.detailTextLabel?.textColor = UIColor(red: 0.70, green: 0.33, blue: 0.08, alpha: 1)
+            cell.detailTextLabel?.textColor = AppColors.statusWarningText
         }
         detail += "\n点一下恢复 → 回到「已发送0次」"
         cell.detailTextLabel?.text = detail
@@ -351,9 +375,9 @@ final class OnlineRecycleViewController: UITableViewController {
                 } else {
                     self.showToast("手机已删除；电脑端未同步：" + (msg.isEmpty ? "请求失败" : msg))
                 }
+                self.loadData()
             }
         }
-        loadData()
     }
 
     // MARK: - Toast

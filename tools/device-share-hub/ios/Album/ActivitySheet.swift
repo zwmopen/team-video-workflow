@@ -74,6 +74,41 @@ enum AppColors {
         return UIColor(red: 15/255, green: 135/255, blue: 88/255, alpha: 1)
     }
 
+    /// 实心品牌绿按钮底色（白字高对比度：浅色 #0F8758 / 深色 #168A5B）
+    static var brandSolidBg: UIColor {
+        if #available(iOS 13.0, *) {
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 22/255, green: 138/255, blue: 91/255, alpha: 1)
+                    : UIColor(red: 15/255, green: 135/255, blue: 88/255, alpha: 1)
+            }
+        }
+        return UIColor(red: 15/255, green: 135/255, blue: 88/255, alpha: 1)
+    }
+
+    /// 已使用作品高亮卡片底色/描边（对齐 Android ThemePalette.getCardUsedBg/Stroke）
+    static var cardUsedBg: UIColor {
+        if #available(iOS 13.0, *) {
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 20/255, green: 48/255, blue: 35/255, alpha: 1)
+                    : UIColor(red: 232/255, green: 246/255, blue: 238/255, alpha: 1)
+            }
+        }
+        return UIColor(red: 232/255, green: 246/255, blue: 238/255, alpha: 1)
+    }
+
+    static var cardUsedStroke: UIColor {
+        if #available(iOS 13.0, *) {
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 56/255, green: 138/255, blue: 94/255, alpha: 1)
+                    : UIColor(red: 138/255, green: 206/255, blue: 168/255, alpha: 1)
+            }
+        }
+        return UIColor(red: 138/255, green: 206/255, blue: 168/255, alpha: 1)
+    }
+
     /// 在线蓝文字：浅色 rgb(2,132,199)；深色 rgb(86,190,240)
     static var onlineBlueText: UIColor {
         if #available(iOS 13.0, *) {

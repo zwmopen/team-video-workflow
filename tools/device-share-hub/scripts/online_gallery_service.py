@@ -4920,10 +4920,10 @@ class WorkScanner:
             "sizeBytes": sum(size for _, size in file_stamps.values()) if generic else _dir_size_bytes(dir_path),
             **({"contentVersion": content_version} if generic else {}),
             # 标签与时令元数据 (季节 season / 流量类型 flowType / 完整标签 tags / 生产溯源与精品标杆)
-            "season": manifest_data.get("season") or ("" if generic else ("秋季" if any(k in folder_name for k in ["秋", "中秋", "国庆"]) else ("夏季" if any(k in folder_name for k in ["夏", "避暑", "溯溪"]) else ("冬季" if any(k in folder_name for k in ["冬", "年会", "滑雪", "温泉"]) else "四季通用")))),
-            "flowType": manifest_data.get("flowType") or ("" if generic else ("泛流量游戏攻略" if any(k in folder_name for k in ["游戏", "桌游", "破冰", "冷场"]) else "精准流量团建")),
+            "workLabels": (_wl := project_work_labels(work_metadata, manifest_data, tag_data, provenance_data)),
+            "season": _normalize_season_label(manifest_data.get("season")) or _normalize_season_label(_wl.get("seasons")) or ("" if generic else ("秋季" if any(k in folder_name for k in ["秋", "中秋", "国庆"]) else ("夏季" if any(k in folder_name for k in ["夏", "避暑", "溯溪"]) else ("冬季" if any(k in folder_name for k in ["冬", "年会", "滑雪", "温泉"]) else "四季通用")))),
+            "flowType": manifest_data.get("flowType") or (_wl.get("flowType")[0] if _wl.get("flowType") else "") or ("" if generic else ("泛流量游戏攻略" if any(k in folder_name for k in ["游戏", "桌游", "破冰", "冷场"]) else "精准流量团建")),
             "tags": manifest_data.get("tags") or [],
-            "workLabels": project_work_labels(work_metadata, manifest_data, tag_data, provenance_data),
             "pipeline": manifest_data.get("pipeline") or ("" if generic else ("CDP双浏览器产线" if "CDP" in folder_name else ("Codex-API产线" if "Codex" in folder_name else "GPT扩展+本地脚本产线"))),
             "pipelineBadge": "" if generic else _format_pipeline_badge(folder_name, manifest_data),
             "formattedDate": _format_work_date(created_at_ms),
@@ -4940,6 +4940,54 @@ class WorkScanner:
         }
         self._inspect_cache[cache_key] = (dir_stamp, work_result, slot_diag)
         return dict(work_result)
+
+
+_SEASON_ALIASES = {
+    "spring": "春季",
+    "春": "春季",
+    "春季": "春季",
+    "summer": "夏季",
+    "夏": "夏季",
+    "夏季": "夏季",
+    "autumn": "秋季",
+    "fall": "秋季",
+    "秋": "秋季",
+    "秋季": "秋季",
+    "winter": "冬季",
+    "冬": "冬季",
+    "冬季": "冬季",
+    "all": "四季通用",
+    "all_season": "四季通用",
+    "all-season": "四季通用",
+    "allseason": "四季通用",
+    "general": "四季通用",
+    "四季": "四季通用",
+    "四季通用": "四季通用",
+}
+
+
+def _normalize_season_label(raw: Any) -> str:
+    """Normalize English/variant season tags into canonical Chinese labels."""
+    if isinstance(raw, list):
+        for item in raw:
+            norm = _normalize_season_label(item)
+            if norm:
+                return norm
+        return ""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    if text in _SEASON_ALIASES:
+        return _SEASON_ALIASES[text]
+    low = text.lower()
+    if low in _SEASON_ALIASES:
+        return _SEASON_ALIASES[low]
+    if "," in text:
+        first = text.split(",", 1)[0].strip()
+        return _SEASON_ALIASES.get(first.lower(), first)
+    return text
 
 
 # V1 compact album: a read-only projection of recorded production/classification metadata.
@@ -4996,6 +5044,7 @@ def project_work_labels(*documents: Any) -> Dict[str, Any]:
                     "generationEngine": {"magpie-http": "Magpie", "trueapi-image-direct": "True API",
                                          "codex-native-imagegen": "Codex 原生"},
                     "productionChannel": {"Codex native": "Codex"},
+                    "seasons": _SEASON_ALIASES,
                     "flowType": {"精准流量团建": "精准流量", "泛流量游戏攻略": "泛流量"},
                 }.get(dimension, {})
                 if dimension == "producedAt":
@@ -5003,6 +5052,8 @@ def project_work_labels(*documents: Any) -> Dict[str, Any]:
                     if not date:
                         continue
                     output[dimension] = date
+                elif dimension == "seasons":
+                    output[dimension] = list(dict.fromkeys(_normalize_season_label(label) or label for label in labels))
                 else:
                     output[dimension] = list(dict.fromkeys(aliases.get(label, label) for label in labels))
                 break
@@ -6531,7 +6582,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 flow_counts.clear()
             tag_counts: Dict[str, int] = {}
             for w in works:
-                season = w.get("season") or ("" if generic else "四季通用")
+                season = _normalize_season_label(w.get("season")) or ("" if generic else "四季通用")
                 flow_type = w.get("flowType") or ("" if generic else "精准流量团建")
                 if season:
                     season_counts[season] = season_counts.get(season, 0) + 1
@@ -6690,7 +6741,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
                 # 季节多选过滤
                 if target_seasons:
-                    w_season = w.get("season") or ("" if generic else "四季通用")
+                    w_season = _normalize_season_label(w.get("season")) or ("" if generic else "四季通用")
                     if w_season not in target_seasons:
                         continue
 

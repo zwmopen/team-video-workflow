@@ -11,6 +11,7 @@ public final class UpdateInstallActivity extends Activity {
     private boolean waitingForSourcePermission;
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ThemePalette.applySystemBarAppearance(this);
         String fileName = getSharedPreferences("device_share", MODE_PRIVATE).getString(UpdateChecker.PREF_READY_FILE_NAME, "");
         if (!fileName.matches("[A-Za-z0-9._-]+\\.apk")) { showFailure("已验证的安装包不存在，请重新检查更新"); return; }
         if (!getPackageManager().canRequestPackageInstalls()) {

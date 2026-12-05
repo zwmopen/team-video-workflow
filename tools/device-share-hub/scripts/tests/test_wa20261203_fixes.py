@@ -687,3 +687,16 @@ def test_direct_mode_blocks_banned_device_and_migrates_bare_legacy_android_id():
                 assert st_u == 403 and res_u.get("code") == "approval_pending", (st_u, res_u)
             finally:
                 server.shutdown()
+
+
+def test_normalize_season_label():
+    assert svc._normalize_season_label("winter") == "冬季"
+    assert svc._normalize_season_label("WINTER") == "冬季"
+    assert svc._normalize_season_label("autumn") == "秋季"
+    assert svc._normalize_season_label("fall") == "秋季"
+    assert svc._normalize_season_label("spring") == "春季"
+    assert svc._normalize_season_label("summer") == "夏季"
+    assert svc._normalize_season_label("all_season") == "四季通用"
+    assert svc._normalize_season_label(["winter", "autumn"]) == "冬季"
+    assert svc._normalize_season_label("冬季") == "冬季"
+    assert svc._normalize_season_label("") == ""
