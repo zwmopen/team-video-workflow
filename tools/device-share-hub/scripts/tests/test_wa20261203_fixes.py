@@ -700,3 +700,44 @@ def test_normalize_season_label():
     assert svc._normalize_season_label(["winter", "autumn"]) == "冬季"
     assert svc._normalize_season_label("冬季") == "冬季"
     assert svc._normalize_season_label("") == ""
+
+
+def test_fetch_altstore_manifest_rewrites_download_url_to_lan():
+    sample = {
+        "name": "相册更新源",
+        "apps": [
+            {
+                "bundleIdentifier": "com.zwm.album",
+                "versions": [
+                    {
+                        "version": "0.9.16",
+                        "buildVersion": "284",
+                        "downloadURL": "https://github.com/zwmopen/gallery-updates/releases/download/v0.9.16/album-iOS-v0.9.16-altstore.ipa",
+                    }
+                ],
+            }
+        ],
+    }
+
+    class _FakeResp:
+        def read(self):
+            return json.dumps(sample).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    svc._ALTSTORE_SOURCE_CACHE["at"] = 0.0
+    svc._ALTSTORE_SOURCE_CACHE["data"] = None
+    with patch.object(svc, "_update_fetch", return_value=_FakeResp()), patch.object(
+        svc, "get_local_ip", return_value="192.168.10.226"
+    ):
+        res = svc.fetch_altstore_manifest(force=True)
+    v0 = res["apps"][0]["versions"][0]
+    assert v0["downloadURL"] == f"http://192.168.10.226:{svc.DEFAULT_PORT}/download/ipa"
+    assert v0["lanDownloadURL"] == v0["downloadURL"]
+    assert v0["upstreamDownloadURL"].startswith("https://github.com/")
+    svc._ALTSTORE_SOURCE_CACHE["at"] = 0.0
+    svc._ALTSTORE_SOURCE_CACHE["data"] = None

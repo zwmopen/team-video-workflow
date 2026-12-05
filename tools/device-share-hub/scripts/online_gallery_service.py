@@ -2028,11 +2028,28 @@ def fetch_update_manifest(force: bool = False, *, prefer_local: bool = False) ->
 
 
 def fetch_altstore_manifest(force: bool = False) -> Dict[str, Any]:
-    """获取真正的 AltStore 更新源 JSON（供 iOS AltStore 客户端解析）"""
+    """获取真正的 AltStore/SideStore 更新源 JSON，并重写 downloadURL 为局域网中转地址"""
+    local_ip = get_local_ip()
+    port = DEFAULT_PORT
+    lan_download_url = f"http://{local_ip}:{port}/download/ipa"
+
+    def _rewrite_lan_urls(payload: Dict[str, Any]) -> None:
+        for app in payload.get("apps", []):
+            if app.get("bundleIdentifier") == "com.zwm.album":
+                versions = app.get("versions", [])
+                if versions and isinstance(versions, list):
+                    v0 = versions[0]
+                    orig_url = str(v0.get("upstreamDownloadURL") or v0.get("downloadURL") or "").strip()
+                    if orig_url and not orig_url.startswith(f"http://{local_ip}:"):
+                        v0["upstreamDownloadURL"] = orig_url
+                    v0["downloadURL"] = lan_download_url
+                    v0["lanDownloadURL"] = lan_download_url
+
     with _UPDATE_LOCK:
         now = time.time()
         cached = _ALTSTORE_SOURCE_CACHE.get("data")
         if (not force) and cached and (now - float(_ALTSTORE_SOURCE_CACHE.get("at", 0.0)) < 300.0):
+            _rewrite_lan_urls(cached)
             return cached
 
     req = urllib.request.Request(
@@ -2046,15 +2063,7 @@ def fetch_altstore_manifest(force: bool = False) -> Dict[str, Any]:
         if not isinstance(data, dict) or not data.get("apps"):
             raise ValueError("AltStore 源格式无效，缺失 apps 列表")
 
-        local_ip = get_local_ip()
-        port = DEFAULT_PORT
-        lan_download_url = f"http://{local_ip}:{port}/download/ipa"
-
-        for app in data.get("apps", []):
-            if app.get("bundleIdentifier") == "com.zwm.album":
-                versions = app.get("versions", [])
-                if versions and isinstance(versions, list):
-                    versions[0]["lanDownloadURL"] = lan_download_url
+        _rewrite_lan_urls(data)
 
         with _UPDATE_LOCK:
             _ALTSTORE_SOURCE_CACHE["at"] = time.time()
@@ -2064,7 +2073,9 @@ def fetch_altstore_manifest(force: bool = False) -> Dict[str, Any]:
         print("[AltStoreRelay] 拉取 AltStore 源失败: %s" % e)
         with _UPDATE_LOCK:
             if _ALTSTORE_SOURCE_CACHE.get("data"):
-                return _ALTSTORE_SOURCE_CACHE["data"]
+                fallback_cached = _ALTSTORE_SOURCE_CACHE["data"]
+                _rewrite_lan_urls(fallback_cached)
+                return fallback_cached
 
         manifest = fetch_update_manifest()
         ios_info = manifest.get("ios") or {}

@@ -30,8 +30,8 @@ targets:
         # via CFBundleDisplayName, avoiding IPA ZIP filename encoding failures.
         PRODUCT_NAME: Album
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CURRENT_PROJECT_VERSION: 284
-        MARKETING_VERSION: 0.9.16
+        CURRENT_PROJECT_VERSION: 285
+        MARKETING_VERSION: 0.9.17
         SWIFT_OBJC_BRIDGING_HEADER: Album/Album-Bridging-Header.h
         OTHER_LDFLAGS: "$(inherited) -lz -lc++ $(SRCROOT)/.image-processing-build/libimage_processing_core_$(PLATFORM_NAME).a"
     info:
@@ -45,6 +45,10 @@ targets:
         # CI 断言不一致，iOS 产物直接发不出去（android-build 却是绿的，极易误判）。
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSApplicationQueriesSchemes:
+          - sidestore
+          - altstore
+          - altstore-classic
         NSLocalNetworkUsageDescription: 用于让同一 Wi-Fi 的素材投送中控自动发现这台 iPhone，并把文件直接传入所选作品文件夹。
         NSPhotoLibraryUsageDescription: 用于在「手机相册」模式中浏览本机照片，并在手机本地直接转为动态实况照片、分享或管理。
         NSPhotoLibraryAddUsageDescription: 用于将实况照片（照片与配套动态视频）保存为 iPhone 原生实况图。
