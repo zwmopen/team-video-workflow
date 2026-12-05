@@ -2306,6 +2306,55 @@ class TestPlusIdAndIndexThrottle(unittest.TestCase):
             shutil.rmtree(ai_root, ignore_errors=True)
 
 
+class TestMagpieUploadBytes(unittest.TestCase):
+    def test_prepare_magpie_upload_bytes_compresses_over_9mb(self):
+        from pathlib import Path
+        from PIL import Image
+        import ai_image_editor
+
+        max_9mb = 9 * 1024 * 1024
+        with tempfile.TemporaryDirectory(prefix="test_magpie_bytes_") as tmp:
+            tmp_dir = Path(tmp)
+
+            small_png = tmp_dir / "small.png"
+            small_png.write_bytes(PNG_1PX)
+            raw, ext, ctype = ai_image_editor._prepare_magpie_upload_bytes(small_png)
+            self.assertEqual(raw, PNG_1PX)
+            self.assertEqual(ext, ".png")
+            self.assertEqual(ctype, "image/png")
+
+            # Uncompressed 2000x1700 RGB BMP is ~10.2 MB (> 9 MB) and fast to generate.
+            big_bmp = tmp_dir / "oversized.bmp"
+            Image.new("RGB", (2000, 1700), (64, 128, 192)).save(big_bmp, format="BMP")
+            self.assertGreater(big_bmp.stat().st_size, max_9mb)
+
+            comp_raw, comp_ext, comp_ctype = ai_image_editor._prepare_magpie_upload_bytes(big_bmp)
+            self.assertLessEqual(len(comp_raw), max_9mb)
+            self.assertGreater(len(comp_raw), 0)
+            self.assertEqual(comp_ext, ".jpg")
+            self.assertEqual(comp_ctype, "image/jpeg")
+            with Image.open(io.BytesIO(comp_raw)) as out_im:
+                self.assertEqual(out_im.format, "JPEG")
+                self.assertEqual(out_im.mode, "RGB")
+
+            # Also verify RGBA -> RGB conversion + downscale loop against a tighter cap.
+            noisy_rgba = tmp_dir / "noisy_rgba.png"
+            w, h = 600, 600
+            raw_px = os.urandom(w * h * 4)
+            Image.frombytes("RGBA", (w, h), raw_px).save(noisy_rgba, format="PNG")
+            tight_cap = 120 * 1024
+            self.assertGreater(noisy_rgba.stat().st_size, tight_cap)
+            rgba_raw, rgba_ext, rgba_ctype = ai_image_editor._prepare_magpie_upload_bytes(
+                noisy_rgba, max_bytes=tight_cap
+            )
+            self.assertLessEqual(len(rgba_raw), tight_cap)
+            self.assertEqual(rgba_ext, ".jpg")
+            self.assertEqual(rgba_ctype, "image/jpeg")
+            with Image.open(io.BytesIO(rgba_raw)) as out_im:
+                self.assertEqual(out_im.format, "JPEG")
+                self.assertEqual(out_im.mode, "RGB")
+
+
 if __name__ == "__main__":
     unittest.main()
 

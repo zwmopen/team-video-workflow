@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.client
+import io
 import json
 import math
 import os
@@ -186,6 +187,50 @@ def _format_magpie_http_error(status: int, raw_text: str) -> str:
     return f"Magpie HTTP {status}: {msg[:220]}"
 
 
+def _prepare_magpie_upload_bytes(
+    img_p: Path,
+    max_bytes: int = 9 * 1024 * 1024,
+) -> Tuple[bytes, str, str]:
+    """Return (raw_bytes, ext, content_type), compressing oversized images to JPEG <= max_bytes."""
+    ext = img_p.suffix.lower()
+    ctype = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    if img_p.stat().st_size <= max_bytes:
+        return img_p.read_bytes(), ext, ctype
+
+    with Image.open(img_p) as src_im:
+        im = ImageOps.exif_transpose(src_im)
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+
+        work = im
+        last_data = b""
+        for _ in range(12):
+            for quality in (92, 86, 80, 75):
+                buf = io.BytesIO()
+                work.save(buf, format="JPEG", quality=quality, optimize=True)
+                last_data = buf.getvalue()
+                if len(last_data) <= max_bytes:
+                    return last_data, ".jpg", "image/jpeg"
+            nw = max(1, int(round(work.width * 0.88)))
+            nh = max(1, int(round(work.height * 0.88)))
+            if nw == work.width and nh == work.height:
+                break
+            work = work.resize((nw, nh), Image.Resampling.LANCZOS)
+
+        for quality in (65, 50, 35):
+            buf = io.BytesIO()
+            work.save(buf, format="JPEG", quality=quality, optimize=True)
+            last_data = buf.getvalue()
+            if len(last_data) <= max_bytes:
+                return last_data, ".jpg", "image/jpeg"
+        return last_data, ".jpg", "image/jpeg"
+
+
 def call_magpie_edit_image(
     active_image: Path,
     prompt_text: str,
@@ -214,9 +259,7 @@ def call_magpie_edit_image(
 
     refs = [active_image] + [Path(r) for r in (extra_refs or []) if Path(r).is_file()]
     for idx, img_p in enumerate(refs[:4]):
-        raw = img_p.read_bytes()
-        ext = img_p.suffix.lower()
-        ctype = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+        raw, ext, ctype = _prepare_magpie_upload_bytes(img_p)
         parts.append(
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"ref_{idx}{ext}\"\r\n"
             f"Content-Type: {ctype}\r\n\r\n".encode("utf-8") + raw + b"\r\n"
