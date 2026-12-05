@@ -91,4 +91,46 @@ final class OnlineGalleryClientRoutingTests: XCTestCase {
         XCTAssertEqual(noSources?.sourceImages, [""])
         XCTAssertEqual(noSources?.hasSourceCompare, false)
     }
+
+    func testHostPinningRejectsOtherPcAndPreservesPairedHost() {
+        let client = OnlineGalleryClient.shared
+        let prevManual = defaults.object(forKey: OnlineGalleryClient.prefManualUrlKey)
+        let prevBeacon = defaults.object(forKey: OnlineGalleryClient.prefBeaconUrlKey)
+        let prevBeaconAt = defaults.object(forKey: OnlineGalleryClient.prefBeaconAtKey)
+        let prevLastGood = defaults.object(forKey: OnlineGalleryClient.prefLastGoodKey)
+        let prevHostId = defaults.object(forKey: OnlineGalleryClient.prefPairedHostIdKey)
+        let prevHostName = defaults.object(forKey: OnlineGalleryClient.prefPairedHostNameKey)
+        defer {
+            if let prevManual { defaults.set(prevManual, forKey: OnlineGalleryClient.prefManualUrlKey) } else { defaults.removeObject(forKey: OnlineGalleryClient.prefManualUrlKey) }
+            if let prevBeacon { defaults.set(prevBeacon, forKey: OnlineGalleryClient.prefBeaconUrlKey) } else { defaults.removeObject(forKey: OnlineGalleryClient.prefBeaconUrlKey) }
+            if let prevBeaconAt { defaults.set(prevBeaconAt, forKey: OnlineGalleryClient.prefBeaconAtKey) } else { defaults.removeObject(forKey: OnlineGalleryClient.prefBeaconAtKey) }
+            if let prevLastGood { defaults.set(prevLastGood, forKey: OnlineGalleryClient.prefLastGoodKey) } else { defaults.removeObject(forKey: OnlineGalleryClient.prefLastGoodKey) }
+            if let prevHostId { defaults.set(prevHostId, forKey: OnlineGalleryClient.prefPairedHostIdKey) } else { defaults.removeObject(forKey: OnlineGalleryClient.prefPairedHostIdKey) }
+            if let prevHostName { defaults.set(prevHostName, forKey: OnlineGalleryClient.prefPairedHostNameKey) } else { defaults.removeObject(forKey: OnlineGalleryClient.prefPairedHostNameKey) }
+            client.invalidateBaseUrl()
+        }
+
+        XCTAssertTrue(OnlineGalleryClient.shouldAcceptBeaconHost(pairedHostId: "", incomingHostId: "host-a"))
+        XCTAssertTrue(OnlineGalleryClient.shouldAcceptBeaconHost(pairedHostId: "host-a", incomingHostId: "host-a"))
+        XCTAssertFalse(OnlineGalleryClient.shouldAcceptBeaconHost(pairedHostId: "host-a", incomingHostId: "host-b"))
+        XCTAssertTrue(OnlineGalleryClient.shouldAcceptBeaconHost(pairedHostId: "host-a", incomingHostId: ""))
+
+        client.clearPairedHost()
+        client.applyDiscoveredBaseUrl("http://192.168.10.226:45835", hostId: "host-a", hostName: "ZWM-PC")
+        XCTAssertEqual(client.pairedHostId, "host-a")
+        XCTAssertEqual(client.resolveBaseUrl(), "http://192.168.10.226:45835")
+
+        // Colleague PC-B beacon must NOT overwrite paired PC-A address
+        client.applyDiscoveredBaseUrl("http://192.168.10.99:45835", hostId: "host-b", hostName: "COLLEAGUE-PC")
+        XCTAssertEqual(client.pairedHostId, "host-a")
+        XCTAssertEqual(client.resolveBaseUrl(), "http://192.168.10.226:45835")
+
+        // PC-A IP change with same hostId MUST update address
+        client.applyDiscoveredBaseUrl("http://192.168.10.228:45835", hostId: "host-a", hostName: "ZWM-PC")
+        XCTAssertEqual(client.resolveBaseUrl(), "http://192.168.10.228:45835")
+
+        let parsed = LanDiscovery.parseBeaconPayload(fromBeaconJSON: "{\"service\":\"DeviceShareHub-OnlineGallery\",\"url\":\"http://192.168.10.228:45835\",\"hostId\":\"host-a\",\"hostName\":\"ZWM-PC\"}")
+        XCTAssertEqual(parsed?.hostId, "host-a")
+        XCTAssertEqual(parsed?.hostName, "ZWM-PC")
+    }
 }

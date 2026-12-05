@@ -62,6 +62,16 @@ public final class LanDiscovery {
     /// 旧版唯一兜底是「20 秒 /24 单播扫描」——电脑一换网段/IP，用户就要盯着
     /// 「拉取在线相册失败：…正在自动搜索局域网内的电脑在线相册…」很久。
     /// 发广播 + 收**单播**回信不需要任何权限，因此这条路在所有侧载方式下都成立。
+    public struct BeaconPayload: Equatable {
+        public let url: String
+        public let hostId: String
+        public let hostName: String
+    }
+
+    public static func shouldAcceptBeaconHost(pairedHostId: String, incomingHostId: String?) -> Bool {
+        OnlineGalleryClient.shouldAcceptBeaconHost(pairedHostId: pairedHostId, incomingHostId: incomingHostId)
+    }
+
     public func probeBeacon(timeout: TimeInterval = 2.5, completion: @escaping (String?) -> Void) {
         stateLock.lock()
         guard TransferChannelPreferences.isEnabled(.lan) else {
@@ -82,8 +92,8 @@ public final class LanDiscovery {
             guard let self = self else { return }
             let found = self.sendProbeAndWait(timeout: TransferChannelPreferences.configuredTimeout(for: .lan) ?? timeout, ticket: ticket)
             let resolved = self.permitted(ticket) ? found : nil
-            if let url = resolved {
-                OnlineGalleryClient.shared.applyDiscoveredBaseUrl(url)
+            if let payload = resolved {
+                OnlineGalleryClient.shared.applyDiscoveredBaseUrl(payload.url, hostId: payload.hostId, hostName: payload.hostName)
             }
             self.stateLock.lock()
             self.isProbing = false
@@ -92,12 +102,12 @@ public final class LanDiscovery {
             self.stateLock.unlock()
 
             DispatchQueue.main.async {
-                waiters.forEach { $0(resolved) }
+                waiters.forEach { $0(resolved?.url) }
             }
         }
     }
 
-    private func sendProbeAndWait(timeout: TimeInterval, ticket: UInt64) -> String? {
+    private func sendProbeAndWait(timeout: TimeInterval, ticket: UInt64) -> BeaconPayload? {
         guard permitted(ticket) else { return nil }
         let handle = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard handle >= 0 else { return nil }
@@ -144,22 +154,38 @@ public final class LanDiscovery {
             let text = String(decoding: buffer[0..<received], as: UTF8.self)
             // 只认服务端标识，避免把别的 45832 占用者当成电脑在线相册
             guard text.contains(Self.serviceMarker) else { continue }
-            if let url = Self.pcUrl(fromBeaconJSON: text) { return url }
+            if let payload = Self.parseBeaconPayload(fromBeaconJSON: text) {
+                let paired = OnlineGalleryClient.shared.pairedHostId
+                guard Self.shouldAcceptBeaconHost(pairedHostId: paired, incomingHostId: payload.hostId) else {
+                    continue
+                }
+                return payload
+            }
         }
         return nil
     }
 
-    /// 解析信标 JSON：优先 `url`，退化用 `ip` + `port`
-    private static func pcUrl(fromBeaconJSON text: String) -> String? {
+    /// 解析信标 JSON：优先 `url`，退化用 `ip` + `port`，同时读取 `hostId` 与 `hostName`。
+    public static func parseBeaconPayload(fromBeaconJSON text: String) -> BeaconPayload? {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        var resolvedUrl = ""
         if let url = (object["url"] as? String)?.trimmingCharacters(in: .whitespaces), !url.isEmpty {
-            return url
+            resolvedUrl = url
+        } else {
+            let ip = (object["ip"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !ip.isEmpty else { return nil }
+            let port = (object["port"] as? NSNumber)?.intValue ?? OnlineGalleryClient.defaultPort
+            resolvedUrl = "http://\(ip):\(port)"
         }
-        let ip = (object["ip"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        guard !ip.isEmpty else { return nil }
-        let port = (object["port"] as? NSNumber)?.intValue ?? OnlineGalleryClient.defaultPort
-        return "http://\(ip):\(port)"
+        let hostId = (object["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hostName = (object["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return BeaconPayload(url: resolvedUrl, hostId: hostId, hostName: hostName)
+    }
+
+    /// 解析信标 JSON：优先 `url`，退化用 `ip` + `port`
+    private static func pcUrl(fromBeaconJSON text: String) -> String? {
+        parseBeaconPayload(fromBeaconJSON: text)?.url
     }
 
     /// 全局广播 + 各网段定向广播（部分路由器不转发无线客户端的全局广播）
@@ -310,6 +336,13 @@ public final class LanDiscovery {
                   let data = data,
                   let text = String(data: data, encoding: .utf8),
                   text.contains(Self.serviceMarker) else { return }
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let incomingHostId = object["hostId"] as? String
+                let paired = OnlineGalleryClient.shared.pairedHostId
+                if !Self.shouldAcceptBeaconHost(pairedHostId: paired, incomingHostId: incomingHostId) {
+                    return
+                }
+            }
             hit = true
         }
         let key = ObjectIdentifier(task)

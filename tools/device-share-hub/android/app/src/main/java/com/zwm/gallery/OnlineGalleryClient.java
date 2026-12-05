@@ -352,11 +352,56 @@ public final class OnlineGalleryClient {
     /** 用户在设置里手工指定的地址：视为明确意图，不被信标自动覆盖 */
     public void setManualBaseUrl(String url) {
         String cleaned = url == null ? "" : url.trim();
+        SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        String prevManual = prefs.getString("manualPcServerUrl", "").trim();
+        if (!cleaned.equals(prevManual)) {
+            clearPairedHost();
+        }
         this.cachedBaseUrl = cleaned.isEmpty() ? null : cleaned;
-        context.getSharedPreferences("device_share", Context.MODE_PRIVATE).edit()
+        prefs.edit()
                 .putString("manualPcServerUrl", cleaned)
                 .putString("customPcServerUrl", cleaned)
                 .apply();
+    }
+
+    public String getPairedHostId() {
+        return context.getSharedPreferences("device_share", Context.MODE_PRIVATE)
+                .getString("pairedPcHostId", "").trim();
+    }
+
+    public String getPairedHostName() {
+        return context.getSharedPreferences("device_share", Context.MODE_PRIVATE)
+                .getString("pairedPcHostName", "").trim();
+    }
+
+    public void setPairedHost(String hostId, String hostName) {
+        String id = hostId == null ? "" : hostId.trim();
+        if (id.isEmpty()) return;
+        String name = hostName == null ? "" : hostName.trim();
+        context.getSharedPreferences("device_share", Context.MODE_PRIVATE).edit()
+                .putString("pairedPcHostId", id)
+                .putString("pairedPcHostName", name)
+                .apply();
+    }
+
+    public void clearPairedHost() {
+        context.getSharedPreferences("device_share", Context.MODE_PRIVATE).edit()
+                .remove("pairedPcHostId")
+                .remove("pairedPcHostName")
+                .apply();
+    }
+
+    /**
+     * WA-20261203-06：同网多主机防串连校验。
+     * 已绑定 hostId 且来包带不同 hostId 时拒绝切换；未绑定或老服务端缺 hostId 时保持兼容放行。
+     */
+    public static boolean shouldAcceptBeaconHost(String pairedHostId, String incomingHostId) {
+        String paired = pairedHostId == null ? "" : pairedHostId.trim();
+        String incoming = incomingHostId == null ? "" : incomingHostId.trim();
+        if (!paired.isEmpty() && !incoming.isEmpty()) {
+            return paired.equals(incoming);
+        }
+        return true;
     }
 
     /** 任意一次请求成功后调用：记录「最近可用地址」，供下次直接复用 */
@@ -564,15 +609,15 @@ public final class OnlineGalleryClient {
                         sock.receive(pkt);
                         idleRounds = 0;
                         String text = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
-                        String url = parseBeaconUrl(text);
-                        if (url != null && !url.isEmpty()) {
+                        BeaconInfo info = parseBeaconInfo(text);
+                        if (info != null && !info.url.isEmpty()) {
                             // 【DSH-197】多网卡 / 地址漂移加固：电脑广播的是自己缓存的
                             // 「主网卡」地址，实测出现过自报 .107、而实际能连通的是 .101
                             // （DHCP 换址后日志仍是旧值）。收到包的源 IP 一定可达，
                             // 所以载荷 host 与包源 IP 不一致时，用包源 IP 重建 URL。
                             String sender = pkt.getAddress() != null
                                     ? pkt.getAddress().getHostAddress() : null;
-                            applyBeaconUrl(preferPacketSource(url, sender), onAddressChanged);
+                            applyBeaconUrl(preferPacketSource(info.url, sender), info.hostId, info.hostName, onAddressChanged);
                         }
                     } catch (SocketTimeoutException te) {
                         idleRounds++;
@@ -606,8 +651,22 @@ public final class OnlineGalleryClient {
         return beaconRunning;
     }
 
-    /** 收到信标：持久化，并在地址变化时通知界面刷新 */
+    /** 收到信标：校验 1:1 绑定主机后持久化，并在地址变化时通知界面刷新 */
     private void applyBeaconUrl(String url, Runnable onAddressChanged) {
+        applyBeaconUrl(url, "", "", onAddressChanged);
+    }
+
+    private void applyBeaconUrl(String url, String hostId, String hostName, Runnable onAddressChanged) {
+        String paired = getPairedHostId();
+        if (!shouldAcceptBeaconHost(paired, hostId)) {
+            DiagnosticLog.write(context, "beacon_ignored_other_host",
+                    "paired=" + paired + " incoming=" + hostId + " url=" + url);
+            return;
+        }
+        if (paired.isEmpty() && hostId != null && !hostId.trim().isEmpty()) {
+            setPairedHost(hostId, hostName);
+        }
+
         SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
         String prev = prefs.getString("beaconPcServerUrl", "").trim();
         boolean changed = !url.equals(prev);
@@ -673,7 +732,19 @@ public final class OnlineGalleryClient {
         }
     }
 
-    private String parseBeaconUrl(String text) {
+    public static final class BeaconInfo {
+        public final String url;
+        public final String hostId;
+        public final String hostName;
+
+        public BeaconInfo(String url, String hostId, String hostName) {
+            this.url = url;
+            this.hostId = hostId;
+            this.hostName = hostName;
+        }
+    }
+
+    public static BeaconInfo parseBeaconInfo(String text) {
         if (text == null) return null;
         String t = text.trim();
         if (!t.startsWith("{")) return null;
@@ -685,10 +756,18 @@ public final class OnlineGalleryClient {
                 int port = obj.optInt("port", DEFAULT_PC_PORT);
                 if (!ip.isEmpty()) url = "http://" + ip + ":" + port;
             }
-            return url.isEmpty() ? null : url;
+            if (url.isEmpty()) return null;
+            String hostId = obj.optString("hostId", "").trim();
+            String hostName = obj.optString("hostName", "").trim();
+            return new BeaconInfo(url, hostId, hostName);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private String parseBeaconUrl(String text) {
+        BeaconInfo info = parseBeaconInfo(text);
+        return info == null ? null : info.url;
     }
 
     /** 主动广播探测报文，电脑收到会立刻单播回信标 */
@@ -756,7 +835,19 @@ public final class OnlineGalleryClient {
             in.close();
             conn.disconnect();
             String body = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
-            return body.contains("DeviceShareHub-OnlineGallery");
+            if (!body.contains("DeviceShareHub-OnlineGallery")) return false;
+            try {
+                JSONObject json = new JSONObject(body);
+                String incomingHostId = json.optString("hostId", "").trim();
+                String paired = getPairedHostId();
+                if (!shouldAcceptBeaconHost(paired, incomingHostId)) {
+                    return false;
+                }
+                if (paired.isEmpty() && !incomingHostId.isEmpty()) {
+                    setPairedHost(incomingHostId, json.optString("hostName", ""));
+                }
+            } catch (Exception ignored) {}
+            return true;
         } catch (Exception e) {
             return false;
         }
@@ -889,8 +980,19 @@ public final class OnlineGalleryClient {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                     sock.receive(pkt);
                     String text = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
-                    String url = parseBeaconUrl(text);
-                    if (url != null && !url.isEmpty()) return url;
+                    BeaconInfo info = parseBeaconInfo(text);
+                    if (info != null && !info.url.isEmpty()) {
+                        String paired = getPairedHostId();
+                        if (!shouldAcceptBeaconHost(paired, info.hostId)) {
+                            continue;
+                        }
+                        if (paired.isEmpty() && !info.hostId.isEmpty()) {
+                            setPairedHost(info.hostId, info.hostName);
+                        }
+                        String sender = pkt.getAddress() != null
+                                ? pkt.getAddress().getHostAddress() : null;
+                        return preferPacketSource(info.url, sender);
+                    }
                 } catch (SocketTimeoutException te) {
                     sendBeaconProbe(sock);
                 } catch (Exception ignored) {
@@ -989,6 +1091,10 @@ public final class OnlineGalleryClient {
                 conn.disconnect();
                 String body = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
                 JSONObject json = new JSONObject(body);
+                String incomingHostId = json.optString("hostId", "").trim();
+                if (getPairedHostId().isEmpty() && !incomingHostId.isEmpty()) {
+                    setPairedHost(incomingHostId, json.optString("hostName", ""));
+                }
                 int total = json.optInt("totalWorks", -1);
                 // watchdog 缺字段时留空，调用方见空串会保守地照常刷新（宁可多刷，不可漏刷）
                 JSONObject wd = json.optJSONObject("watchdog");

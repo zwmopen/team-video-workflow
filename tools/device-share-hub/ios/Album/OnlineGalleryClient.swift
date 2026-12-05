@@ -381,6 +381,8 @@ public final class OnlineGalleryClient {
     static let prefBeaconUrlKey = "beaconPcServerUrl"
     static let prefBeaconAtKey = "beaconPcServerAtMs"
     static let prefLastGoodKey = "lastGoodPcServerUrl"
+    static let prefPairedHostIdKey = "pairedPcHostId"
+    static let prefPairedHostNameKey = "pairedPcHostName"
     /// 信标地址保鲜期：超过该时长视为陈旧
     static let beaconFreshMs: Double = 5 * 60 * 1000
     private var cachedBaseUrl: String?
@@ -782,11 +784,49 @@ public final class OnlineGalleryClient {
         cachedBaseUrl = trimmed.isEmpty ? nil : trimmed
     }
 
+    public var pairedHostId: String {
+        (prefs.string(forKey: Self.prefPairedHostIdKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var pairedHostName: String {
+        (prefs.string(forKey: Self.prefPairedHostNameKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func setPairedHost(_ hostId: String, name: String? = nil) {
+        let trimmedId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { return }
+        prefs.set(trimmedId, forKey: Self.prefPairedHostIdKey)
+        if let name = name {
+            prefs.set(name.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.prefPairedHostNameKey)
+        }
+    }
+
+    public func clearPairedHost() {
+        prefs.removeObject(forKey: Self.prefPairedHostIdKey)
+        prefs.removeObject(forKey: Self.prefPairedHostNameKey)
+    }
+
+    /// WA-20261203-06：同网多主机防串连校验。
+    /// 已绑定 hostId 且来包带不同 hostId 时拒绝切换；未绑定或老服务端缺 hostId 时保持兼容放行。
+    public static func shouldAcceptBeaconHost(pairedHostId: String, incomingHostId: String?) -> Bool {
+        let paired = pairedHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let incoming = (incomingHostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !paired.isEmpty && !incoming.isEmpty {
+            return paired == incoming
+        }
+        return true
+    }
+
     /// 局域网主动发现（UDP 信标 / /api/online/status 验真 / 候选回退命中）的电脑地址：
     /// 同步写入 custom / lastGood / beacon，并在已失效时清掉过期的手填地址，避免换网段后旧 IP 永久卡死。
-    public func applyDiscoveredBaseUrl(_ urlString: String) {
+    public func applyDiscoveredBaseUrl(_ urlString: String, hostId: String? = nil, hostName: String? = nil) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !Self.isLoopback(trimmed) else { return }
+        let currentPaired = pairedHostId
+        guard Self.shouldAcceptBeaconHost(pairedHostId: currentPaired, incomingHostId: hostId) else { return }
+        if currentPaired.isEmpty, let incoming = hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !incoming.isEmpty {
+            setPairedHost(incoming, name: hostName)
+        }
         if let manual = prefs.string(forKey: Self.prefManualUrlKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !manual.isEmpty, manual != trimmed {
             prefs.removeObject(forKey: Self.prefManualUrlKey)
@@ -802,6 +842,10 @@ public final class OnlineGalleryClient {
     /// 用户在设置里手工指定的地址：视为明确意图，不被自动发现覆盖；传空则恢复自动发现。
     public func setManualBaseUrl(_ urlString: String) {
         let trimmed = Self.normalizeServerUrlInput(urlString)
+        let prevManual = (prefs.string(forKey: Self.prefManualUrlKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != prevManual {
+            clearPairedHost()
+        }
         if trimmed.isEmpty {
             prefs.removeObject(forKey: Self.prefManualUrlKey)
             prefs.removeObject(forKey: prefCustomUrlKey)
@@ -816,6 +860,7 @@ public final class OnlineGalleryClient {
     public func clearManualBaseUrl() {
         prefs.removeObject(forKey: Self.prefManualUrlKey)
         prefs.removeObject(forKey: prefCustomUrlKey)
+        clearPairedHost()
         cachedBaseUrl = nil
     }
 
@@ -1098,6 +1143,12 @@ public final class OnlineGalleryClient {
                                                 userInfo: [NSLocalizedDescriptionKey: "返回数据为空"])))
                 }
                 return
+            }
+            if let self = self,
+               let incomingHostId = (json["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !incomingHostId.isEmpty,
+               self.pairedHostId.isEmpty {
+                self.setPairedHost(incomingHostId, name: json["hostName"] as? String)
             }
             if let vs = json["viewState"] as? [String: Any] {
                 self?.consumeRemoteViewState(vs)

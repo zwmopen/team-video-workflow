@@ -5616,6 +5616,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery",
                                      "ip": get_local_ip(), "port": self.server.server_port,
                                      "version": "1.2.18", "totalWorks": self.scanner.snapshot_count(),
+                                     "hostId": gallery_settings.get_host_id(),
+                                     "hostName": socket.gethostname(),
                                      "libraryEnabled": cfg.get("library_enabled", True),
                                      "features": features,
                                      "approvalRequired": cfg["access"] == "approval"})
@@ -6297,6 +6299,8 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 "version": "1.2.18",
                 "ip": ip,
                 "port": self.server.server_port,
+                "hostId": gallery_settings.get_host_id(),
+                "hostName": socket.gethostname(),
                 "totalWorks": total_works,
                 "libraryRoot": self.scanner.root,
                 "timestamp": int(time.time()),
@@ -10508,6 +10512,21 @@ def get_broadcast_targets() -> List[str]:
     return targets
 
 
+def build_lan_beacon_payload(ip: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
+    """构建局域网信标 JSON 载荷（携带 hostId + hostName，供客户端 1:1 绑定防同网串连）。"""
+    return {
+        "service": "DeviceShareHub-OnlineGallery",
+        "type": "beacon",
+        "v": 1,
+        "port": port,
+        "url": f"http://{ip}:{port}",
+        "ip": ip,
+        "hostId": gallery_settings.get_host_id(),
+        "hostName": socket.gethostname(),
+        "ts": int(time.time() * 1000),
+    }
+
+
 def start_lan_beacon(port: int = DEFAULT_PORT, beacon_port: int = BEACON_PORT):
     """
     后台线程：向局域网周期广播「在线相册服务」信标（UDP 45832），
@@ -10519,15 +10538,7 @@ def start_lan_beacon(port: int = DEFAULT_PORT, beacon_port: int = BEACON_PORT):
     - 不依赖 ADB 隧道，纯 Wi-Fi 设备（vivo / 华为 / 苹果）同样可用。
     """
     def _payload(ip: str) -> bytes:
-        return json.dumps({
-            "service": "DeviceShareHub-OnlineGallery",
-            "type": "beacon",
-            "v": 1,
-            "port": port,
-            "url": f"http://{ip}:{port}",
-            "ip": ip,
-            "ts": int(time.time() * 1000),
-        }, ensure_ascii=False).encode("utf-8")
+        return json.dumps(build_lan_beacon_payload(ip, port), ensure_ascii=False).encode("utf-8")
 
     def _loop():
         try:
