@@ -4223,14 +4223,15 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void renderHostSwitcherRows(LinearLayout listBox, List<OnlineGalleryClient.HostRecord> hosts, AlertDialog dialogRef) {
+    private void renderHostSwitcherRows(LinearLayout listBox, List<OnlineGalleryClient.HostRecord> hosts,
+                                        AlertDialog dialogRef, TextView countHintView) {
         listBox.removeAllViews();
         String pairedId = onlineClient.getPairedHostId();
         String activeUrl = onlineClient.resolveBaseUrl();
         if (hosts == null || hosts.isEmpty()) {
-            TextView empty = text("暂未发现其他电脑，可确认同一 Wi-Fi 后点「重测连接」或「手动输 IP」。", 12, false);
+            TextView empty = text("暂未发现其他电脑，可确认同一 Wi-Fi 后点右上「刷新」或右下「重新自动发现」。", 12, false);
             empty.setTextColor(ThemePalette.getTextMuted(this));
-            empty.setPadding(0, dp(8), 0, dp(8));
+            empty.setPadding(0, dp(10), 0, dp(10));
             listBox.addView(empty);
             return;
         }
@@ -4240,15 +4241,20 @@ public final class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(12), dp(10), dp(12), dp(10));
-            row.setBackground(round(isCurrent ? ThemePalette.getBrandLightBg(this) : ThemePalette.getPillBg(this), 12));
+            row.setPadding(dp(12), dp(11), dp(12), dp(11));
+            row.setBackground(round(isCurrent ? ThemePalette.getBrandLightBg(this) : ThemePalette.getPillBg(this), 14));
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
-            rowLp.setMargins(0, dp(6), 0, 0);
+            rowLp.setMargins(0, dp(8), 0, 0);
+
+            TextView dot = text("●", 11, true);
+            dot.setTextColor(host.online ? ThemePalette.getBrandLightText(this) : ThemePalette.getTextMuted(this));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(-2, -2);
+            dotLp.setMargins(0, 0, dp(8), 0);
+            row.addView(dot, dotLp);
 
             LinearLayout infoCol = new LinearLayout(this);
             infoCol.setOrientation(LinearLayout.VERTICAL);
-            String titleStr = "💻 " + (host.hostName.isEmpty() ? "在线相册电脑" : host.hostName)
-                    + (isCurrent ? "  [当前]" : "")
+            String titleStr = (host.hostName.isEmpty() ? "在线相册电脑" : host.hostName)
                     + (host.online ? " · 在线" : " · 离线");
             TextView tView = text(titleStr, 14, true);
             tView.setTextColor(isCurrent ? ThemePalette.getBrandLightText(this) : ThemePalette.getTextPrimary(this));
@@ -4260,16 +4266,36 @@ public final class MainActivity extends Activity {
 
             row.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            if (!isCurrent) {
-                Button removeBtn = smallButton("移除", false);
+            if (isCurrent) {
+                TextView badge = text("当前", 11, true);
+                badge.setTextColor(ThemePalette.getBrandLightText(this));
+                badge.setBackground(round(ThemePalette.getCardBg(this), 10));
+                badge.setPadding(dp(9), dp(4), dp(9), dp(4));
+                row.addView(badge);
+            } else {
+                TextView swBadge = text("切换", 11, true);
+                swBadge.setTextColor(ThemePalette.getTextPrimary(this));
+                swBadge.setBackground(round(ThemePalette.getCardBg(this), 10));
+                swBadge.setPadding(dp(9), dp(4), dp(9), dp(4));
+                LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(-2, -2);
+                swLp.setMargins(0, 0, dp(6), 0);
+                row.addView(swBadge, swLp);
+
+                Button removeBtn = smallButton("×", false);
                 removeBtn.setOnClickListener(v -> {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                     onlineClient.removeSavedHost(!host.hostId.isEmpty() ? host.hostId : host.url);
-                    renderHostSwitcherRows(listBox, onlineClient.getKnownHosts(), dialogRef);
+                    List<OnlineGalleryClient.HostRecord> updated = onlineClient.getKnownHosts();
+                    if (countHintView != null) {
+                        countHintView.setText("共发现 " + updated.size() + " 台电脑（权限各自独立）");
+                    }
+                    renderHostSwitcherRows(listBox, updated, dialogRef, countHintView);
                 });
-                row.addView(removeBtn, new LinearLayout.LayoutParams(-2, dp(32)));
+                row.addView(removeBtn, new LinearLayout.LayoutParams(dp(34), dp(30)));
             }
 
             row.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 if (dialogRef != null && dialogRef.isShowing()) dialogRef.dismiss();
                 switchToHostRecord(host);
             });
@@ -4278,34 +4304,50 @@ public final class MainActivity extends Activity {
     }
 
     private void showOnlineStatusOrConfigDialog() {
-        String modeStr = isOnlineMode ? "💻 电脑在线模式" : "📱 手机本地模式";
         String serverUrl = onlineClient.resolveBaseUrl();
         String pairedName = onlineClient.getPairedHostName();
         String pairedId = onlineClient.getPairedHostId();
-        String boundLabel = pairedId.isEmpty()
-                ? "未绑定（连接后自动 1:1 防串台）"
-                : ((pairedName.isEmpty() ? "电脑" : pairedName) + "（已防串台）");
+        boolean hasBound = !pairedId.isEmpty();
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(18), dp(10), dp(18), dp(8));
+        body.setPadding(dp(18), dp(8), dp(18), dp(8));
 
-        TextView summary = text("当前模式：" + modeStr
-                + "\n当前绑定：" + boundLabel
-                + "\n电脑服务：" + serverUrl
-                + "\n作品数量：" + onlineWorks.size() + " 套", 13, false);
-        summary.setTextColor(ThemePalette.getTextSecondary(this));
-        summary.setLineSpacing(dp(2), 1.15f);
-        body.addView(summary);
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.VERTICAL);
+        statusCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        statusCard.setBackground(round(ThemePalette.getPillBg(this), 12));
+        String headline = !isOnlineMode
+                ? "📱 当前在手机本地模式"
+                : (hasBound
+                        ? "● 已连接 " + (pairedName.isEmpty() ? "电脑" : pairedName) + " · " + onlineWorks.size() + " 套作品"
+                        : "○ 暂未绑定电脑（连接后自动防串台）");
+        TextView headTv = text(headline, 13, true);
+        headTv.setTextColor(ThemePalette.getTextPrimary(this));
+        statusCard.addView(headTv);
+        TextView subTv = text((serverUrl.isEmpty() ? "未检测到服务地址" : serverUrl) + " · 同网默认防串台", 11, false);
+        subTv.setTextColor(ThemePalette.getTextSecondary(this));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+        subLp.setMargins(0, dp(2), 0, 0);
+        statusCard.addView(subTv, subLp);
+        body.addView(statusCard);
 
-        TextView listHeader = text("局域网电脑切换（点击即切 · 同网默认防串台）", 13, true);
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hrLp = new LinearLayout.LayoutParams(-1, -2);
+        hrLp.setMargins(0, dp(14), 0, dp(2));
+
+        TextView listHeader = text("局域网电脑（自动发现）", 13, true);
         listHeader.setTextColor(ThemePalette.getTextPrimary(this));
-        LinearLayout.LayoutParams lhLp = new LinearLayout.LayoutParams(-1, -2);
-        lhLp.setMargins(0, dp(14), 0, dp(2));
-        body.addView(listHeader, lhLp);
+        headerRow.addView(listHeader, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView scanHint = text("正在扫描同一 Wi-Fi 下的在线电脑…", 11, false);
+        Button rescanBtn = smallButton("刷新", false);
+        headerRow.addView(rescanBtn, new LinearLayout.LayoutParams(-2, dp(30)));
+        body.addView(headerRow, hrLp);
+
+        TextView scanHint = text("正在自动搜索同一 Wi-Fi 下的电脑…", 11, false);
         scanHint.setTextColor(ThemePalette.getTextMuted(this));
         body.addView(scanHint);
 
@@ -4316,35 +4358,44 @@ public final class MainActivity extends Activity {
         scroll.addView(body);
 
         AlertDialog dialog = new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                .setTitle("切换电脑 / 在线相册连接")
+                .setTitle("切换电脑 / 连接状态")
                 .setView(scroll)
                 .setNegativeButton("关闭", null)
                 .setNeutralButton("手动输 IP", (d, w) -> showEditPcIpDialog())
-                .setPositiveButton("解锁绑定", (d, w) -> {
+                .setPositiveButton("重新自动发现", (d, w) -> {
                     onlineClient.unlockPairedHost();
                     clearOnlineUiForHostChange();
-                    toast("已解除绑定，正在重新搜索电脑…");
+                    toast("正在自动搜索局域网电脑…");
                     refreshOnlineWorks(true);
                 })
                 .create();
 
-        renderHostSwitcherRows(hostListBox, onlineClient.getKnownHosts(), dialog);
-        dialog.show();
+        Runnable runBeaconScan = () -> {
+            scanHint.setText("正在扫描同一 Wi-Fi 下的在线电脑…");
+            onlineClient.scanAllBeacons(1200L, new OnlineGalleryClient.Callback<List<OnlineGalleryClient.HostRecord>>() {
+                @Override
+                public void onSuccess(List<OnlineGalleryClient.HostRecord> hosts) {
+                    if (!dialog.isShowing() || isFinishing()) return;
+                    scanHint.setText("共发现 " + hosts.size() + " 台电脑（权限各自独立，点击即切）");
+                    renderHostSwitcherRows(hostListBox, hosts, dialog, scanHint);
+                }
 
-        onlineClient.scanAllBeacons(1200L, new OnlineGalleryClient.Callback<List<OnlineGalleryClient.HostRecord>>() {
-            @Override
-            public void onSuccess(List<OnlineGalleryClient.HostRecord> hosts) {
-                if (!dialog.isShowing() || isFinishing()) return;
-                scanHint.setText("共发现 " + hosts.size() + " 台电脑记录（每台电脑权限各自独立）");
-                renderHostSwitcherRows(hostListBox, hosts, dialog);
-            }
+                @Override
+                public void onError(Exception e) {
+                    if (!dialog.isShowing() || isFinishing()) return;
+                    scanHint.setText("扫描完成（显示已保存电脑列表）");
+                }
+            });
+        };
 
-            @Override
-            public void onError(Exception e) {
-                if (!dialog.isShowing() || isFinishing()) return;
-                scanHint.setText("扫描完成（显示已保存电脑列表）");
-            }
+        rescanBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            runBeaconScan.run();
         });
+
+        renderHostSwitcherRows(hostListBox, onlineClient.getKnownHosts(), dialog, scanHint);
+        dialog.show();
+        runBeaconScan.run();
     }
 
     private boolean autoDiscovering = false;
@@ -4653,8 +4704,8 @@ public final class MainActivity extends Activity {
         retryBtn.setOnClickListener(v -> refreshOnlineWorks(true));
         btnRow.addView(retryBtn, new LinearLayout.LayoutParams(-2, dp(38)));
 
-        Button setIpBtn = smallButton("修改电脑 IP", false);
-        setIpBtn.setOnClickListener(v -> showEditPcIpDialog());
+        Button setIpBtn = smallButton("切换 / 搜电脑", false);
+        setIpBtn.setOnClickListener(v -> showOnlineStatusOrConfigDialog());
         LinearLayout.LayoutParams ipParams = new LinearLayout.LayoutParams(-2, dp(38));
         ipParams.setMargins(dp(12), 0, 0, 0);
         btnRow.addView(setIpBtn, ipParams);

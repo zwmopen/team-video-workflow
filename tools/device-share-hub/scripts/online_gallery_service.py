@@ -10489,14 +10489,18 @@ def get_all_local_ips() -> List[str]:
 
 
 def get_broadcast_targets() -> List[str]:
-    """本机所有网段的广播地址 + 全局广播"""
-    targets = ["255.255.255.255"]
+    """本机实网段定向广播优先 + 全局广播（过滤 198.18.* 代理虚拟网卡与 169.254.* APIPA 地址）"""
+    targets = []
     for ip in get_all_local_ips():
+        if ip.startswith("198.18.") or ip.startswith("169.254."):
+            continue
         parts = ip.split(".")
         if len(parts) == 4:
             b = ".".join(parts[:3] + ["255"])
             if b not in targets:
                 targets.append(b)
+    if "255.255.255.255" not in targets:
+        targets.append("255.255.255.255")
     return targets
 
 

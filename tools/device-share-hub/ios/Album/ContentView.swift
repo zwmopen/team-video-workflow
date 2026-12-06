@@ -7495,14 +7495,24 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
         contentStack.addArrangedSubview(switcherCard)
 
         let switcherTitle = UILabel()
-        switcherTitle.text = "局域网电脑切换（支持多台绑定 · 防串台）"
+        switcherTitle.text = "局域网电脑（自动发现）"
         switcherTitle.font = .systemFont(ofSize: 15, weight: .semibold)
         switcherTitle.textColor = AppColors.text
-        switcherTitle.numberOfLines = 0
+        switcherTitle.numberOfLines = 1
         switcherTitle.translatesAutoresizingMaskIntoConstraints = false
         switcherCard.addSubview(switcherTitle)
 
-        switcherHintLabel.text = "正在扫描同一 Wi-Fi 下的在线电脑…"
+        let rescanHostsBtn = UIButton(type: .system)
+        rescanHostsBtn.setTitle("刷新", for: .normal)
+        rescanHostsBtn.setTitleColor(AppColors.brandLightText, for: .normal)
+        rescanHostsBtn.backgroundColor = AppColors.brandLightBg
+        rescanHostsBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        rescanHostsBtn.layer.cornerRadius = 8
+        rescanHostsBtn.translatesAutoresizingMaskIntoConstraints = false
+        rescanHostsBtn.addTarget(self, action: #selector(rescanHostsTapped), for: .touchUpInside)
+        switcherCard.addSubview(rescanHostsBtn)
+
+        switcherHintLabel.text = "正在自动搜索同一 Wi-Fi 下的在线电脑…"
         switcherHintLabel.font = .systemFont(ofSize: 12)
         switcherHintLabel.textColor = AppColors.secondaryText
         switcherHintLabel.numberOfLines = 0
@@ -7514,7 +7524,7 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
         hostsStack.translatesAutoresizingMaskIntoConstraints = false
         switcherCard.addSubview(hostsStack)
 
-        styleAction(unlockButton, title: "解锁当前绑定 · 自动搜索电脑", bg: AppColors.sharedBackground, fg: AppColors.text)
+        styleAction(unlockButton, title: "重新自动发现", bg: AppColors.sharedBackground, fg: AppColors.text)
         unlockButton.translatesAutoresizingMaskIntoConstraints = false
         unlockButton.addTarget(self, action: #selector(unlockHostTapped), for: .touchUpInside)
         switcherCard.addSubview(unlockButton)
@@ -7522,11 +7532,16 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
         NSLayoutConstraint.activate([
             switcherTitle.topAnchor.constraint(equalTo: switcherCard.topAnchor, constant: 14),
             switcherTitle.leadingAnchor.constraint(equalTo: switcherCard.leadingAnchor, constant: 14),
-            switcherTitle.trailingAnchor.constraint(equalTo: switcherCard.trailingAnchor, constant: -14),
+            switcherTitle.trailingAnchor.constraint(lessThanOrEqualTo: rescanHostsBtn.leadingAnchor, constant: -8),
+
+            rescanHostsBtn.centerYAnchor.constraint(equalTo: switcherTitle.centerYAnchor),
+            rescanHostsBtn.trailingAnchor.constraint(equalTo: switcherCard.trailingAnchor, constant: -14),
+            rescanHostsBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            rescanHostsBtn.heightAnchor.constraint(equalToConstant: 28),
 
             switcherHintLabel.topAnchor.constraint(equalTo: switcherTitle.bottomAnchor, constant: 4),
             switcherHintLabel.leadingAnchor.constraint(equalTo: switcherTitle.leadingAnchor),
-            switcherHintLabel.trailingAnchor.constraint(equalTo: switcherTitle.trailingAnchor),
+            switcherHintLabel.trailingAnchor.constraint(equalTo: switcherCard.trailingAnchor, constant: -14),
 
             hostsStack.topAnchor.constraint(equalTo: switcherHintLabel.bottomAnchor, constant: 10),
             hostsStack.leadingAnchor.constraint(equalTo: switcherTitle.leadingAnchor),
@@ -7723,9 +7738,21 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
         }
     }
 
+    @objc private func rescanHostsTapped() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        switcherHintLabel.text = "正在扫描同一 Wi-Fi 下的在线电脑…"
+        LanDiscovery.shared.probeAllBeacons(timeout: 1.2) { [weak self] _ in
+            guard let self = self else { return }
+            let list = OnlineGalleryClient.shared.knownHosts()
+            self.switcherHintLabel.text = "共发现 \(list.count) 台电脑（权限各自独立，点击即切）"
+            self.refreshHostRows()
+        }
+    }
+
     @objc private func hostRowTapped(_ sender: UIButton) {
         let idx = sender.tag
         guard idx >= 0, idx < displayedHosts.count else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let host = displayedHosts[idx]
         OnlineGalleryClient.shared.switchToHost(host)
         onSavedAndRefresh?()
@@ -7738,6 +7765,7 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
         let host = displayedHosts[idx]
         OnlineGalleryClient.shared.removeSavedHost(host.hostId.isEmpty ? host.url : host.hostId)
         refreshHostRows()
+        switcherHintLabel.text = "共发现 \(displayedHosts.count) 台电脑（权限各自独立，点击即切）"
     }
 
     @objc private func unlockHostTapped() {

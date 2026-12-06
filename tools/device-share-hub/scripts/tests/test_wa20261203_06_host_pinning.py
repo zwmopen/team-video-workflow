@@ -344,3 +344,17 @@ def test_banned_existing_device_access_request_triggers_popup_without_requiring_
                 assert saved_auth["android-banned-1"]["pending_count"] == 1
             finally:
                 server.shutdown()
+
+
+def test_get_broadcast_targets_filters_virtual_tun_and_apipa():
+    with patch.object(
+        svc,
+        "get_all_local_ips",
+        return_value=["192.168.10.226", "198.18.0.1", "169.254.71.102", "10.0.0.5"],
+    ):
+        targets = svc.get_broadcast_targets()
+        assert "198.18.0.255" not in targets
+        assert "169.254.71.255" not in targets
+        assert targets[0] == "192.168.10.255"
+        assert "10.0.0.255" in targets
+        assert targets[-1] == "255.255.255.255"

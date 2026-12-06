@@ -971,6 +971,7 @@ public final class OnlineGalleryClient {
         prefs.removeObject(forKey: Self.prefBeaconUrlKey)
         prefs.removeObject(forKey: Self.prefBeaconAtKey)
         prefs.removeObject(forKey: prefCustomUrlKey)
+        prefs.removeObject(forKey: Self.prefLastGoodKey)
         cachedBaseUrl = nil
         isUsingRemoteCatalog = false
         listRequestLock.lock()

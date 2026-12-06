@@ -541,6 +541,7 @@ public final class OnlineGalleryClient {
                 .remove("beaconPcServerUrl")
                 .remove("beaconPcServerAtMs")
                 .remove("customPcServerUrl")
+                .remove("lastGoodPcServerUrl")
                 .apply();
         this.cachedBaseUrl = null;
         this.lastAppliedWorksScanRevision = -1L;
