@@ -243,6 +243,8 @@ public final class RemoteRelayClient {
                 JSONObject body = new JSONObject();
                 body.put("deviceId", deviceId);
                 body.put("deviceName", deviceName);
+                body.put("purpose", "access_request");
+                body.put("requestId", java.util.UUID.randomUUID().toString());
                 body.put("signingPublicKey", identity.signingPublicJwk);
                 body.put("agreementPublicKey", identity.signingPublicJwk);
 

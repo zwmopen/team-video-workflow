@@ -72,6 +72,8 @@ struct RemoteRelayProfile {
             let body: [String: Any] = [
                 "deviceId": DeviceIdentity.id,
                 "deviceName": DeviceIdentity.name,
+                "purpose": "access_request",
+                "requestId": UUID().uuidString,
                 "signingPublicKey": signingKey,
                 "agreementPublicKey": agreementKey
             ]
@@ -93,6 +95,10 @@ struct RemoteRelayProfile {
                 }
                 if http.statusCode == 403, obj["code"] as? String == "approval_pending" {
                     DispatchQueue.main.async { completion(.success(false)) }
+                    return
+                }
+                if (200..<300).contains(http.statusCode), (obj["localApproved"] as? Bool) == true {
+                    DispatchQueue.main.async { completion(.success(true)) }
                     return
                 }
                 guard (200..<300).contains(http.statusCode),

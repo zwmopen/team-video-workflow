@@ -246,3 +246,101 @@ def test_windows_access_prompt_builder_and_result_actions(tmp_path: Path):
         assert denied_state["permission"] == "banned"
         assert denied_state["approved_at"] == 0
         assert denied_state["pending_count"] == 0
+
+
+def test_banned_existing_device_access_request_triggers_popup_without_requiring_request_id(tmp_path: Path):
+    lib_root = tmp_path / "library"
+    lib_root.mkdir(parents=True, exist_ok=True)
+    app_dir = tmp_path / "gallery_app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    auth_file = tmp_path / "authorized-devices.json"
+
+    class TestHandler(svc.OnlineGalleryHandler):
+        managed = {
+            "profile": "legacy",
+            "library_enabled": True,
+            "legacy_writes": True,
+            "access": "approval",
+            "processing": False,
+            "auto_live": False,
+        }
+
+        def _is_managed_lan_client(self):
+            return self.headers.get("X-Sim-Lan") == "1"
+
+        def _local_admin_request(self):
+            return self.headers.get("X-Sim-Lan") != "1"
+
+    TestHandler.scanner = svc.WorkScanner(
+        str(lib_root), library_profile="generic", enable_legacy_writes=True, enable_source_compare=False
+    )
+    TestHandler.scanner.scan(force=True)
+
+    priv = ec.generate_private_key(ec.SECP256R1())
+    jwk = jwk_from_public_key(priv.public_key())
+    jwk_hash = hashlib.sha256(json.dumps(jwk, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    notified = []
+
+    def fake_notify(device_id: str, device_name: str, client_ip: str, port: int, **kwargs) -> bool:
+        notified.append((device_id, device_name, client_ip, port))
+        return True
+
+    auth_file.write_text(
+        json.dumps(
+            {
+                "android-banned-1": {
+                    "device_name": "Xiaomi 15",
+                    "approval_key": jwk_hash,
+                    "approved_at": 0,
+                    "permission": "banned",
+                    "pending_count": 0,
+                    "signing_public_key": jwk,
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with (
+        patch.object(gallery_settings, "APP_DIR", app_dir),
+        patch.object(gallery_settings, "SETTINGS", app_dir / "settings.json"),
+        patch.object(svc, "AUTHORIZED_DEVICES_FILE", str(auth_file)),
+        patch.object(svc, "_notify_windows_access_request", side_effect=fake_notify),
+        patch.dict(os.environ, {"DSH_GALLERY_LOG_DIR": str(app_dir / "logs")}),
+    ):
+        gallery_settings.save_settings({"device_name": "主机A"})
+        with ThreadingHTTPServer(("127.0.0.1", 0), TestHandler) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                # 1) Silent enroll without requestId/purpose must NOT pop or increment pending_count
+                silent_raw = json.dumps({"deviceId": "android-banned-1", "deviceName": "Xiaomi 15", "signingPublicKey": jwk}).encode("utf-8")
+                try:
+                    urllib.request.urlopen(
+                        urllib.request.Request(base + "/api/online/remote-enroll", data=silent_raw, method="POST",
+                                               headers={"Host": "lan-client", "X-Sim-Lan": "1", "Content-Type": "application/json"}),
+                        timeout=5,
+                    )
+                    assert False
+                except urllib.error.HTTPError as err:
+                    assert err.code == 403
+                assert len(notified) == 0
+
+                # 2) Explicit purpose="access_request" (even without requestId) MUST pop and increment
+                req_raw = json.dumps({"deviceId": "android-banned-1", "deviceName": "Xiaomi 15", "purpose": "access_request", "signingPublicKey": jwk}).encode("utf-8")
+                try:
+                    urllib.request.urlopen(
+                        urllib.request.Request(base + "/api/online/remote-enroll", data=req_raw, method="POST",
+                                               headers={"Host": "lan-client", "X-Sim-Lan": "1", "Content-Type": "application/json"}),
+                        timeout=5,
+                    )
+                    assert False
+                except urllib.error.HTTPError as err:
+                    assert err.code == 403
+                assert len(notified) == 1 and notified[0][0] == "android-banned-1"
+                saved_auth = json.loads(auth_file.read_text(encoding="utf-8"))
+                assert saved_auth["android-banned-1"]["pending_count"] == 1
+            finally:
+                server.shutdown()

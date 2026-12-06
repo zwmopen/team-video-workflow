@@ -8091,6 +8091,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             try:
                 client_ip = self.client_address[0] if self.client_address else ""
                 req = json.loads(raw_body) if raw_body.strip() else {}
+                is_access_req = is_access_req or (str(req.get("purpose") or "").strip().lower() == "access_request")
                 device_id = str(req.get("deviceId") or "").strip()
                 device_name = str(req.get("deviceName") or "手机相册").strip()[:48]
                 request_id = str(req.get("requestId") or "").strip()[:64]
@@ -8128,7 +8129,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             "message": "设备签名密钥已变更（可能因重装升级），请在电脑「设备权限」页重新批准该设备",
                         })
                     perm = admin_console.normalize_permission(item)
-                    if item.get("approval_key") and perm == "banned" and (item.get("banned_at") or not request_id):
+                    if item.get("approval_key") and perm == "banned" and (item.get("banned_at") or not (request_id or is_access_req)):
                         return self.send_json(403, {"ok": False, "code": "device_banned",
                                                     "message": "该设备已被禁止访问电脑成品库"})
                     if not item.get("approval_key"):
@@ -8231,11 +8232,16 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         if clean_name and item.get("device_name") != clean_name:
                             item["device_name"] = clean_name
                             changed = True
-                        if perm == "banned" and request_id:
+                        if perm == "banned" and (request_id or is_access_req):
                             req_ids = list(item.get("request_ids") or [])
-                            if request_id not in req_ids:
-                                req_ids.append(request_id)
-                                item["request_ids"] = req_ids[-64:]
+                            should_record = True
+                            if request_id:
+                                if request_id in req_ids:
+                                    should_record = False
+                                else:
+                                    req_ids.append(request_id)
+                                    item["request_ids"] = req_ids[-64:]
+                            if should_record:
                                 item["pending_count"] = int(item.get("pending_count") or 0) + 1
                                 changed = True
                                 self._admin_event_log().record(
