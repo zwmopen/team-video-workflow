@@ -25,13 +25,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.rootViewController = UINavigationController(rootViewController: main)
         window.makeKeyAndVisible()
         self.window = window
-        if !Self.isRunningTests { incomingTransfer.start() }
+        if !Self.isRunningTests {
+            incomingTransfer.start()
+            UsbUiTestBridge.shared.start()
+        }
         return true
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         application.isIdleTimerDisabled = true
-        if !Self.isRunningTests { incomingTransfer.start() }
+        if !Self.isRunningTests {
+            incomingTransfer.start()
+            UsbUiTestBridge.shared.start()
+        }
         library.refresh(showConfirmation: false)
         cleanupTimer?.invalidate()
         cleanupTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in

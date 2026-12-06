@@ -30,8 +30,8 @@ targets:
         # via CFBundleDisplayName, avoiding IPA ZIP filename encoding failures.
         PRODUCT_NAME: Album
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CURRENT_PROJECT_VERSION: 287
-        MARKETING_VERSION: 0.9.19
+        CURRENT_PROJECT_VERSION: 288
+        MARKETING_VERSION: 0.9.20
         SWIFT_OBJC_BRIDGING_HEADER: Album/Album-Bridging-Header.h
         OTHER_LDFLAGS: "$(inherited) -lz -lc++ $(SRCROOT)/.image-processing-build/libimage_processing_core_$(PLATFORM_NAME).a"
     info:

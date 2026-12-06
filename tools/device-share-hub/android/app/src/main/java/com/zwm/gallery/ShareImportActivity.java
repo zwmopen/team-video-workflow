@@ -55,6 +55,9 @@ public final class ShareImportActivity extends Activity {
     private PeerDevice selectedPeer;
 
     private int step = STEP_PICK;
+    private String lastErrorMessage = "";
+    private String lastRenderedPeerSignature = "";
+    private int lastRenderedStep = -1;
     private View cardView;
     private FrameLayout contentArea;
     private ProgressBar progress;
@@ -69,13 +72,13 @@ public final class ShareImportActivity extends Activity {
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable refreshPeers = new Runnable() {
         @Override public void run() {
-            renderStep();
+            refreshStepIfNeeded();
             refreshHandler.postDelayed(this, 2000);
         }
     };
     private final BroadcastReceiver peerReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            renderStep();
+            refreshStepIfNeeded();
         }
     };
 
@@ -101,7 +104,7 @@ public final class ShareImportActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        renderStep();
+        refreshStepIfNeeded();
     }
 
     @Override protected void onStart() {
@@ -253,6 +256,32 @@ public final class ShareImportActivity extends Activity {
         return root;
     }
 
+    /** 仅在列表态且设备清单确实变化时才重建选人列表，避免定时刷新吞掉点击或抹掉失败提示。 */
+    private void refreshStepIfNeeded() {
+        if (finished || contentArea == null || step != STEP_PICK) return;
+        String currentSig = peerSignature(OnlineService.peers());
+        if (lastRenderedStep == STEP_PICK
+                && currentSig.equals(lastRenderedPeerSignature)
+                && contentArea.getChildCount() > 0) {
+            return;
+        }
+        renderStep();
+    }
+
+    static String peerSignature(List<PeerDevice> peers) {
+        if (peers == null || peers.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (PeerDevice peer : peers) {
+            if (peer == null) continue;
+            sb.append(peer.id).append('|')
+                    .append(peer.name).append('|')
+                    .append(peer.ip).append('|')
+                    .append(peer.port).append('|')
+                    .append(peer.isPc ? '1' : '0').append('\n');
+        }
+        return sb.toString();
+    }
+
     /** 根据当前 step 渲染内容区。 */
     private void renderStep() {
         if (contentArea == null || finished) return;
@@ -260,26 +289,36 @@ public final class ShareImportActivity extends Activity {
         switch (step) {
             case STEP_PICK:
             default:
+                lastRenderedStep = STEP_PICK;
                 progress.setVisibility(View.GONE);
-                status.setVisibility(View.GONE);
-                hint.setVisibility(View.VISIBLE);
-                contentArea.addView(buildPickView());
+                if (lastErrorMessage.isEmpty()) {
+                    status.setVisibility(View.GONE);
+                } else {
+                    status.setText(lastErrorMessage);
+                    status.setTextColor(ThemePalette.getDangerColor(this));
+                    status.setVisibility(View.VISIBLE);
+                }
+                List<PeerDevice> pickPeers = OnlineService.peers();
+                lastRenderedPeerSignature = peerSignature(pickPeers);
+                hint.setVisibility(pickPeers.isEmpty() ? View.VISIBLE : View.GONE);
+                contentArea.addView(buildPickView(pickPeers));
                 break;
             case STEP_CONFIRM:
+                lastRenderedStep = STEP_CONFIRM;
                 hint.setVisibility(View.GONE);
                 contentArea.addView(buildConfirmView());
                 break;
             case STEP_SENDING:
+                lastRenderedStep = STEP_SENDING;
                 hint.setVisibility(View.GONE);
                 contentArea.addView(buildSendingView());
                 break;
         }
     }
 
-    private View buildPickView() {
+    private View buildPickView(List<PeerDevice> peers) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        List<PeerDevice> peers = OnlineService.peers();
         // 兜底提示只在真的没设备时才出现，避免找到设备还问「未找到设备？」
         hint.setVisibility(peers.isEmpty() ? View.VISIBLE : View.GONE);
         if (peers.isEmpty()) {
@@ -377,6 +416,7 @@ public final class ShareImportActivity extends Activity {
         } else {
             row.setOnClickListener(v -> {
                 selectedPeer = peer;
+                lastErrorMessage = "";
                 step = STEP_CONFIRM;
                 renderStep();
             });
@@ -447,6 +487,7 @@ public final class ShareImportActivity extends Activity {
 
     private void startSend() {
         if (selectedPeer == null) return;
+        lastErrorMessage = "";
         step = STEP_SENDING;
         progress.setVisibility(View.VISIBLE);
         progress.setProgress(0);
@@ -479,12 +520,10 @@ public final class ShareImportActivity extends Activity {
                 String message = error.getMessage() == null ? "请检查两台设备的 Wi‑Fi" : error.getMessage();
                 OperationLog.add(this, "系统分享发送失败", selectedPeer.name + "：" + message);
                 runOnUiThread(() -> {
+                    lastErrorMessage = "发送失败：" + message;
+                    lastRenderedPeerSignature = "";
                     step = STEP_PICK;
                     renderStep();
-                    progress.setVisibility(View.GONE);
-                    status.setVisibility(View.VISIBLE);
-                    status.setText("发送失败：" + message);
-                    status.setTextColor(ThemePalette.getDangerColor(this));
                 });
             }
         });
