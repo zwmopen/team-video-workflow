@@ -36,4 +36,25 @@ public final class OnlineGalleryHostPinningTest {
 
         assertNull(OnlineGalleryClient.parseBeaconInfo("not-json"));
     }
+
+    @Test
+    public void mergeHostListsSupportsMultiHostAndRefreshesIpAndName() {
+        long now = 1_000_000L;
+        java.util.List<OnlineGalleryClient.HostRecord> saved = java.util.Arrays.asList(
+                new OnlineGalleryClient.HostRecord("host-a", "旧电脑A", "http://192.168.10.226:45835", now - 120_000L, false),
+                new OnlineGalleryClient.HostRecord("host-b", "电脑B", "http://192.168.10.88:45835", now - 5_000L, true)
+        );
+        java.util.List<OnlineGalleryClient.HostRecord> discovered = java.util.Arrays.asList(
+                new OnlineGalleryClient.HostRecord("host-a", "我的主机A", "http://192.168.10.229:45835", now - 1_000L, true),
+                new OnlineGalleryClient.HostRecord("host-c", "电脑C", "http://192.168.10.99:45835", now - 2_000L, true)
+        );
+        java.util.List<OnlineGalleryClient.HostRecord> merged = OnlineGalleryClient.mergeHostLists(saved, discovered, now);
+        assertEquals(3, merged.size());
+        assertEquals("host-a", merged.get(0).hostId);
+        assertEquals("我的主机A", merged.get(0).hostName);
+        assertEquals("http://192.168.10.229:45835", merged.get(0).url);
+        assertTrue(merged.get(0).online);
+        assertEquals("host-c", merged.get(1).hostId);
+        assertEquals("host-b", merged.get(2).hostId);
+    }
 }

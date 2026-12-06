@@ -132,5 +132,27 @@ final class OnlineGalleryClientRoutingTests: XCTestCase {
         let parsed = LanDiscovery.parseBeaconPayload(fromBeaconJSON: "{\"service\":\"DeviceShareHub-OnlineGallery\",\"url\":\"http://192.168.10.228:45835\",\"hostId\":\"host-a\",\"hostName\":\"ZWM-PC\"}")
         XCTAssertEqual(parsed?.hostId, "host-a")
         XCTAssertEqual(parsed?.hostName, "ZWM-PC")
+
+        let nowMs: Double = 1_000_000
+        let saved = [
+            OnlineGalleryClient.SavedPcHost(hostId: "host-a", hostName: "旧名字A", url: "http://192.168.10.226:45835", lastSeenMs: nowMs - 120_000),
+            OnlineGalleryClient.SavedPcHost(hostId: "host-b", hostName: "电脑B", url: "http://192.168.10.88:45835", lastSeenMs: nowMs - 5_000)
+        ]
+        let discovered = [
+            OnlineGalleryClient.SavedPcHost(hostId: "host-a", hostName: "我的主机A", url: "http://192.168.10.229:45835", lastSeenMs: nowMs - 1_000)
+        ]
+        let merged = OnlineGalleryClient.mergeHostLists(saved: saved, discovered: discovered, nowMs: nowMs)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].hostId, "host-a")
+        XCTAssertEqual(merged[0].hostName, "我的主机A")
+        XCTAssertEqual(merged[0].url, "http://192.168.10.229:45835")
+        XCTAssertTrue(merged[0].isOnline(at: nowMs))
+
+        client.switchToHost(OnlineGalleryClient.SavedPcHost(hostId: "host-b", hostName: "电脑B", url: "http://192.168.10.88:45835", lastSeenMs: nowMs))
+        XCTAssertEqual(client.pairedHostId, "host-b")
+        XCTAssertEqual(client.resolveBaseUrl(), "http://192.168.10.88:45835")
+
+        client.unlockPairedHost()
+        XCTAssertEqual(client.pairedHostId, "")
     }
 }

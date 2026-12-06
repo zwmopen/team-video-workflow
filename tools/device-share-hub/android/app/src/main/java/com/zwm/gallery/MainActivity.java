@@ -187,6 +187,7 @@ public final class MainActivity extends Activity {
     private LinearLayout statusRow;
     private TextView statusText;
     private boolean onlineNeedsApproval;
+    private boolean pendingApprovalPromptOnSwitch;
     private TextView liveStatusPill;
     private com.zwm.livecore.LiveQuickMenu liveQuickMenu;
     private LinearLayout collapsibleHeader;
@@ -857,18 +858,7 @@ public final class MainActivity extends Activity {
         statusText.setPadding(dp(6), dp(4), dp(4), dp(4));
         statusText.setOnClickListener(view -> {
             if (!isOnlineMode || !onlineNeedsApproval) return;
-            boolean paired = RemoteRelayProfile.isEnrolled(this);
-            new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                    .setTitle("电脑相册未授权")
-                    .setMessage(paired
-                            ? "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"
-                            : "连接电脑所在的 Wi-Fi，点「申请访问」。电脑批准后，再点一次即可连接。")
-                    .setNegativeButton("关闭", null)
-                    .setPositiveButton(paired ? "检查授权" : "申请访问", (dialog, which) -> {
-                        if (paired) refreshOnlineWorks(true);
-                        else requestAlbumAccess();
-                    })
-                    .show();
+            showApprovalRequestDialog();
         });
         statusText.setClickable(false);
 
@@ -1042,6 +1032,68 @@ public final class MainActivity extends Activity {
         quickParams.setMargins(0, 0, dp(22), dp(24));
         frame.addView(quickTrashButton, quickParams);
         return frame;
+    }
+
+    private void showApprovalRequestDialog() {
+        String hostLabel = onlineClient.getPairedHostName();
+        if (hostLabel.isEmpty()) hostLabel = onlineClient.resolveBaseUrl();
+        new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                .setTitle("电脑相册未授权")
+                .setMessage("尚未获得「" + hostLabel + "」的访问权限。\n\n"
+                        + "点击「申请权限」后，请在对应电脑的「设备权限」中点「允许」；"
+                        + "已授权过的电脑可随时切回直接读取。")
+                .setNegativeButton("切换电脑", (dialog, which) -> showOnlineStatusOrConfigDialog())
+                .setNeutralButton("检查授权", (dialog, which) -> refreshOnlineWorks(true))
+                .setPositiveButton("申请权限", (dialog, which) -> requestAlbumAccess())
+                .show();
+    }
+
+    private void renderOnlineApprovalCard() {
+        if (worksContainer == null) return;
+        worksContainer.removeAllViews();
+        scannedCountText.setText("0");
+        String hostLabel = onlineClient.getPairedHostName();
+        if (hostLabel.isEmpty()) hostLabel = onlineClient.resolveBaseUrl();
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(22), dp(18), dp(22));
+        card.setBackground(round(ThemePalette.getCardBg(this), 16));
+        card.setGravity(Gravity.CENTER);
+
+        TextView title = text("尚未获得「" + hostLabel + "」访问权限", 16, true);
+        title.setTextColor(ThemePalette.getTextPrimary(this));
+        card.addView(title);
+
+        TextView hint = text("手机与电脑权限各自独立，点击下方「申请权限」后，在电脑端「设备权限」点击允许即可加载预览图。", 13, false);
+        hint.setTextColor(ThemePalette.getTextSecondary(this));
+        hint.setLineSpacing(dp(3), 1.15f);
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, -2);
+        hintParams.setMargins(0, dp(10), 0, dp(16));
+        card.addView(hint, hintParams);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER);
+
+        Button reqBtn = smallButton("申请权限", true);
+        reqBtn.setOnClickListener(v -> requestAlbumAccess());
+        btnRow.addView(reqBtn, new LinearLayout.LayoutParams(-2, dp(38)));
+
+        Button checkBtn = smallButton("检查授权", false);
+        checkBtn.setOnClickListener(v -> refreshOnlineWorks(true));
+        LinearLayout.LayoutParams checkParams = new LinearLayout.LayoutParams(-2, dp(38));
+        checkParams.setMargins(dp(10), 0, 0, 0);
+        btnRow.addView(checkBtn, checkParams);
+
+        Button switchBtn = smallButton("切换电脑", false);
+        switchBtn.setOnClickListener(v -> showOnlineStatusOrConfigDialog());
+        LinearLayout.LayoutParams swParams = new LinearLayout.LayoutParams(-2, dp(38));
+        swParams.setMargins(dp(10), 0, 0, 0);
+        btnRow.addView(switchBtn, swParams);
+
+        card.addView(btnRow);
+        worksContainer.addView(card, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void requestAlbumAccess() {
@@ -4144,37 +4196,149 @@ public final class MainActivity extends Activity {
         return (hour / 24) + " 天前";
     }
 
+    private void switchToHostRecord(OnlineGalleryClient.HostRecord host) {
+        if (host == null || host.url.isEmpty()) return;
+        onlineClient.switchToHost(host.hostId, host.hostName, host.url);
+        onlineWorks.clear();
+        lastCategoriesResult = null;
+        onlineListFromSnapshot = false;
+        onlineSnapshotAtMs = 0L;
+        onlineNeedsApproval = false;
+        pendingApprovalPromptOnSwitch = true;
+        if (!isOnlineMode) {
+            selectSourceMode(SOURCE_ONLINE);
+        } else {
+            worksContainer.removeAllViews();
+            scannedCountText.setText("0");
+            statusText.setText("◌ 正在切换至 " + (host.hostName.isEmpty() ? host.url : host.hostName));
+            refreshOnlineWorks(true);
+        }
+    }
+
+    private void renderHostSwitcherRows(LinearLayout listBox, List<OnlineGalleryClient.HostRecord> hosts, AlertDialog dialogRef) {
+        listBox.removeAllViews();
+        String pairedId = onlineClient.getPairedHostId();
+        String activeUrl = onlineClient.resolveBaseUrl();
+        if (hosts == null || hosts.isEmpty()) {
+            TextView empty = text("暂未发现其他电脑，可确认同一 Wi-Fi 后点「重测连接」或「手动输 IP」。", 12, false);
+            empty.setTextColor(ThemePalette.getTextMuted(this));
+            empty.setPadding(0, dp(8), 0, dp(8));
+            listBox.addView(empty);
+            return;
+        }
+        for (OnlineGalleryClient.HostRecord host : hosts) {
+            boolean isCurrent = (!pairedId.isEmpty() && pairedId.equals(host.hostId))
+                    || (pairedId.isEmpty() && activeUrl.equals(host.url));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(round(isCurrent ? ThemePalette.getBrandLightBg(this) : ThemePalette.getPillBg(this), 12));
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            rowLp.setMargins(0, dp(6), 0, 0);
+
+            LinearLayout infoCol = new LinearLayout(this);
+            infoCol.setOrientation(LinearLayout.VERTICAL);
+            String titleStr = "💻 " + (host.hostName.isEmpty() ? "在线相册电脑" : host.hostName)
+                    + (isCurrent ? "  [当前]" : "")
+                    + (host.online ? " · 在线" : " · 离线");
+            TextView tView = text(titleStr, 14, true);
+            tView.setTextColor(isCurrent ? ThemePalette.getBrandLightText(this) : ThemePalette.getTextPrimary(this));
+            infoCol.addView(tView);
+
+            TextView uView = text(host.url, 11, false);
+            uView.setTextColor(ThemePalette.getTextSecondary(this));
+            infoCol.addView(uView);
+
+            row.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            if (!isCurrent) {
+                Button removeBtn = smallButton("移除", false);
+                removeBtn.setOnClickListener(v -> {
+                    onlineClient.removeSavedHost(!host.hostId.isEmpty() ? host.hostId : host.url);
+                    renderHostSwitcherRows(listBox, onlineClient.getKnownHosts(), dialogRef);
+                });
+                row.addView(removeBtn, new LinearLayout.LayoutParams(-2, dp(32)));
+            }
+
+            row.setOnClickListener(v -> {
+                if (dialogRef != null && dialogRef.isShowing()) dialogRef.dismiss();
+                switchToHostRecord(host);
+            });
+            listBox.addView(row, rowLp);
+        }
+    }
+
     private void showOnlineStatusOrConfigDialog() {
         String modeStr = isOnlineMode ? "💻 电脑在线模式" : "📱 手机本地模式";
         String serverUrl = onlineClient.resolveBaseUrl();
-        int count = onlineWorks.size();
-        String age = snapshotAgeText();
-        String snapLine = age != null ? "\n本地快照：" + age + "（离线也能秒开）" : "";
-        new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
-                .setTitle("在线相册网络状态")
-                .setMessage("当前状态：" + modeStr + "\n电脑服务：" + serverUrl + "\n在线作品缓存：" + count + " 套" + snapLine + "\n\n提示：点击小图标可直接在手机与电脑之间秒切。")
-                .setNegativeButton("关闭", null)
-                .setNeutralButton("修改电脑 IP", (dialog, which) -> showEditPcIpDialog())
-                .setPositiveButton("重测连接", (dialog, which) -> {
-                    toast("正在探测电脑相册服务…");
-                    onlineClient.checkConnection(new OnlineGalleryClient.Callback<Boolean>() {
-                        @Override
-                        public void onSuccess(Boolean ok) {
-                            if (ok) {
-                                toast("✅ 电脑相册连接正常！");
-                                if (isOnlineMode) refreshOnlineWorks(true);
-                            } else {
-                                toast("⚠️ 电脑端口响应异常");
-                            }
-                        }
+        String pairedName = onlineClient.getPairedHostName();
+        String pairedId = onlineClient.getPairedHostId();
+        String boundLabel = pairedId.isEmpty()
+                ? "未绑定（连接后自动 1:1 防串台）"
+                : ((pairedName.isEmpty() ? "电脑" : pairedName) + "（已防串台）");
 
-                        @Override
-                        public void onError(Exception error) {
-                            toast("❌ " + OnlineGalleryClient.userFacingErrorMessage(error));
-                        }
-                    });
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18), dp(10), dp(18), dp(8));
+
+        TextView summary = text("当前模式：" + modeStr
+                + "\n当前绑定：" + boundLabel
+                + "\n电脑服务：" + serverUrl
+                + "\n作品数量：" + onlineWorks.size() + " 套", 13, false);
+        summary.setTextColor(ThemePalette.getTextSecondary(this));
+        summary.setLineSpacing(dp(2), 1.15f);
+        body.addView(summary);
+
+        TextView listHeader = text("局域网电脑切换（点击即切 · 同网默认防串台）", 13, true);
+        listHeader.setTextColor(ThemePalette.getTextPrimary(this));
+        LinearLayout.LayoutParams lhLp = new LinearLayout.LayoutParams(-1, -2);
+        lhLp.setMargins(0, dp(14), 0, dp(2));
+        body.addView(listHeader, lhLp);
+
+        TextView scanHint = text("正在扫描同一 Wi-Fi 下的在线电脑…", 11, false);
+        scanHint.setTextColor(ThemePalette.getTextMuted(this));
+        body.addView(scanHint);
+
+        LinearLayout hostListBox = new LinearLayout(this);
+        hostListBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(hostListBox, new LinearLayout.LayoutParams(-1, -2));
+
+        scroll.addView(body);
+
+        AlertDialog dialog = new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
+                .setTitle("切换电脑 / 在线相册连接")
+                .setView(scroll)
+                .setNegativeButton("关闭", null)
+                .setNeutralButton("手动输 IP", (d, w) -> showEditPcIpDialog())
+                .setPositiveButton("解锁绑定", (d, w) -> {
+                    onlineClient.unlockPairedHost();
+                    onlineWorks.clear();
+                    lastCategoriesResult = null;
+                    onlineListFromSnapshot = false;
+                    toast("已解除绑定，正在重新搜索电脑…");
+                    refreshOnlineWorks(true);
                 })
-                .show();
+                .create();
+
+        renderHostSwitcherRows(hostListBox, onlineClient.getKnownHosts(), dialog);
+        dialog.show();
+
+        onlineClient.scanAllBeacons(1200L, new OnlineGalleryClient.Callback<List<OnlineGalleryClient.HostRecord>>() {
+            @Override
+            public void onSuccess(List<OnlineGalleryClient.HostRecord> hosts) {
+                if (!dialog.isShowing() || isFinishing()) return;
+                scanHint.setText("共发现 " + hosts.size() + " 台电脑记录（每台电脑权限各自独立）");
+                renderHostSwitcherRows(hostListBox, hosts, dialog);
+            }
+
+            @Override
+            public void onError(Exception e) {
+                if (!dialog.isShowing() || isFinishing()) return;
+                scanHint.setText("扫描完成（显示已保存电脑列表）");
+            }
+        });
     }
 
     private boolean autoDiscovering = false;
@@ -4326,11 +4490,20 @@ public final class MainActivity extends Activity {
                 if (!isOnlineMode) return;
                 if (OnlineGalleryClient.isApprovalRequired(error)) {
                     onlineNeedsApproval = true;
-                    statusText.setText("○ 设备未授权 · 查看");
-                    statusText.setContentDescription("设备未授权，点按查看授权步骤");
+                    boolean shouldPopPrompt = pendingApprovalPromptOnSwitch;
+                    pendingApprovalPromptOnSwitch = false;
+                    onlineWorks.clear();
+                    lastCategoriesResult = null;
+                    onlineListFromSnapshot = false;
+                    OnlineListCache.clear(MainActivity.this);
+                    statusText.setText("○ 设备未授权 · 点击申请");
+                    statusText.setContentDescription("设备未授权，点按申请访问权限");
                     statusText.setClickable(true);
-                    finishVisibleRefresh(onlineWorks.isEmpty() ? "设备未授权，请在电脑相册批准"
-                            : "设备未授权 · 正在查看本地快照");
+                    finishVisibleRefresh("设备未授权，请申请访问权限");
+                    renderOnlineApprovalCard();
+                    if (shouldPopPrompt && !isFinishing()) {
+                        showApprovalRequestDialog();
+                    }
                     return;
                 }
                 if (!onlineWorks.isEmpty()) {
@@ -9358,6 +9531,10 @@ public final class MainActivity extends Activity {
                         String url = normalizePcAddress(raw);
                         // 走「手工指定」通道：明确表达意图，不会被自动信标悄悄改掉
                         onlineClient.setManualBaseUrl(url);
+                        onlineWorks.clear();
+                        lastCategoriesResult = null;
+                        onlineListFromSnapshot = false;
+                        pendingApprovalPromptOnSwitch = true;
                         DiagnosticLog.write(this, "online_manual_address", url);
                         toast("已设置电脑地址: " + url);
                         refreshOnlineWorks(true);

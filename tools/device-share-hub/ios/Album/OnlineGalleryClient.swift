@@ -383,6 +383,7 @@ public final class OnlineGalleryClient {
     static let prefLastGoodKey = "lastGoodPcServerUrl"
     static let prefPairedHostIdKey = "pairedPcHostId"
     static let prefPairedHostNameKey = "pairedPcHostName"
+    static let prefSavedHostsKey = "savedPcHostsJson"
     /// 信标地址保鲜期：超过该时长视为陈旧
     static let beaconFreshMs: Double = 5 * 60 * 1000
     private var cachedBaseUrl: String?
@@ -409,6 +410,7 @@ public final class OnlineGalleryClient {
     private var latestWorksRequestID: UInt64 = 0
     private var lastAppliedWorksScanRevision: Int = -1
     private var lastObservedServerScanRevision: Int = -1
+    private var discoveredHosts: [String: SavedPcHost] = [:]
     public private(set) var isUsingRemoteCatalog: Bool = false
     private var lastRemoteCategoriesResult: OnlineCategoriesResult?
     // Cache reads and UIImage decoding must stay off the main thread during list rendering.
@@ -817,6 +819,163 @@ public final class OnlineGalleryClient {
         return true
     }
 
+    public struct SavedPcHost: Codable, Equatable {
+        public let hostId: String
+        public let hostName: String
+        public let url: String
+        public let lastSeenMs: Double
+
+        public init(hostId: String, hostName: String, url: String, lastSeenMs: Double) {
+            self.hostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.hostName = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.lastSeenMs = lastSeenMs
+        }
+
+        public func isOnline(at nowMs: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+            lastSeenMs > 0 && (nowMs - lastSeenMs) <= 60_000
+        }
+    }
+
+    public static func mergeHostLists(saved: [SavedPcHost], discovered: [SavedPcHost],
+                                      nowMs: Double = Date().timeIntervalSince1970 * 1000) -> [SavedPcHost] {
+        var map: [String: SavedPcHost] = [:]
+        var order: [String] = []
+        for item in saved where !item.url.isEmpty {
+            let key = item.hostId.isEmpty ? item.url : item.hostId
+            if map[key] == nil { order.append(key) }
+            map[key] = item
+        }
+        for inc in discovered where !inc.url.isEmpty {
+            var key = inc.hostId.isEmpty ? inc.url : inc.hostId
+            var prev = map[key]
+            if prev == nil && !inc.hostId.isEmpty {
+                if let urlKey = order.first(where: { map[$0]?.hostId.isEmpty == true && map[$0]?.url == inc.url }) {
+                    prev = map.removeValue(forKey: urlKey)
+                    order.removeAll { $0 == urlKey }
+                }
+            }
+            let seen = max(prev?.lastSeenMs ?? 0, inc.lastSeenMs)
+            let name = !inc.hostName.isEmpty ? inc.hostName : (prev?.hostName ?? "")
+            let hid = !inc.hostId.isEmpty ? inc.hostId : (prev?.hostId ?? "")
+            key = hid.isEmpty ? inc.url : hid
+            if map[key] == nil { order.append(key) }
+            map[key] = SavedPcHost(hostId: hid, hostName: name, url: inc.url, lastSeenMs: seen)
+        }
+        return order.compactMap { map[$0] }.sorted { a, b in
+            let aOn = a.isOnline(at: nowMs)
+            let bOn = b.isOnline(at: nowMs)
+            if aOn != bOn { return aOn }
+            return a.lastSeenMs > b.lastSeenMs
+        }
+    }
+
+    private func loadSavedHosts() -> [SavedPcHost] {
+        guard let raw = prefs.string(forKey: Self.prefSavedHostsKey),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([SavedPcHost].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private func persistSavedHosts(_ hosts: [SavedPcHost]) {
+        guard let data = try? JSONEncoder().encode(hosts),
+              let str = String(data: data, encoding: .utf8) else { return }
+        prefs.set(str, forKey: Self.prefSavedHostsKey)
+    }
+
+    public func upsertSavedHost(hostId: String, hostName: String, url: String,
+                                nowMs: Double = Date().timeIntervalSince1970 * 1000) {
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty, !Self.isLoopback(cleanUrl) else { return }
+        stateLock.lock()
+        let entry = SavedPcHost(hostId: hostId, hostName: hostName, url: cleanUrl, lastSeenMs: nowMs)
+        var merged = Self.mergeHostLists(saved: loadSavedHosts(), discovered: [entry], nowMs: nowMs)
+        if merged.count > 16 { merged = Array(merged.prefix(16)) }
+        persistSavedHosts(merged)
+        stateLock.unlock()
+    }
+
+    public func recordDiscoveredHost(_ payload: LanDiscovery.BeaconPayload) {
+        let cleanUrl = payload.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty, !Self.isLoopback(cleanUrl) else { return }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let entry = SavedPcHost(hostId: payload.hostId, hostName: payload.hostName, url: cleanUrl, lastSeenMs: nowMs)
+        let key = payload.hostId.isEmpty ? cleanUrl : payload.hostId
+        stateLock.lock()
+        discoveredHosts[key] = entry
+        let saved = loadSavedHosts()
+        if saved.contains(where: { (!entry.hostId.isEmpty && $0.hostId == entry.hostId) || $0.url == cleanUrl }) {
+            let merged = Self.mergeHostLists(saved: saved, discovered: [entry], nowMs: nowMs)
+            persistSavedHosts(merged)
+        }
+        stateLock.unlock()
+    }
+
+    public func knownHosts(nowMs: Double = Date().timeIntervalSince1970 * 1000) -> [SavedPcHost] {
+        stateLock.lock()
+        let saved = loadSavedHosts()
+        let disc = Array(discoveredHosts.values)
+        stateLock.unlock()
+        return Self.mergeHostLists(saved: saved, discovered: disc, nowMs: nowMs)
+    }
+
+    public func removeSavedHost(_ hostIdOrUrl: String) {
+        let target = hostIdOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        stateLock.lock()
+        let kept = loadSavedHosts().filter { $0.hostId != target && $0.url != target }
+        persistSavedHosts(kept)
+        for (k, v) in discoveredHosts where k == target || v.hostId == target || v.url == target {
+            discoveredHosts.removeValue(forKey: k)
+        }
+        stateLock.unlock()
+        if target == pairedHostId || target == resolveBaseUrl() {
+            unlockPairedHost()
+        }
+    }
+
+    public func switchToHost(_ host: SavedPcHost) {
+        let cleanUrl = host.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else { return }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        prefs.removeObject(forKey: Self.prefManualUrlKey)
+        prefs.set(cleanUrl, forKey: prefCustomUrlKey)
+        prefs.set(cleanUrl, forKey: Self.prefLastGoodKey)
+        prefs.set(cleanUrl, forKey: Self.prefBeaconUrlKey)
+        prefs.set(nowMs, forKey: Self.prefBeaconAtKey)
+        if !host.hostId.isEmpty {
+            setPairedHost(host.hostId, name: host.hostName)
+        } else {
+            clearPairedHost()
+        }
+        cachedBaseUrl = cleanUrl
+        isUsingRemoteCatalog = false
+        listRequestLock.lock()
+        lastAppliedWorksScanRevision = -1
+        lastObservedServerScanRevision = -1
+        listRequestLock.unlock()
+        OnlineListCache.clear()
+        upsertSavedHost(hostId: host.hostId, hostName: host.hostName, url: cleanUrl, nowMs: nowMs)
+        markLanHealthy()
+    }
+
+    public func unlockPairedHost() {
+        clearPairedHost()
+        prefs.removeObject(forKey: Self.prefManualUrlKey)
+        prefs.removeObject(forKey: Self.prefBeaconUrlKey)
+        prefs.removeObject(forKey: Self.prefBeaconAtKey)
+        prefs.removeObject(forKey: prefCustomUrlKey)
+        cachedBaseUrl = nil
+        isUsingRemoteCatalog = false
+        listRequestLock.lock()
+        lastAppliedWorksScanRevision = -1
+        lastObservedServerScanRevision = -1
+        listRequestLock.unlock()
+        OnlineListCache.clear()
+    }
+
     /// 局域网主动发现（UDP 信标 / /api/online/status 验真 / 候选回退命中）的电脑地址：
     /// 同步写入 custom / lastGood / beacon，并在已失效时清掉过期的手填地址，避免换网段后旧 IP 永久卡死。
     public func applyDiscoveredBaseUrl(_ urlString: String, hostId: String? = nil, hostName: String? = nil) {
@@ -824,8 +983,15 @@ public final class OnlineGalleryClient {
         guard !trimmed.isEmpty, !Self.isLoopback(trimmed) else { return }
         let currentPaired = pairedHostId
         guard Self.shouldAcceptBeaconHost(pairedHostId: currentPaired, incomingHostId: hostId) else { return }
-        if currentPaired.isEmpty, let incoming = hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !incoming.isEmpty {
-            setPairedHost(incoming, name: hostName)
+        let cleanHostId = (hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHostName = (hostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if currentPaired.isEmpty, !cleanHostId.isEmpty {
+            setPairedHost(cleanHostId, name: cleanHostName)
+        } else if !currentPaired.isEmpty && currentPaired == cleanHostId && !cleanHostName.isEmpty && cleanHostName != pairedHostName {
+            setPairedHost(currentPaired, name: cleanHostName)
+        }
+        if !cleanHostId.isEmpty || !cleanHostName.isEmpty {
+            upsertSavedHost(hostId: cleanHostId, hostName: cleanHostName, url: trimmed)
         }
         if let manual = prefs.string(forKey: Self.prefManualUrlKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !manual.isEmpty, manual != trimmed {
@@ -845,6 +1011,7 @@ public final class OnlineGalleryClient {
         let prevManual = (prefs.string(forKey: Self.prefManualUrlKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed != prevManual {
             clearPairedHost()
+            OnlineListCache.clear()
         }
         if trimmed.isEmpty {
             prefs.removeObject(forKey: Self.prefManualUrlKey)
@@ -1146,9 +1313,17 @@ public final class OnlineGalleryClient {
             }
             if let self = self,
                let incomingHostId = (json["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !incomingHostId.isEmpty,
-               self.pairedHostId.isEmpty {
-                self.setPairedHost(incomingHostId, name: json["hostName"] as? String)
+               !incomingHostId.isEmpty {
+                let incomingHostName = (json["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if self.pairedHostId.isEmpty {
+                    self.setPairedHost(incomingHostId, name: incomingHostName)
+                    self.upsertSavedHost(hostId: incomingHostId, hostName: incomingHostName, url: baseUrl)
+                } else if self.pairedHostId == incomingHostId {
+                    if !incomingHostName.isEmpty && incomingHostName != self.pairedHostName {
+                        self.setPairedHost(incomingHostId, name: incomingHostName)
+                    }
+                    self.upsertSavedHost(hostId: incomingHostId, hostName: incomingHostName, url: baseUrl)
+                }
             }
             if let vs = json["viewState"] as? [String: Any] {
                 self?.consumeRemoteViewState(vs)

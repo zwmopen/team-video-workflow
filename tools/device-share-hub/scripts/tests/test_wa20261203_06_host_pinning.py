@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Regression tests for WA-20261203-06: same-LAN hostId & hostName in beacon & /api/online/status."""
+"""Regression tests for WA-20261203-06: custom hostName, multi-host pinning & access alert."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import socket
 import sys
 import threading
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric import ec
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
@@ -18,24 +21,26 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import gallery_settings  # noqa: E402
 import online_gallery_service as svc  # noqa: E402
+from remote_catalog_bridge import jwk_from_public_key  # noqa: E402
 
 
-def test_build_lan_beacon_payload_includes_host_id_and_name(tmp_path: Path):
+def test_build_lan_beacon_payload_uses_custom_device_name(tmp_path: Path):
     app_dir = tmp_path / "gallery_app"
     app_dir.mkdir(parents=True, exist_ok=True)
     with (
         patch.object(gallery_settings, "APP_DIR", app_dir),
         patch.object(gallery_settings, "SETTINGS", app_dir / "settings.json"),
     ):
+        gallery_settings.save_settings({"device_name": "团建主力主机A"})
         host_id = gallery_settings.get_host_id()
         payload = svc.build_lan_beacon_payload("192.168.10.226", 45835)
         assert payload["service"] == "DeviceShareHub-OnlineGallery"
         assert payload["url"] == "http://192.168.10.226:45835"
         assert payload["hostId"] == host_id and len(host_id) >= 8
-        assert payload["hostName"] == socket.gethostname()
+        assert payload["hostName"] == "团建主力主机A"
 
 
-def test_online_status_returns_host_id_and_name_for_managed_and_local_clients(tmp_path: Path):
+def test_online_status_returns_custom_host_name_for_managed_and_local_clients(tmp_path: Path):
     lib_root = tmp_path / "library"
     lib_root.mkdir(parents=True, exist_ok=True)
     app_dir = tmp_path / "gallery_app"
@@ -69,13 +74,14 @@ def test_online_status_returns_host_id_and_name_for_managed_and_local_clients(tm
         patch.object(svc, "AUTHORIZED_DEVICES_FILE", str(auth_file)),
         patch.dict(os.environ, {"DSH_GALLERY_LOG_DIR": str(app_dir / "logs")}),
     ):
+        gallery_settings.save_settings({"device_name": "我的工作电脑A"})
         expected_host_id = gallery_settings.get_host_id()
         with ThreadingHTTPServer(("127.0.0.1", 0), TestHandler) as server:
             t = threading.Thread(target=server.serve_forever, daemon=True)
             t.start()
             base = f"http://127.0.0.1:{server.server_port}"
             try:
-                # 1) Managed LAN client path (line 5610)
+                # 1) Managed LAN client path
                 req_lan = urllib.request.Request(
                     base + "/api/online/status",
                     headers={"Host": "lan-client", "X-Sim-Lan": "1"},
@@ -84,14 +90,94 @@ def test_online_status_returns_host_id_and_name_for_managed_and_local_clients(tm
                     body_lan = json.loads(resp.read().decode("utf-8"))
                 assert body_lan["ok"] is True
                 assert body_lan["hostId"] == expected_host_id
-                assert body_lan["hostName"] == socket.gethostname()
+                assert body_lan["hostName"] == "我的工作电脑A"
 
-                # 2) Full status path (line 6281)
+                # 2) Full status path
                 req_local = urllib.request.Request(base + "/api/online/status")
                 with urllib.request.urlopen(req_local, timeout=5) as resp:
                     body_local = json.loads(resp.read().decode("utf-8"))
                 assert body_local["ok"] is True
                 assert body_local["hostId"] == expected_host_id
-                assert body_local["hostName"] == socket.gethostname()
+                assert body_local["hostName"] == "我的工作电脑A"
+            finally:
+                server.shutdown()
+
+
+def test_access_notify_cooldown_and_remote_enroll_triggers_alert(tmp_path: Path):
+    svc._ACCESS_NOTIFY_COOLDOWN.clear()
+    assert svc._should_emit_access_notify("dev-1", now=100.0) is True
+    assert svc._should_emit_access_notify("dev-1", now=110.0) is False
+    assert svc._should_emit_access_notify("dev-1", now=131.0) is True
+    assert svc._should_emit_access_notify("dev-2", now=110.0) is True
+
+    lib_root = tmp_path / "library"
+    lib_root.mkdir(parents=True, exist_ok=True)
+    app_dir = tmp_path / "gallery_app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    auth_file = tmp_path / "authorized-devices.json"
+
+    class TestHandler(svc.OnlineGalleryHandler):
+        managed = {
+            "profile": "legacy",
+            "library_enabled": True,
+            "legacy_writes": True,
+            "access": "approval",
+            "processing": False,
+            "auto_live": False,
+        }
+
+        def _is_managed_lan_client(self):
+            return self.headers.get("X-Sim-Lan") == "1"
+
+        def _local_admin_request(self):
+            return self.headers.get("X-Sim-Lan") != "1"
+
+    TestHandler.scanner = svc.WorkScanner(
+        str(lib_root), library_profile="generic", enable_legacy_writes=True, enable_source_compare=False
+    )
+    TestHandler.scanner.scan(force=True)
+
+    priv = ec.generate_private_key(ec.SECP256R1())
+    jwk = jwk_from_public_key(priv.public_key())
+    notified = []
+
+    def fake_notify(device_id: str, device_name: str, client_ip: str, port: int) -> bool:
+        notified.append((device_id, device_name, client_ip, port))
+        return True
+
+    with (
+        patch.object(gallery_settings, "APP_DIR", app_dir),
+        patch.object(gallery_settings, "SETTINGS", app_dir / "settings.json"),
+        patch.object(svc, "AUTHORIZED_DEVICES_FILE", str(auth_file)),
+        patch.object(svc, "_notify_windows_access_request", side_effect=fake_notify),
+        patch.dict(os.environ, {"DSH_GALLERY_LOG_DIR": str(app_dir / "logs")}),
+    ):
+        gallery_settings.save_settings({"device_name": "电脑B"})
+        with ThreadingHTTPServer(("127.0.0.1", 0), TestHandler) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                raw = json.dumps({
+                    "deviceId": "xiaomi-15-test",
+                    "deviceName": "Xiaomi 15",
+                    "publicKey": jwk,
+                    "signingPublicKey": jwk,
+                    "requestId": "req-001",
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    base + "/api/online/remote-enroll",
+                    data=raw,
+                    method="POST",
+                    headers={"Host": "lan-client", "X-Sim-Lan": "1", "Content-Type": "application/json"},
+                )
+                try:
+                    urllib.request.urlopen(req, timeout=5)
+                    assert False, "Expected 403 approval_pending"
+                except urllib.error.HTTPError as err:
+                    assert err.code == 403
+                assert len(notified) == 1 and notified[0][0] == "xiaomi-15-test"
+                saved_auth = json.loads(auth_file.read_text(encoding="utf-8"))
+                assert saved_auth["xiaomi-15-test"]["pending_count"] == 1
             finally:
                 server.shutdown()

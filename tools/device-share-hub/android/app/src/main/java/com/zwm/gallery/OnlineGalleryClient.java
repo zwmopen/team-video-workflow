@@ -124,6 +124,8 @@ public final class OnlineGalleryClient {
     private static final long THUMB_RETRY_DELAY_MS = 900L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile String cachedBaseUrl = null;
+    private final java.util.concurrent.ConcurrentHashMap<String, HostRecord> discoveredHosts =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public interface Callback<T> {
         void onSuccess(T result);
@@ -349,6 +351,241 @@ public final class OnlineGalleryClient {
                 .putString("customPcServerUrl", url == null ? "" : url).apply();
     }
 
+    public static final class HostRecord {
+        public final String hostId;
+        public final String hostName;
+        public final String url;
+        public final long lastSeenMs;
+        public final boolean online;
+
+        public HostRecord(String hostId, String hostName, String url, long lastSeenMs, boolean online) {
+            this.hostId = hostId == null ? "" : hostId.trim();
+            this.hostName = hostName == null ? "" : hostName.trim();
+            this.url = url == null ? "" : url.trim();
+            this.lastSeenMs = lastSeenMs;
+            this.online = online;
+        }
+    }
+
+    public static List<HostRecord> mergeHostLists(List<HostRecord> saved, List<HostRecord> discovered, long nowMs) {
+        java.util.LinkedHashMap<String, HostRecord> map = new java.util.LinkedHashMap<>();
+        if (saved != null) {
+            for (HostRecord item : saved) {
+                if (item == null || item.url.isEmpty()) continue;
+                String key = !item.hostId.isEmpty() ? item.hostId : item.url;
+                boolean isOnline = item.lastSeenMs > 0L && (nowMs - item.lastSeenMs) <= 60_000L;
+                map.put(key, new HostRecord(item.hostId, item.hostName, item.url, item.lastSeenMs, isOnline));
+            }
+        }
+        if (discovered != null) {
+            for (HostRecord inc : discovered) {
+                if (inc == null || inc.url.isEmpty()) continue;
+                String key = !inc.hostId.isEmpty() ? inc.hostId : inc.url;
+                HostRecord prev = map.get(key);
+                if (prev == null && !inc.hostId.isEmpty()) {
+                    for (String k : new ArrayList<>(map.keySet())) {
+                        HostRecord existing = map.get(k);
+                        if (existing != null && existing.hostId.isEmpty() && existing.url.equals(inc.url)) {
+                            prev = map.remove(k);
+                            break;
+                        }
+                    }
+                }
+                long seen = Math.max(prev == null ? 0L : prev.lastSeenMs, inc.lastSeenMs);
+                String name = !inc.hostName.isEmpty() ? inc.hostName : (prev == null ? "" : prev.hostName);
+                String hid = !inc.hostId.isEmpty() ? inc.hostId : (prev == null ? "" : prev.hostId);
+                boolean isOnline = seen > 0L && (nowMs - seen) <= 60_000L;
+                map.put(key, new HostRecord(hid, name, inc.url, seen, isOnline));
+            }
+        }
+        List<HostRecord> result = new ArrayList<>(map.values());
+        java.util.Collections.sort(result, (a, b) -> {
+            if (a.online != b.online) return a.online ? -1 : 1;
+            return Long.compare(b.lastSeenMs, a.lastSeenMs);
+        });
+        return result;
+    }
+
+    private List<HostRecord> loadSavedHosts() {
+        List<HostRecord> out = new ArrayList<>();
+        String raw = context.getSharedPreferences("device_share", Context.MODE_PRIVATE)
+                .getString("savedPcHostsJson", "").trim();
+        if (raw.isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String url = obj.optString("url", "").trim();
+                if (url.isEmpty()) continue;
+                long seen = obj.optLong("lastSeenMs", 0L);
+                out.add(new HostRecord(
+                        obj.optString("hostId", ""),
+                        obj.optString("hostName", ""),
+                        url,
+                        seen,
+                        seen > 0L && (now - seen) <= 60_000L
+                ));
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private synchronized void persistSavedHosts(List<HostRecord> hosts) {
+        JSONArray arr = new JSONArray();
+        for (HostRecord h : hosts) {
+            if (h == null || h.url.isEmpty()) continue;
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("hostId", h.hostId);
+                obj.put("hostName", h.hostName);
+                obj.put("url", h.url);
+                obj.put("lastSeenMs", h.lastSeenMs);
+                arr.put(obj);
+            } catch (Exception ignored) {}
+        }
+        context.getSharedPreferences("device_share", Context.MODE_PRIVATE).edit()
+                .putString("savedPcHostsJson", arr.toString())
+                .apply();
+    }
+
+    public synchronized void upsertSavedHost(String hostId, String hostName, String url) {
+        String cleanUrl = url == null ? "" : url.trim();
+        if (cleanUrl.isEmpty() || isLoopbackUrl(cleanUrl)) return;
+        HostRecord incoming = new HostRecord(hostId, hostName, cleanUrl, System.currentTimeMillis(), true);
+        List<HostRecord> merged = mergeHostLists(loadSavedHosts(), java.util.Collections.singletonList(incoming), System.currentTimeMillis());
+        if (merged.size() > 16) merged = merged.subList(0, 16);
+        persistSavedHosts(merged);
+    }
+
+    public synchronized void removeSavedHost(String hostIdOrUrl) {
+        String target = hostIdOrUrl == null ? "" : hostIdOrUrl.trim();
+        if (target.isEmpty()) return;
+        List<HostRecord> kept = new ArrayList<>();
+        for (HostRecord h : loadSavedHosts()) {
+            if (target.equals(h.hostId) || target.equals(h.url)) continue;
+            kept.add(h);
+        }
+        persistSavedHosts(kept);
+        discoveredHosts.remove(target);
+        for (String k : new ArrayList<>(discoveredHosts.keySet())) {
+            HostRecord rec = discoveredHosts.get(k);
+            if (rec != null && (target.equals(rec.hostId) || target.equals(rec.url))) {
+                discoveredHosts.remove(k);
+            }
+        }
+        if (target.equals(getPairedHostId()) || target.equals(resolveBaseUrl())) {
+            unlockPairedHost();
+        }
+    }
+
+    private void recordDiscoveredHost(String hostId, String hostName, String url) {
+        String cleanUrl = url == null ? "" : url.trim();
+        if (cleanUrl.isEmpty() || isLoopbackUrl(cleanUrl)) return;
+        String hid = hostId == null ? "" : hostId.trim();
+        String key = !hid.isEmpty() ? hid : cleanUrl;
+        long now = System.currentTimeMillis();
+        HostRecord rec = new HostRecord(hid, hostName, cleanUrl, now, true);
+        discoveredHosts.put(key, rec);
+        synchronized (this) {
+            List<HostRecord> saved = loadSavedHosts();
+            for (HostRecord s : saved) {
+                if ((!hid.isEmpty() && hid.equals(s.hostId)) || cleanUrl.equals(s.url)) {
+                    persistSavedHosts(mergeHostLists(saved, java.util.Collections.singletonList(rec), now));
+                    break;
+                }
+            }
+        }
+    }
+
+    public List<HostRecord> getKnownHosts() {
+        return mergeHostLists(loadSavedHosts(), new ArrayList<>(discoveredHosts.values()), System.currentTimeMillis());
+    }
+
+    public void switchToHost(String hostId, String hostName, String url) {
+        String cleanUrl = url == null ? "" : url.trim();
+        String hid = hostId == null ? "" : hostId.trim();
+        String hname = hostName == null ? "" : hostName.trim();
+        SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit()
+                .remove("manualPcServerUrl")
+                .putString("customPcServerUrl", cleanUrl)
+                .putString("beaconPcServerUrl", cleanUrl)
+                .putLong("beaconPcServerAtMs", System.currentTimeMillis())
+                .putString("lastGoodPcServerUrl", cleanUrl);
+        if (!hid.isEmpty()) {
+            ed.putString("pairedPcHostId", hid);
+            ed.putString("pairedPcHostName", hname);
+        } else {
+            ed.remove("pairedPcHostId").remove("pairedPcHostName");
+        }
+        ed.apply();
+        this.cachedBaseUrl = cleanUrl.isEmpty() ? null : cleanUrl;
+        this.lastAppliedWorksScanRevision = -1L;
+        this.lastObservedServerScanRevision = -1L;
+        this.remoteCatalogActive = false;
+        OnlineListCache.clear(context);
+        if (!cleanUrl.isEmpty()) {
+            upsertSavedHost(hid, hname, cleanUrl);
+            recordDiscoveredHost(hid, hname, cleanUrl);
+        }
+    }
+
+    public void unlockPairedHost() {
+        SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        prefs.edit()
+                .remove("pairedPcHostId")
+                .remove("pairedPcHostName")
+                .remove("manualPcServerUrl")
+                .remove("beaconPcServerUrl")
+                .remove("beaconPcServerAtMs")
+                .remove("customPcServerUrl")
+                .apply();
+        this.cachedBaseUrl = null;
+        this.lastAppliedWorksScanRevision = -1L;
+        this.lastObservedServerScanRevision = -1L;
+        OnlineListCache.clear(context);
+    }
+
+    public void scanAllBeacons(long waitMs, Callback<List<HostRecord>> callback) {
+        executor.execute(() -> {
+            DatagramSocket sock = null;
+            try {
+                sock = new DatagramSocket();
+                sock.setBroadcast(true);
+                sock.setSoTimeout(400);
+                sendBeaconProbe(sock);
+                long deadline = System.currentTimeMillis() + Math.max(400L, waitMs);
+                byte[] buf = new byte[2048];
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                        sock.receive(pkt);
+                        String text = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                        BeaconInfo info = parseBeaconInfo(text);
+                        if (info != null && !info.url.isEmpty()) {
+                            String sender = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : null;
+                            String resolvedUrl = preferPacketSource(info.url, sender);
+                            recordDiscoveredHost(info.hostId, info.hostName, resolvedUrl);
+                        }
+                    } catch (SocketTimeoutException te) {
+                        sendBeaconProbe(sock);
+                    } catch (Exception ignored) {
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (sock != null) {
+                    try { sock.close(); } catch (Exception ignored) {}
+                }
+            }
+            List<HostRecord> known = getKnownHosts();
+            mainHandler.post(() -> callback.onSuccess(known));
+        });
+    }
+
     /** 用户在设置里手工指定的地址：视为明确意图，不被信标自动覆盖 */
     public void setManualBaseUrl(String url) {
         String cleaned = url == null ? "" : url.trim();
@@ -356,6 +593,7 @@ public final class OnlineGalleryClient {
         String prevManual = prefs.getString("manualPcServerUrl", "").trim();
         if (!cleaned.equals(prevManual)) {
             clearPairedHost();
+            OnlineListCache.clear(context);
         }
         this.cachedBaseUrl = cleaned.isEmpty() ? null : cleaned;
         prefs.edit()
@@ -617,7 +855,9 @@ public final class OnlineGalleryClient {
                             // 所以载荷 host 与包源 IP 不一致时，用包源 IP 重建 URL。
                             String sender = pkt.getAddress() != null
                                     ? pkt.getAddress().getHostAddress() : null;
-                            applyBeaconUrl(preferPacketSource(info.url, sender), info.hostId, info.hostName, onAddressChanged);
+                            String resolvedUrl = preferPacketSource(info.url, sender);
+                            recordDiscoveredHost(info.hostId, info.hostName, resolvedUrl);
+                            applyBeaconUrl(resolvedUrl, info.hostId, info.hostName, onAddressChanged);
                         }
                     } catch (SocketTimeoutException te) {
                         idleRounds++;
@@ -665,7 +905,12 @@ public final class OnlineGalleryClient {
         }
         if (paired.isEmpty() && hostId != null && !hostId.trim().isEmpty()) {
             setPairedHost(hostId, hostName);
+        } else if (!paired.isEmpty() && paired.equals(hostId == null ? "" : hostId.trim())
+                && hostName != null && !hostName.trim().isEmpty()
+                && !hostName.trim().equals(getPairedHostName())) {
+            setPairedHost(paired, hostName);
         }
+        upsertSavedHost(hostId, hostName, url);
 
         SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
         String prev = prefs.getString("beaconPcServerUrl", "").trim();
@@ -1092,8 +1337,16 @@ public final class OnlineGalleryClient {
                 String body = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
                 JSONObject json = new JSONObject(body);
                 String incomingHostId = json.optString("hostId", "").trim();
-                if (getPairedHostId().isEmpty() && !incomingHostId.isEmpty()) {
-                    setPairedHost(incomingHostId, json.optString("hostName", ""));
+                String incomingHostName = json.optString("hostName", "").trim();
+                String curPaired = getPairedHostId();
+                if (curPaired.isEmpty() && !incomingHostId.isEmpty()) {
+                    setPairedHost(incomingHostId, incomingHostName);
+                    upsertSavedHost(incomingHostId, incomingHostName, resolveBaseUrl());
+                } else if (!curPaired.isEmpty() && curPaired.equals(incomingHostId) && !incomingHostName.isEmpty()) {
+                    if (!incomingHostName.equals(getPairedHostName())) {
+                        setPairedHost(curPaired, incomingHostName);
+                    }
+                    upsertSavedHost(incomingHostId, incomingHostName, resolveBaseUrl());
                 }
                 int total = json.optInt("totalWorks", -1);
                 // watchdog 缺字段时留空，调用方见空串会保守地照常刷新（宁可多刷，不可漏刷）

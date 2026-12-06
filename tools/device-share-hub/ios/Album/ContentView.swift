@@ -87,6 +87,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     private lazy var phoneGalleryVC = PhoneGalleryViewController()
     /// 顶部状态条的短暂过程文案。成功同步后清空，统一回到“已同步…共 N 套”。
     private var onlineStatusOverride: String?
+    private var pendingApprovalPromptOnSwitch = false
     /// Only the most recently started online refresh may update this screen.
     private var onlineLoadGeneration = 0
     private let prefOnlineModeKey = "pref_is_online_mode"
@@ -689,7 +690,17 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let vc = ServerAddressSettingsViewController()
         vc.onSavedAndRefresh = { [weak self] in
             guard let self = self else { return }
-            if self.isOnlineMode { self.loadOnlineData() }
+            self.onlineWorks = []
+            self.onlineCategories = []
+            self.onlineStages = []
+            self.onlineStatusOverride = nil
+            self.pendingApprovalPromptOnSwitch = true
+            if self.isOnlineMode {
+                self.renderOnlineUI()
+                self.loadOnlineData(silent: false)
+            } else {
+                self.switchSourceTab(.online)
+            }
         }
         let nav = UINavigationController(rootViewController: vc)
         nav.modalPresentationStyle = .formSheet
@@ -872,33 +883,35 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
               let state = onlineStatusOverride,
               (state == "○ 设备未授权" || state == "○ 设备已被禁用") else { return }
         let isBanned = state == "○ 设备已被禁用"
-        let paired = RemoteRelayProfile.load() != nil
-        let title = isBanned ? "当前设备已被电脑禁用" : "电脑相册未授权"
+        let hostName = OnlineGalleryClient.shared.pairedHostName
+        let hostLabel = hostName.isEmpty ? OnlineGalleryClient.shared.resolveBaseUrl() : hostName
+        let title = isBanned ? "当前设备已被「\(hostLabel)」禁用" : "电脑相册未授权"
         let message: String
         if isBanned {
-            message = "这台手机已被电脑管理员禁用。请在电脑相册左上角打开「设备权限 → 已配对设备」，将它恢复为「只读」或「读写」后，点击「检查授权」。"
-        } else if paired {
-            message = "在电脑相册左上角打开「设备权限 → 已配对设备」，恢复这台手机的访问。"
+            message = "这台手机已被「\(hostLabel)」管理员禁用。请在对应电脑相册的「设备权限 → 已配对设备」将它恢复为「只读」或「读写」后，点击「检查授权」。"
         } else {
-            message = "连接电脑所在的 Wi-Fi，点「申请访问」。电脑批准后，再点一次即可连接。"
+            message = "尚未获得「\(hostLabel)」的访问权限。\n\n点击「申请权限」后，请在对应电脑的「设备权限」点击允许；已授权过的电脑可随时切回直接读取。"
         }
         let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        sheet.addAction(UIAlertAction(title: "关闭", style: .cancel))
-        sheet.addAction(UIAlertAction(title: (paired || isBanned) ? "检查授权" : "申请访问", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            if paired || isBanned {
-                self.loadOnlineData(silent: false)
-                return
-            }
-            RemoteRelayProfile.requestLANAccess(pcBaseURL: OnlineGalleryClient.shared.resolveBaseUrl()) { [weak self] result in
-                guard let self = self, self.isOnlineMode else { return }
-                switch result {
-                case .success(true): self.loadOnlineData(silent: false)
-                case .success(false): self.showToast("申请已送达，请在电脑左上角批准")
-                case .failure: self.showToast("申请未完成，请确认电脑在线并连接同一 Wi-Fi")
-                }
-            }
+        sheet.addAction(UIAlertAction(title: "切换电脑", style: .cancel) { [weak self] _ in
+            self?.configureServerUrl()
         })
+        sheet.addAction(UIAlertAction(title: "检查授权", style: .default) { [weak self] _ in
+            self?.loadOnlineData(silent: false)
+        })
+        if !isBanned {
+            sheet.addAction(UIAlertAction(title: "申请权限", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                RemoteRelayProfile.requestLANAccess(pcBaseURL: OnlineGalleryClient.shared.resolveBaseUrl()) { [weak self] result in
+                    guard let self = self, self.isOnlineMode else { return }
+                    switch result {
+                    case .success(true): self.loadOnlineData(silent: false)
+                    case .success(false): self.showToast("申请已送达「\(hostLabel)」，请在电脑端批准")
+                    case .failure: self.showToast("申请未完成，请确认电脑在线并连接同一 Wi-Fi")
+                    }
+                }
+            })
+        }
         present(sheet, animated: true)
     }
 
@@ -1636,14 +1649,23 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             case .failure(let err):
                 if OnlineGalleryClient.requiresApproval(err) {
                     let banned = OnlineGalleryClient.isBanned(err)
+                    let shouldPopPrompt = self.pendingApprovalPromptOnSwitch
+                    self.pendingApprovalPromptOnSwitch = false
+                    self.onlineWorks = []
+                    self.onlineCategories = []
+                    self.onlineStages = []
+                    OnlineListCache.clear()
                     self.onlineStatusOverride = banned ? "○ 设备已被禁用" : "○ 设备未授权"
                     if !silent {
                         let msg = banned
                             ? "当前设备已被电脑禁用，请在电脑已配对设备恢复"
-                            : (self.onlineWorks.isEmpty ? "请在电脑相册批准设备" : "设备未授权 · 正在查看本地快照")
+                            : "尚未获得该电脑授权，请点击顶部状态条申请权限"
                         self.showToast(msg)
                     }
                     self.renderOnlineUI()
+                    if shouldPopPrompt {
+                        self.showAlbumAccessHelp()
+                    }
                     return
                 }
                 // 【DSH-081】「算不算已经有数据」必须在**回包这一刻**采样，不能在发起请求前采样。
@@ -7434,6 +7456,13 @@ final class OnlineAiComparePairController: UIViewController {
 final class ServerAddressSettingsViewController: UIViewController, UITextFieldDelegate {
     var onSavedAndRefresh: (() -> Void)?
 
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+    private let switcherHintLabel = UILabel()
+    private let hostsStack = UIStackView()
+    private let unlockButton = UIButton(type: .system)
+    private var displayedHosts: [OnlineGalleryClient.SavedPcHost] = []
+
     private let addressField = UITextField()
     private let statusLabel = UILabel()
     private let probeButton = UIButton(type: .system)
@@ -7443,18 +7472,78 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "电脑在线相册服务设置"
+        title = "切换电脑 / 在线相册设置"
         view.backgroundColor = AppColors.background
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancelTapped))
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.keyboardDismissMode = .interactive
+        view.addSubview(scrollView)
+
+        contentStack.axis = .vertical
+        contentStack.spacing = 14
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(contentStack)
+
+        let switcherCard = UIView()
+        switcherCard.backgroundColor = AppColors.secondaryBackground
+        switcherCard.layer.cornerRadius = 14
+        switcherCard.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(switcherCard)
+
+        let switcherTitle = UILabel()
+        switcherTitle.text = "局域网电脑切换（支持多台绑定 · 防串台）"
+        switcherTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        switcherTitle.textColor = AppColors.text
+        switcherTitle.numberOfLines = 0
+        switcherTitle.translatesAutoresizingMaskIntoConstraints = false
+        switcherCard.addSubview(switcherTitle)
+
+        switcherHintLabel.text = "正在扫描同一 Wi-Fi 下的在线电脑…"
+        switcherHintLabel.font = .systemFont(ofSize: 12)
+        switcherHintLabel.textColor = AppColors.secondaryText
+        switcherHintLabel.numberOfLines = 0
+        switcherHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        switcherCard.addSubview(switcherHintLabel)
+
+        hostsStack.axis = .vertical
+        hostsStack.spacing = 8
+        hostsStack.translatesAutoresizingMaskIntoConstraints = false
+        switcherCard.addSubview(hostsStack)
+
+        styleAction(unlockButton, title: "解锁当前绑定 · 自动搜索电脑", bg: AppColors.sharedBackground, fg: AppColors.text)
+        unlockButton.translatesAutoresizingMaskIntoConstraints = false
+        unlockButton.addTarget(self, action: #selector(unlockHostTapped), for: .touchUpInside)
+        switcherCard.addSubview(unlockButton)
+
+        NSLayoutConstraint.activate([
+            switcherTitle.topAnchor.constraint(equalTo: switcherCard.topAnchor, constant: 14),
+            switcherTitle.leadingAnchor.constraint(equalTo: switcherCard.leadingAnchor, constant: 14),
+            switcherTitle.trailingAnchor.constraint(equalTo: switcherCard.trailingAnchor, constant: -14),
+
+            switcherHintLabel.topAnchor.constraint(equalTo: switcherTitle.bottomAnchor, constant: 4),
+            switcherHintLabel.leadingAnchor.constraint(equalTo: switcherTitle.leadingAnchor),
+            switcherHintLabel.trailingAnchor.constraint(equalTo: switcherTitle.trailingAnchor),
+
+            hostsStack.topAnchor.constraint(equalTo: switcherHintLabel.bottomAnchor, constant: 10),
+            hostsStack.leadingAnchor.constraint(equalTo: switcherTitle.leadingAnchor),
+            hostsStack.trailingAnchor.constraint(equalTo: switcherTitle.trailingAnchor),
+
+            unlockButton.topAnchor.constraint(equalTo: hostsStack.bottomAnchor, constant: 12),
+            unlockButton.leadingAnchor.constraint(equalTo: switcherTitle.leadingAnchor),
+            unlockButton.trailingAnchor.constraint(equalTo: switcherTitle.trailingAnchor),
+            unlockButton.heightAnchor.constraint(equalToConstant: 38),
+            unlockButton.bottomAnchor.constraint(equalTo: switcherCard.bottomAnchor, constant: -14)
+        ])
 
         let card = UIView()
         card.backgroundColor = AppColors.secondaryBackground
         card.layer.cornerRadius = 14
         card.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(card)
+        contentStack.addArrangedSubview(card)
 
         let hint = UILabel()
-        hint.text = "正常情况下手机会自动发现同一 Wi-Fi 的电脑；仅在无法自动连接时手动输入电脑地址（如 192.168.1.27:45835）。"
+        hint.text = "手动指定电脑地址（兜底）：若要临时连接指定 IP（如 192.168.1.27:45835），可在下方输入保存。"
         hint.font = .systemFont(ofSize: 13)
         hint.textColor = AppColors.secondaryText
         hint.numberOfLines = 0
@@ -7506,9 +7595,16 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
 
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: safe.topAnchor, constant: 16),
-            card.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-            card.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            scrollView.topAnchor.constraint(equalTo: safe.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+
+            contentStack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 14),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -16),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -20),
+            contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -32),
 
             hint.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
             hint.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
@@ -7539,11 +7635,120 @@ final class ServerAddressSettingsViewController: UIViewController, UITextFieldDe
             autoButton.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
             autoButton.heightAnchor.constraint(equalToConstant: 36)
         ])
+
+        refreshHostRows()
+        LanDiscovery.shared.probeAllBeacons(timeout: 1.2) { [weak self] _ in
+            guard let self = self else { return }
+            let list = OnlineGalleryClient.shared.knownHosts()
+            self.switcherHintLabel.text = "共发现 \(list.count) 台电脑记录（点击切换，每台电脑权限独立）"
+            self.refreshHostRows()
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        addressField.becomeFirstResponder()
+        if displayedHosts.isEmpty {
+            addressField.becomeFirstResponder()
+        }
+    }
+
+    private func refreshHostRows() {
+        hostsStack.arrangedSubviews.forEach {
+            hostsStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        displayedHosts = OnlineGalleryClient.shared.knownHosts()
+        let pairedId = OnlineGalleryClient.shared.pairedHostId
+        let activeUrl = OnlineGalleryClient.shared.resolveBaseUrl()
+        if displayedHosts.isEmpty {
+            let empty = UILabel()
+            empty.text = "暂未发现其他电脑记录，可确认同一 Wi-Fi 后点下方「自动发现电脑」。"
+            empty.font = .systemFont(ofSize: 12)
+            empty.textColor = AppColors.secondaryText
+            empty.numberOfLines = 0
+            hostsStack.addArrangedSubview(empty)
+            return
+        }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        for (idx, host) in displayedHosts.enumerated() {
+            let isCurrent = (!pairedId.isEmpty && pairedId == host.hostId)
+                || (pairedId.isEmpty && activeUrl == host.url)
+            let row = UIView()
+            row.backgroundColor = isCurrent ? AppColors.brandLightBg : AppColors.sharedBackground
+            row.layer.cornerRadius = 10
+
+            let btn = UIButton(type: .system)
+            btn.tag = idx
+            btn.contentHorizontalAlignment = .left
+            btn.titleLabel?.numberOfLines = 2
+            let name = host.hostName.isEmpty ? "在线相册电脑" : host.hostName
+            let stateBadge = (isCurrent ? "[当前]" : "") + (host.isOnline(at: nowMs) ? " · 在线" : " · 离线")
+            btn.setTitle("💻 \(name)  \(stateBadge)\n\(host.url)", for: .normal)
+            btn.setTitleColor(isCurrent ? AppColors.brandLightText : AppColors.text, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 13, weight: isCurrent ? .semibold : .regular)
+            btn.addTarget(self, action: #selector(hostRowTapped(_:)), for: .touchUpInside)
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(btn)
+
+            if !isCurrent {
+                let rm = UIButton(type: .system)
+                rm.tag = idx
+                rm.setTitle("移除", for: .normal)
+                rm.setTitleColor(AppColors.secondaryText, for: .normal)
+                rm.titleLabel?.font = .systemFont(ofSize: 12)
+                rm.addTarget(self, action: #selector(removeHostTapped(_:)), for: .touchUpInside)
+                rm.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(rm)
+                NSLayoutConstraint.activate([
+                    btn.topAnchor.constraint(equalTo: row.topAnchor, constant: 8),
+                    btn.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8),
+                    btn.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 10),
+                    btn.trailingAnchor.constraint(equalTo: rm.leadingAnchor, constant: -8),
+                    rm.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -10),
+                    rm.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                    rm.widthAnchor.constraint(greaterThanOrEqualToConstant: 36)
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    btn.topAnchor.constraint(equalTo: row.topAnchor, constant: 8),
+                    btn.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8),
+                    btn.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 10),
+                    btn.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -10)
+                ])
+            }
+            hostsStack.addArrangedSubview(row)
+        }
+    }
+
+    @objc private func hostRowTapped(_ sender: UIButton) {
+        let idx = sender.tag
+        guard idx >= 0, idx < displayedHosts.count else { return }
+        let host = displayedHosts[idx]
+        OnlineGalleryClient.shared.switchToHost(host)
+        onSavedAndRefresh?()
+        closeSelf()
+    }
+
+    @objc private func removeHostTapped(_ sender: UIButton) {
+        let idx = sender.tag
+        guard idx >= 0, idx < displayedHosts.count else { return }
+        let host = displayedHosts[idx]
+        OnlineGalleryClient.shared.removeSavedHost(host.hostId.isEmpty ? host.url : host.hostId)
+        refreshHostRows()
+    }
+
+    @objc private func unlockHostTapped() {
+        OnlineGalleryClient.shared.unlockPairedHost()
+        onSavedAndRefresh?()
+        closeSelf()
+    }
+
+    private func closeSelf() {
+        if let nav = navigationController, nav.viewControllers.first !== self {
+            nav.popViewController(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 
     private func styleAction(_ btn: UIButton, title: String, bg: UIColor, fg: UIColor) {

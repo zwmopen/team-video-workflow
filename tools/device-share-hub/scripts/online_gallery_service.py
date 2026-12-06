@@ -5617,7 +5617,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                      "ip": get_local_ip(), "port": self.server.server_port,
                                      "version": "1.2.18", "totalWorks": self.scanner.snapshot_count(),
                                      "hostId": gallery_settings.get_host_id(),
-                                     "hostName": socket.gethostname(),
+                                     "hostName": _resolve_host_name(),
                                      "libraryEnabled": cfg.get("library_enabled", True),
                                      "features": features,
                                      "approvalRequired": cfg["access"] == "approval"})
@@ -6300,7 +6300,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 "ip": ip,
                 "port": self.server.server_port,
                 "hostId": gallery_settings.get_host_id(),
-                "hostName": socket.gethostname(),
+                "hostName": _resolve_host_name(),
                 "totalWorks": total_works,
                 "libraryRoot": self.scanner.root,
                 "timestamp": int(time.time()),
@@ -8213,6 +8213,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                 status="已拦截",
                                 device_id=device_id,
                             )
+                            if request_id or is_access_req:
+                                _notify_windows_access_request(
+                                    device_id, clean_name, client_ip, self.server.server_port
+                                )
                     else:
                         changed = False
                         clean_name = resolve_friendly_device_name(device_name, self.headers.get("User-Agent", ""), client_ip)
@@ -8234,6 +8238,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                     f"{clean_name} 申请访问权限（第 {item['pending_count']} 次）",
                                     status="待处理",
                                     device_id=device_id,
+                                )
+                                _notify_windows_access_request(
+                                    device_id, clean_name, client_ip, self.server.server_port
                                 )
                         if changed:
                             devices[device_id] = item
@@ -10512,6 +10519,78 @@ def get_broadcast_targets() -> List[str]:
     return targets
 
 
+_ACCESS_NOTIFY_LOCK = threading.Lock()
+_ACCESS_NOTIFY_COOLDOWN: Dict[str, float] = {}
+_ACCESS_NOTIFY_COOLDOWN_SEC = 30.0
+
+
+def _resolve_host_name() -> str:
+    """优先读取本机基础设置里的自定义设备名称（device_name），为空时回退系统主机名。"""
+    try:
+        cfg = gallery_settings.load_settings()
+        custom_name = str(cfg.get("device_name") or "").strip()
+        if custom_name:
+            return custom_name
+    except Exception:
+        pass
+    return socket.gethostname() or "我的电脑"
+
+
+def _should_emit_access_notify(device_id: str, now: Optional[float] = None) -> bool:
+    """按 device_id 做 30 秒节流，防止重复请求刷屏桌面气泡。"""
+    key = (device_id or "").strip() or "_unknown"
+    ts = time.monotonic() if now is None else float(now)
+    with _ACCESS_NOTIFY_LOCK:
+        last = _ACCESS_NOTIFY_COOLDOWN.get(key)
+        if last is not None and (ts - last) < _ACCESS_NOTIFY_COOLDOWN_SEC:
+            return False
+        _ACCESS_NOTIFY_COOLDOWN[key] = ts
+        if len(_ACCESS_NOTIFY_COOLDOWN) > 256:
+            cutoff = ts - _ACCESS_NOTIFY_COOLDOWN_SEC
+            for old_k in [k for k, v in _ACCESS_NOTIFY_COOLDOWN.items() if v < cutoff]:
+                _ACCESS_NOTIFY_COOLDOWN.pop(old_k, None)
+        return True
+
+
+def _notify_windows_access_request(device_id: str, device_name: str, client_ip: str, port: int) -> bool:
+    """收到手机「申请访问」时在 Windows 桌面弹出一次非阻塞托盘气泡提示。"""
+    if sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    if not _should_emit_access_notify(device_id):
+        return False
+    safe_name = (device_name or "新手机").replace("'", "").replace('"', "").replace("\r", " ").replace("\n", " ").strip()
+    safe_ip = (client_ip or "").replace("'", "").replace('"', "").strip()
+    title = "工作相册 · 新设备申请访问"
+    body = f"{safe_name}（{safe_ip}）正在申请访问本机相册，请在电脑端「设备权限」点击允许。"
+
+    def _run():
+        import subprocess
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "Add-Type -AssemblyName System.Drawing; "
+            "$n = New-Object System.Windows.Forms.NotifyIcon; "
+            "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+            "$n.Visible = $true; "
+            f"$n.ShowBalloonTip(7000, '{title}', '{body}', [System.Windows.Forms.ToolTipIcon]::Info); "
+            "Start-Sleep -Seconds 8; "
+            "$n.Dispose()"
+        )
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+                check=False,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="AccessNotifyToast").start()
+    return True
+
+
 def build_lan_beacon_payload(ip: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
     """构建局域网信标 JSON 载荷（携带 hostId + hostName，供客户端 1:1 绑定防同网串连）。"""
     return {
@@ -10522,7 +10601,7 @@ def build_lan_beacon_payload(ip: str, port: int = DEFAULT_PORT) -> Dict[str, Any
         "url": f"http://{ip}:{port}",
         "ip": ip,
         "hostId": gallery_settings.get_host_id(),
-        "hostName": socket.gethostname(),
+        "hostName": _resolve_host_name(),
         "ts": int(time.time() * 1000),
     }
 

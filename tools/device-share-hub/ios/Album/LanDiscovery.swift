@@ -93,6 +93,7 @@ public final class LanDiscovery {
             let found = self.sendProbeAndWait(timeout: TransferChannelPreferences.configuredTimeout(for: .lan) ?? timeout, ticket: ticket)
             let resolved = self.permitted(ticket) ? found : nil
             if let payload = resolved {
+                OnlineGalleryClient.shared.recordDiscoveredHost(payload)
                 OnlineGalleryClient.shared.applyDiscoveredBaseUrl(payload.url, hostId: payload.hostId, hostName: payload.hostName)
             }
             self.stateLock.lock()
@@ -105,6 +106,81 @@ public final class LanDiscovery {
                 waiters.forEach { $0(resolved?.url) }
             }
         }
+    }
+
+    /// 扫描同一局域网下所有在线的工作相册电脑，返回去重后的主机列表（不改变当前绑定）。
+    public func probeAllBeacons(timeout: TimeInterval = 1.2, completion: @escaping ([BeaconPayload]) -> Void) {
+        guard TransferChannelPreferences.isEnabled(.lan) else {
+            DispatchQueue.main.async { completion([]) }
+            return
+        }
+        let ticket = generation
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            let found = self.collectAllBeacons(timeout: timeout, ticket: ticket)
+            let allowed = self.permitted(ticket) ? found : []
+            for item in allowed {
+                OnlineGalleryClient.shared.recordDiscoveredHost(item)
+            }
+            DispatchQueue.main.async { completion(allowed) }
+        }
+    }
+
+    private func collectAllBeacons(timeout: TimeInterval, ticket: UInt64) -> [BeaconPayload] {
+        guard permitted(ticket) else { return [] }
+        let handle = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard handle >= 0 else { return [] }
+        defer { Darwin.close(handle) }
+
+        var enabled: Int32 = 1
+        guard Darwin.setsockopt(handle, SOL_SOCKET, SO_BROADCAST, &enabled,
+                                socklen_t(MemoryLayout<Int32>.size)) == 0 else { return [] }
+        var receiveTimeout = timeval(tv_sec: 0, tv_usec: 300_000)
+        _ = Darwin.setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout,
+                              socklen_t(MemoryLayout<timeval>.size))
+
+        let probe = Array(Self.probeMagic.utf8)
+        for target in Self.localBroadcastTargets() {
+            guard permitted(ticket) else { return [] }
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = OnlineGalleryClient.beaconPort.bigEndian
+            address.sin_addr = target
+            probe.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return }
+                withUnsafePointer(to: &address) { pointer in
+                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                        _ = Darwin.sendto(handle, UnsafeRawPointer(base), probe.count, 0, socketAddress,
+                                          socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+        }
+
+        var byKey: [String: BeaconPayload] = [:]
+        var ordered: [BeaconPayload] = []
+        let deadline = Date().addingTimeInterval(max(0.4, timeout))
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        while permitted(ticket) && Date() < deadline {
+            var from = sockaddr_in()
+            var fromLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let received = withUnsafeMutablePointer(to: &from) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                    Darwin.recvfrom(handle, &buffer, buffer.count, 0, socketAddress, &fromLength)
+                }
+            }
+            guard received > 0 else { continue }
+            let text = String(decoding: buffer[0..<received], as: UTF8.self)
+            guard text.contains(Self.serviceMarker),
+                  let payload = Self.parseBeaconPayload(fromBeaconJSON: text) else { continue }
+            let key = payload.hostId.isEmpty ? payload.url : payload.hostId
+            if byKey[key] == nil {
+                byKey[key] = payload
+                ordered.append(payload)
+            }
+        }
+        return ordered
     }
 
     private func sendProbeAndWait(timeout: TimeInterval, ticket: UInt64) -> BeaconPayload? {
@@ -155,6 +231,7 @@ public final class LanDiscovery {
             // 只认服务端标识，避免把别的 45832 占用者当成电脑在线相册
             guard text.contains(Self.serviceMarker) else { continue }
             if let payload = Self.parseBeaconPayload(fromBeaconJSON: text) {
+                OnlineGalleryClient.shared.recordDiscoveredHost(payload)
                 let paired = OnlineGalleryClient.shared.pairedHostId
                 guard Self.shouldAcceptBeaconHost(pairedHostId: paired, incomingHostId: payload.hostId) else {
                     continue
