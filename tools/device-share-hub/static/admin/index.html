@@ -147,6 +147,8 @@ let devices=[],transfers=[],logs=[],settings={},serviceInfo={ok:true,port:45835,
 let busyKeys=new Set(),backupPreview=null,backupRaw=null;
 
 const urlParams=new URLSearchParams(location.search);
+const initDeviceParam=(urlParams.get('device')||'').trim();
+if(initDeviceParam){tab=0;openId=initDeviceParam;}
 if(urlParams.get('embedded')==='1'||window.self!==window.top){document.body.classList.add('embedded')}
 function normalizeWbTheme(raw){
   const k=String(raw||'').trim().toLowerCase();

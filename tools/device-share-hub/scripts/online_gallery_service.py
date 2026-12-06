@@ -8215,7 +8215,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             )
                             if request_id or is_access_req:
                                 _notify_windows_access_request(
-                                    device_id, clean_name, client_ip, self.server.server_port
+                                    device_id,
+                                    clean_name,
+                                    client_ip,
+                                    self.server.server_port,
+                                    bridge=self.bridge,
+                                    event_log=self._admin_event_log(),
                                 )
                     else:
                         changed = False
@@ -8240,7 +8245,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                     device_id=device_id,
                                 )
                                 _notify_windows_access_request(
-                                    device_id, clean_name, client_ip, self.server.server_port
+                                    device_id,
+                                    clean_name,
+                                    client_ip,
+                                    self.server.server_port,
+                                    bridge=self.bridge,
+                                    event_log=self._admin_event_log(),
                                 )
                         if changed:
                             devices[device_id] = item
@@ -9817,44 +9827,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             perm = str(req.get("permission") or "").strip().lower()
             if perm not in ("rw", "ro", "banned"):
                 return self.send_json(400, {"ok": False, "error": "权限选项必须是 可读可写 / 只读 / 禁止"})
-            with AUTHORIZED_DEVICES_LOCK:
-                devices = load_authorized_devices()
-                item = dict(devices.get(device_id, {}))
-                if self.bridge:
-                    try:
-                        q_id = urllib.parse.quote(device_id, safe="")
-                        self.bridge._http(
-                            f"/v1/devices/{q_id}/remote",
-                            "POST",
-                            json_body={"allowed": perm in ("rw", "ro")},
-                            token=self.bridge.ensure_session(),
-                            timeout=4,
-                        )
-                    except Exception:
-                        pass
-                item["permission"] = perm
-                item["approved_at"] = int(time.time()) if perm in ("rw", "ro") else 0
-                if perm == "banned":
-                    item["banned_at"] = int(time.time())
-                    item.pop("pending_signing_public_key", None)
-                    item.pop("pending_key_candidate", None)
-                elif item.get("pending_signing_public_key") and item.get("pending_key_candidate"):
-                    item["signing_public_key"] = item.pop("pending_signing_public_key")
-                    item["approval_key"] = item.pop("pending_key_candidate")
-                item["pending_count"] = 0
-                item["host_id"] = gallery_settings.get_host_id()
-                devices[device_id] = item
-                save_authorized_devices(devices)
-            with type(self).lan_permissions_lock:
-                type(self).lan_members_expires = 0
-            label = {"rw": "可读可写", "ro": "只读", "banned": "禁止"}[perm]
-            self._admin_event_log().record(
-                "device",
-                f"{item.get('alias') or item.get('device_name') or device_id} 权限已设为「{label}」",
-                status="成功",
-                device_id=device_id,
+            _apply_device_permission_local(
+                device_id, perm, bridge=self.bridge, event_log=self._admin_event_log()
             )
-            type(self)._schedule_windows_context_menu_sync()
             return self.send_json(200, {"ok": True, "deviceId": device_id, "permission": perm})
 
         if path.startswith("/api/admin/devices/") and path.endswith("/alias"):
@@ -10521,7 +10496,11 @@ def get_broadcast_targets() -> List[str]:
 
 _ACCESS_NOTIFY_LOCK = threading.Lock()
 _ACCESS_NOTIFY_COOLDOWN: Dict[str, float] = {}
+_ACCESS_NOTIFY_ACTIVE: set = set()
 _ACCESS_NOTIFY_COOLDOWN_SEC = 30.0
+_ACCESS_EXIT_ALLOW = 10
+_ACCESS_EXIT_DENY = 11
+_ACCESS_EXIT_OPEN_ADMIN = 12
 
 
 def _resolve_host_name() -> str:
@@ -10536,11 +10515,68 @@ def _resolve_host_name() -> str:
     return socket.gethostname() or "我的电脑"
 
 
+def _apply_device_permission_local(
+    device_id: str, perm: str, bridge=None, event_log=None
+) -> Dict[str, Any]:
+    """Unified helper to approve (rw/ro) or deny (banned) a mobile device and invalidate caches."""
+    clean_perm = str(perm or "").strip().lower()
+    if clean_perm not in ("rw", "ro", "banned"):
+        raise ValueError(f"invalid permission: {perm}")
+    with AUTHORIZED_DEVICES_LOCK:
+        devices = load_authorized_devices()
+        item = dict(devices.get(device_id, {}))
+        if bridge:
+            try:
+                q_id = urllib.parse.quote(device_id, safe="")
+                bridge._http(
+                    f"/v1/devices/{q_id}/remote",
+                    "POST",
+                    json_body={"allowed": clean_perm in ("rw", "ro")},
+                    token=bridge.ensure_session(),
+                    timeout=4,
+                )
+            except Exception:
+                pass
+        item["permission"] = clean_perm
+        item["approved_at"] = int(time.time()) if clean_perm in ("rw", "ro") else 0
+        if clean_perm == "banned":
+            item["banned_at"] = int(time.time())
+            item.pop("pending_signing_public_key", None)
+            item.pop("pending_key_candidate", None)
+        elif item.get("pending_signing_public_key") and item.get("pending_key_candidate"):
+            item["signing_public_key"] = item.pop("pending_signing_public_key")
+            item["approval_key"] = item.pop("pending_key_candidate")
+        item["pending_count"] = 0
+        item["host_id"] = gallery_settings.get_host_id()
+        devices[device_id] = item
+        save_authorized_devices(devices)
+    with OnlineGalleryHandler.lan_permissions_lock:
+        OnlineGalleryHandler.lan_members_expires = 0
+    label = {"rw": "可读可写", "ro": "只读", "banned": "禁止"}[clean_perm]
+    if event_log is not None:
+        try:
+            event_log.record(
+                "device",
+                f"{item.get('alias') or item.get('device_name') or device_id} 权限已设为「{label}」",
+                status="成功",
+                device_id=device_id,
+            )
+        except Exception:
+            pass
+    try:
+        OnlineGalleryHandler._schedule_windows_context_menu_sync()
+    except Exception:
+        pass
+    return item
+
+
 def _should_emit_access_notify(device_id: str, now: Optional[float] = None) -> bool:
-    """按 device_id 做 30 秒节流，防止重复请求刷屏桌面气泡。"""
+    """按 device_id 做 30 秒节流及并发去重，防止重复请求刷屏桌面弹窗。"""
     key = (device_id or "").strip() or "_unknown"
     ts = time.monotonic() if now is None else float(now)
     with _ACCESS_NOTIFY_LOCK:
+        if key in _ACCESS_NOTIFY_ACTIVE:
+            return False
         last = _ACCESS_NOTIFY_COOLDOWN.get(key)
         if last is not None and (ts - last) < _ACCESS_NOTIFY_COOLDOWN_SEC:
             return False
@@ -10552,40 +10588,176 @@ def _should_emit_access_notify(device_id: str, now: Optional[float] = None) -> b
         return True
 
 
-def _notify_windows_access_request(device_id: str, device_name: str, client_ip: str, port: int) -> bool:
-    """收到手机「申请访问」时在 Windows 桌面弹出一次非阻塞托盘气泡提示。"""
+def _build_windows_access_prompt_ps(
+    device_name: str, client_ip: str, host_name: str, timeout_sec: int = 45
+) -> str:
+    """Build PowerShell WinForms script for bottom-right Yes/No/OpenAdmin approval popup."""
+    def _ps_single_quote(val: str) -> str:
+        return "'" + val.replace("'", "''") + "'"
+
+    safe_dev = (device_name or "新手机").replace("\r", " ").replace("\n", " ").strip()
+    safe_ip = (client_ip or "").replace("\r", " ").replace("\n", " ").strip()
+    safe_host = (host_name or "本机电脑").replace("\r", " ").replace("\n", " ").strip()
+    header_lit = _ps_single_quote("工作相册 · 新设备访问申请")
+    body_lit = _ps_single_quote(
+        f"{safe_dev}（{safe_ip}）\r\n正在申请访问「{safe_host}」的在线相册。\r\n点击此处或下方按钮可直接跳转权限页面。"
+    )
+    timeout_ms = max(5, int(timeout_sec)) * 1000
+    return "\r\n".join([
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "Add-Type -AssemblyName System.Drawing",
+        "[System.Windows.Forms.Application]::EnableVisualStyles()",
+        "$script:resultCode = 0",
+        "$form = New-Object System.Windows.Forms.Form",
+        "$form.Text = " + header_lit,
+        "$form.Width = 400",
+        "$form.Height = 204",
+        "$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow",
+        "$form.MaximizeBox = $false",
+        "$form.MinimizeBox = $false",
+        "$form.TopMost = $true",
+        "$form.ShowInTaskbar = $false",
+        "$form.BackColor = [System.Drawing.Color]::White",
+        "$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual",
+        "$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea",
+        "$form.Location = New-Object System.Drawing.Point(($wa.Right - $form.Width - 18), ($wa.Bottom - $form.Height - 18))",
+        "$lblTitle = New-Object System.Windows.Forms.Label",
+        "$lblTitle.Text = " + header_lit,
+        "$lblTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10.5, [System.Drawing.FontStyle]::Bold)",
+        "$lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(20, 132, 91)",
+        "$lblTitle.Location = New-Object System.Drawing.Point(16, 12)",
+        "$lblTitle.Size = New-Object System.Drawing.Size(356, 24)",
+        "$form.Controls.Add($lblTitle)",
+        "$lblBody = New-Object System.Windows.Forms.Label",
+        "$lblBody.Text = " + body_lit,
+        "$lblBody.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.2)",
+        "$lblBody.ForeColor = [System.Drawing.Color]::FromArgb(40, 48, 56)",
+        "$lblBody.Location = New-Object System.Drawing.Point(16, 40)",
+        "$lblBody.Size = New-Object System.Drawing.Size(356, 70)",
+        "$lblBody.Cursor = [System.Windows.Forms.Cursors]::Hand",
+        f"$lblBody.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_OPEN_ADMIN}; $form.Close() }})",
+        "$form.Controls.Add($lblBody)",
+        "$btnAllow = New-Object System.Windows.Forms.Button",
+        "$btnAllow.Text = '允许（是）'",
+        "$btnAllow.BackColor = [System.Drawing.Color]::FromArgb(20, 132, 91)",
+        "$btnAllow.ForeColor = [System.Drawing.Color]::White",
+        "$btnAllow.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat",
+        "$btnAllow.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.2, [System.Drawing.FontStyle]::Bold)",
+        "$btnAllow.Location = New-Object System.Drawing.Point(16, 120)",
+        "$btnAllow.Size = New-Object System.Drawing.Size(112, 34)",
+        f"$btnAllow.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_ALLOW}; $form.Close() }})",
+        "$form.Controls.Add($btnAllow)",
+        "$btnDeny = New-Object System.Windows.Forms.Button",
+        "$btnDeny.Text = '拒绝（否）'",
+        "$btnDeny.BackColor = [System.Drawing.Color]::FromArgb(245, 224, 224)",
+        "$btnDeny.ForeColor = [System.Drawing.Color]::FromArgb(180, 35, 35)",
+        "$btnDeny.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat",
+        "$btnDeny.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.2)",
+        "$btnDeny.Location = New-Object System.Drawing.Point(138, 120)",
+        "$btnDeny.Size = New-Object System.Drawing.Size(112, 34)",
+        f"$btnDeny.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_DENY}; $form.Close() }})",
+        "$form.Controls.Add($btnDeny)",
+        "$btnOpen = New-Object System.Windows.Forms.Button",
+        "$btnOpen.Text = '打开权限页'",
+        "$btnOpen.BackColor = [System.Drawing.Color]::FromArgb(238, 242, 245)",
+        "$btnOpen.ForeColor = [System.Drawing.Color]::FromArgb(35, 45, 55)",
+        "$btnOpen.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat",
+        "$btnOpen.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.0)",
+        "$btnOpen.Location = New-Object System.Drawing.Point(260, 120)",
+        "$btnOpen.Size = New-Object System.Drawing.Size(112, 34)",
+        f"$btnOpen.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_OPEN_ADMIN}; $form.Close() }})",
+        "$form.Controls.Add($btnOpen)",
+        "$timer = New-Object System.Windows.Forms.Timer",
+        f"$timer.Interval = {timeout_ms}",
+        "$timer.Add_Tick({ $timer.Stop(); $form.Close() })",
+        "$timer.Start()",
+        "[void]$form.ShowDialog()",
+        "$timer.Dispose()",
+        "exit $script:resultCode",
+    ])
+
+
+def _open_local_url(url: str) -> None:
+    if sys.platform == "win32":
+        try:
+            os.startfile(url)  # type: ignore[attr-defined]
+            return
+        except Exception:
+            pass
+    import webbrowser
+    webbrowser.open(url, new=2)
+
+
+def _handle_windows_access_prompt_result(
+    exit_code: int,
+    device_id: str,
+    port: int,
+    bridge=None,
+    event_log=None,
+    open_url_fn=None,
+) -> str:
+    """Process user click outcome from Windows interactive access prompt."""
+    if exit_code == _ACCESS_EXIT_ALLOW:
+        _apply_device_permission_local(device_id, "rw", bridge=bridge, event_log=event_log)
+        return "approved"
+    if exit_code == _ACCESS_EXIT_DENY:
+        _apply_device_permission_local(device_id, "banned", bridge=bridge, event_log=event_log)
+        return "denied"
+    if exit_code == _ACCESS_EXIT_OPEN_ADMIN:
+        target = f"http://127.0.0.1:{int(port)}/admin?device={urllib.parse.quote(str(device_id or ''), safe='')}"
+        opener = open_url_fn or _open_local_url
+        opener(target)
+        return "opened_admin"
+    return "dismissed"
+
+
+def _notify_windows_access_request(
+    device_id: str,
+    device_name: str,
+    client_ip: str,
+    port: int,
+    bridge=None,
+    event_log=None,
+) -> bool:
+    """收到手机「申请访问」时在 Windows 右下角弹出可交互确认框（允许是 / 拒绝否 / 点击跳转权限页）。"""
     if sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST"):
         return False
     if not _should_emit_access_notify(device_id):
         return False
-    safe_name = (device_name or "新手机").replace("'", "").replace('"', "").replace("\r", " ").replace("\n", " ").strip()
-    safe_ip = (client_ip or "").replace("'", "").replace('"', "").strip()
-    title = "工作相册 · 新设备申请访问"
-    body = f"{safe_name}（{safe_ip}）正在申请访问本机相册，请在电脑端「设备权限」点击允许。"
+    key = (device_id or "").strip() or "_unknown"
+    with _ACCESS_NOTIFY_LOCK:
+        _ACCESS_NOTIFY_ACTIVE.add(key)
+    ps_script = _build_windows_access_prompt_ps(
+        device_name=device_name,
+        client_ip=client_ip,
+        host_name=_resolve_host_name(),
+        timeout_sec=45,
+    )
+    encoded_cmd = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
 
     def _run():
         import subprocess
-        ps = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "Add-Type -AssemblyName System.Drawing; "
-            "$n = New-Object System.Windows.Forms.NotifyIcon; "
-            "$n.Icon = [System.Drawing.SystemIcons]::Information; "
-            "$n.Visible = $true; "
-            f"$n.ShowBalloonTip(7000, '{title}', '{body}', [System.Windows.Forms.ToolTipIcon]::Info); "
-            "Start-Sleep -Seconds 8; "
-            "$n.Dispose()"
-        )
         try:
-            subprocess.run(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_cmd],
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=12,
+                timeout=55,
                 check=False,
+            )
+            _handle_windows_access_prompt_result(
+                int(proc.returncode or 0),
+                device_id=device_id,
+                port=port,
+                bridge=bridge,
+                event_log=event_log,
             )
         except Exception:
             pass
+        finally:
+            with _ACCESS_NOTIFY_LOCK:
+                _ACCESS_NOTIFY_ACTIVE.discard(key)
 
     threading.Thread(target=_run, daemon=True, name="AccessNotifyToast").start()
     return True

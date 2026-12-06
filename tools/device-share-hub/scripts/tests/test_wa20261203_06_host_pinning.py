@@ -141,7 +141,7 @@ def test_access_notify_cooldown_and_remote_enroll_triggers_alert(tmp_path: Path)
     jwk = jwk_from_public_key(priv.public_key())
     notified = []
 
-    def fake_notify(device_id: str, device_name: str, client_ip: str, port: int) -> bool:
+    def fake_notify(device_id: str, device_name: str, client_ip: str, port: int, **kwargs) -> bool:
         notified.append((device_id, device_name, client_ip, port))
         return True
 
@@ -181,3 +181,68 @@ def test_access_notify_cooldown_and_remote_enroll_triggers_alert(tmp_path: Path)
                 assert saved_auth["xiaomi-15-test"]["pending_count"] == 1
             finally:
                 server.shutdown()
+
+
+def test_windows_access_prompt_builder_and_result_actions(tmp_path: Path):
+    import base64
+
+    ps = svc._build_windows_access_prompt_ps("Xiaomi 15", "192.168.10.88", "主工作电脑'A", timeout_sec=30)
+    assert "允许（是）" in ps
+    assert "拒绝（否）" in ps
+    assert "打开权限页" in ps
+    assert "Xiaomi 15" in ps
+    assert "主工作电脑''A" in ps  # single-quote escaped safely for PowerShell literal
+    assert "exit $script:resultCode" in ps
+    encoded = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
+    assert base64.b64decode(encoded).decode("utf-16le") == ps
+
+    app_dir = tmp_path / "gallery_app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    auth_file = tmp_path / "authorized-devices.json"
+    auth_file.write_text(
+        json.dumps(
+            {
+                "dev-pop": {
+                    "device_name": "Xiaomi 15",
+                    "permission": "banned",
+                    "approved_at": 0,
+                    "pending_count": 2,
+                    "pending_signing_public_key": {"kty": "EC"},
+                    "pending_key_candidate": "k-new",
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with (
+        patch.object(gallery_settings, "APP_DIR", app_dir),
+        patch.object(gallery_settings, "SETTINGS", app_dir / "settings.json"),
+        patch.object(svc, "AUTHORIZED_DEVICES_FILE", str(auth_file)),
+    ):
+        opened_urls = []
+        assert (
+            svc._handle_windows_access_prompt_result(0, "dev-pop", 45835, open_url_fn=opened_urls.append)
+            == "dismissed"
+        )
+        assert json.loads(auth_file.read_text(encoding="utf-8"))["dev-pop"]["pending_count"] == 2
+
+        assert (
+            svc._handle_windows_access_prompt_result(12, "dev-pop", 45835, open_url_fn=opened_urls.append)
+            == "opened_admin"
+        )
+        assert opened_urls == ["http://127.0.0.1:45835/admin?device=dev-pop"]
+
+        assert svc._handle_windows_access_prompt_result(10, "dev-pop", 45835) == "approved"
+        approved_state = json.loads(auth_file.read_text(encoding="utf-8"))["dev-pop"]
+        assert approved_state["permission"] == "rw"
+        assert approved_state["approved_at"] > 0
+        assert approved_state["pending_count"] == 0
+        assert approved_state["approval_key"] == "k-new"
+
+        assert svc._handle_windows_access_prompt_result(11, "dev-pop", 45835) == "denied"
+        denied_state = json.loads(auth_file.read_text(encoding="utf-8"))["dev-pop"]
+        assert denied_state["permission"] == "banned"
+        assert denied_state["approved_at"] == 0
+        assert denied_state["pending_count"] == 0
