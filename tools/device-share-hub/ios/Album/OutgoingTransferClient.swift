@@ -83,6 +83,10 @@ final class OutgoingTransferClient: NSObject, URLSessionTaskDelegate {
         if let timeout = timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
+        if peer.isPc {
+            OnlineGalleryClient.shared.applyLanAuthHeaders(to: &request, method: method,
+                                                           body: file == nil ? (body ?? Data()) : nil)
+        }
         let semaphore = DispatchSemaphore(value: 0)
         var resultError: Error?
         var status = 0

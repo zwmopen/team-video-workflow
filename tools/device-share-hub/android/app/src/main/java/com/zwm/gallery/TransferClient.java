@@ -166,6 +166,7 @@ final class TransferClient {
                 connection.setRequestProperty("X-File-Name", Uri.encode(source.name));
                 connection.setRequestProperty("X-File-Mime", source.mime);
                 connection.setRequestProperty("X-File-Sha256", sha);
+                if (peer.isPc) OnlineGalleryClient.signLanConnection(context, connection, url, "PUT", null);
                 requireChannel(peer);
                 long base = completed;
                 try (InputStream input = source.open(resolver);
@@ -202,13 +203,15 @@ final class TransferClient {
 
     private void request(PeerDevice peer, String method, String path, String type, byte[] body,
                          java.util.Map<String, String> headers) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL("http", peer.ip, peer.port, path).openConnection();
+        URL url = new URL("http", peer.ip, peer.port, path);
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(20000);
         connection.setRequestMethod(method);
         connection.setRequestProperty("Content-Type", type);
         if (headers != null) for (java.util.Map.Entry<String, String> header : headers.entrySet())
             connection.setRequestProperty(header.getKey(), header.getValue());
+        if (peer.isPc) OnlineGalleryClient.signLanConnection(context, connection, url, method, body);
         connection.setDoOutput(true);
         connection.setFixedLengthStreamingMode(body.length);
         try (OutputStream output = connection.getOutputStream()) { output.write(body); }

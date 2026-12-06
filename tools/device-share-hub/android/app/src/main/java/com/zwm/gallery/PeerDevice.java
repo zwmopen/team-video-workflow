@@ -10,6 +10,7 @@ public final class PeerDevice {
     public final int workCount;
     public final long lastSeenMs;
     public final String transport;
+    public final boolean isPc;
 
     PeerDevice(String id, String name, String model, String ip, int port, String state,
                int workCount, long lastSeenMs) {
@@ -18,6 +19,11 @@ public final class PeerDevice {
 
     PeerDevice(String id, String name, String model, String ip, int port, String state,
                int workCount, long lastSeenMs, String transport) {
+        this(id, name, model, ip, port, state, workCount, lastSeenMs, transport, isPcDevice(id, model));
+    }
+
+    PeerDevice(String id, String name, String model, String ip, int port, String state,
+               int workCount, long lastSeenMs, String transport, boolean isPc) {
         this.id = id;
         this.name = name == null || name.trim().isEmpty() ? model : name;
         this.model = model == null ? "" : model;
@@ -27,6 +33,12 @@ public final class PeerDevice {
         this.workCount = workCount;
         this.lastSeenMs = lastSeenMs;
         this.transport = normalizeTransport(transport);
+        this.isPc = isPc;
+    }
+
+    static boolean isPcDevice(String id, String model) {
+        return (id != null && id.startsWith("windows-"))
+                || "Windows PC".equalsIgnoreCase(model == null ? "" : model.trim());
     }
 
     static int parseWorkCount(String value) {
@@ -37,7 +49,8 @@ public final class PeerDevice {
     boolean equalsForDisplay(PeerDevice other) {
         return other != null && name.equals(other.name) && model.equals(other.model)
                 && ip.equals(other.ip) && port == other.port && state.equals(other.state)
-                && workCount == other.workCount && transport.equals(other.transport);
+                && workCount == other.workCount && transport.equals(other.transport)
+                && isPc == other.isPc;
     }
 
     static String normalizeTransport(String value) {

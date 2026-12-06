@@ -664,14 +664,19 @@ public final class OnlineGalleryClient {
     }
 
     private String ensureLocalDeviceId() {
-        SharedPreferences sharePrefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        return resolveLocalDeviceId(context);
+    }
+
+    static String resolveLocalDeviceId(Context ctx) {
+        Context appCtx = ctx.getApplicationContext();
+        SharedPreferences sharePrefs = appCtx.getSharedPreferences("device_share", Context.MODE_PRIVATE);
         String shareDevId = sharePrefs.getString("deviceId", "").trim();
         if (!shareDevId.isEmpty()) return shareDevId;
-        RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(context);
+        RemoteRelayProfile.Stored profile = RemoteRelayProfile.load(appCtx);
         if (profile != null && profile.deviceId != null && !profile.deviceId.trim().isEmpty()) {
             shareDevId = profile.deviceId.trim();
         } else {
-            String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+            String androidId = Settings.Secure.getString(appCtx.getContentResolver(), Settings.Secure.ANDROID_ID);
             shareDevId = "android-" + (androidId == null || androidId.isEmpty() ? UUID.randomUUID().toString() : androidId);
         }
         sharePrefs.edit().putString("deviceId", shareDevId).apply();
@@ -2859,11 +2864,18 @@ public final class OnlineGalleryClient {
 
     private HttpURLConnection openGalleryRequest(URL url, String method, byte[] body) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        signLanConnection(context, connection, url, method, body);
+        return connection;
+    }
+
+    static void signLanConnection(Context ctx, HttpURLConnection connection, URL url, String method, byte[] body) throws Exception {
         String host = url.getHost();
-        boolean isLocalOrLanHost = "127.0.0.1".equals(host) || "localhost".equals(host)
-                || host.matches("10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+");
-        if (isLocalOrLanHost && url.getPath().startsWith("/api/online/")) {
-            String deviceId = ensureLocalDeviceId();
+        String urlPath = url.getPath();
+        boolean isLocalOrLanHost = host != null && ("127.0.0.1".equals(host) || "localhost".equals(host)
+                || host.matches("10\\.[0-9.]+|192\\.168\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+"));
+        boolean isSignablePath = urlPath != null && (urlPath.startsWith("/api/online/") || urlPath.startsWith("/v2/tasks"));
+        if (isLocalOrLanHost && isSignablePath) {
+            String deviceId = resolveLocalDeviceId(ctx);
             if (!deviceId.isEmpty()) {
                 String nonce = java.util.UUID.randomUUID().toString();
                 long time = System.currentTimeMillis();
@@ -2879,10 +2891,9 @@ public final class OnlineGalleryClient {
                 connection.setRequestProperty("X-Album-Time", Long.toString(time));
                 connection.setRequestProperty("X-Album-Nonce", nonce);
                 connection.setRequestProperty("X-Album-Signature", RemoteProtocol.signEs256P1363(
-                        RemoteIdentity.loadOrCreate(context).signingPrivateKey, proof));
+                        RemoteIdentity.loadOrCreate(ctx.getApplicationContext()).signingPrivateKey, proof));
             }
         }
-        return connection;
     }
 
     private String rawHttpGet(URL url) throws Exception {

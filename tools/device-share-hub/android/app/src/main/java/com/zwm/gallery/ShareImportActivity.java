@@ -383,7 +383,7 @@ public final class ShareImportActivity extends Activity {
         }
 
         TextView avatar = new TextView(this);
-        avatar.setText(avatarLetter(peer.name));
+        avatar.setText(peer.isPc ? "💻" : avatarLetter(peer.name));
         avatar.setTextSize(14);
         avatar.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         avatar.setGravity(Gravity.CENTER);
@@ -401,7 +401,7 @@ public final class ShareImportActivity extends Activity {
         name.setMaxLines(1);
         name.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(name);
-        TextView model = text(peer.model + " · 在线", 11, false);
+        TextView model = text(peer.isPc ? "电脑 · 传到下载目录 · 在线" : (peer.model + " · 在线"), 11, false);
         model.setTextColor(ThemePalette.getTextSecondary(this));
         model.setMaxLines(1);
         model.setEllipsize(TextUtils.TruncateAt.END);

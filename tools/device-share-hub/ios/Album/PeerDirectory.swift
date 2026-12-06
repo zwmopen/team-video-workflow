@@ -10,6 +10,20 @@ struct TransferPeer: Equatable {
     let state: String
     let workCount: Int
     let lastSeen: Date
+    let isPc: Bool
+
+    init(id: String, name: String, model: String, host: String, port: UInt16,
+         state: String, workCount: Int, lastSeen: Date, isPc: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.model = model
+        self.host = host
+        self.port = port
+        self.state = state
+        self.workCount = workCount
+        self.lastSeen = lastSeen
+        self.isPc = isPc ?? (id.hasPrefix("windows-") || model == "Windows PC")
+    }
 }
 
 extension Notification.Name {
@@ -59,13 +73,18 @@ final class PeerDirectory {
 
     func peers() -> [TransferPeer] {
         let cutoff = Date().addingTimeInterval(-15)
+        let serverCutoff = Date().addingTimeInterval(-Self.serverPeerFresh)
         lock.lock()
         values = values.filter { $0.value.lastSeen >= cutoff }
-        serverValues = serverValues.filter { $0.value.lastSeen >= cutoff }
+        serverValues = serverValues.filter { $0.value.lastSeen >= serverCutoff }
         // 合并：UDP 直连发现优先，服务端目录兜底（DSH-195）
         var merged = serverValues
         merged.merge(values) { current, _ in current }
-        let result = merged.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // 电脑端始终排在最顶部，其次按名称排序
+        let result = merged.values.sorted {
+            if $0.isPc != $1.isPc { return $0.isPc }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
         lock.unlock()
         return result
     }
@@ -73,8 +92,8 @@ final class PeerDirectory {
     /// 合并电脑服务端设备目录（/api/online/phones 的原始 JSON data）。
     /// 过滤自己（DeviceIdentity.id / 本机 IP）与掉线设备（lastSeenTs 超过新鲜度）。
     func mergeServerPhones(_ data: Data) {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let devices = root["devices"] as? [[String: Any]] else { return }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let devices = root["devices"] as? [[String: Any]] ?? []
         let ownId = DeviceIdentity.id
         let ownHosts = Self.localIPv4Addresses()
         let now = Date()
@@ -96,6 +115,17 @@ final class PeerDirectory {
             serverValues[id] = TransferPeer(id: id, name: name, model: model, host: host,
                                             port: port, state: "online", workCount: workCount,
                                             lastSeen: now)
+        }
+        if let pc = root["pcPeer"] as? [String: Any],
+           let pcId = pc["deviceId"] as? String, !pcId.isEmpty,
+           let pcHost = pc["ip"] as? String, !pcHost.isEmpty {
+            let pcPort = (pc["port"] as? Int).flatMap { UInt16(exactly: $0) } ?? UInt16(OnlineGalleryClient.defaultPort)
+            let pcName = (pc["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "我的电脑"
+            let pcModel = (pc["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Windows PC"
+            serverValues = serverValues.filter { !$0.value.isPc || $0.key == pcId }
+            serverValues[pcId] = TransferPeer(id: pcId, name: pcName, model: pcModel, host: pcHost,
+                                              port: pcPort, state: "online", workCount: -1,
+                                              lastSeen: now, isPc: true)
         }
         let changed = before != Set(serverValues.keys)
         lock.unlock()

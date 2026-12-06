@@ -5387,6 +5387,31 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
     lan_members_expires = 0
     lan_members = {}
     lan_nonces = {}
+    _incoming_transfer_lock = threading.Lock()
+    _incoming_transfer_tasks: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def _parse_v2_transfer_route(path: str) -> Optional[Tuple[str, str, Optional[int]]]:
+        """Parse /v2/tasks reverse-transfer routes into (action, task_id, file_index)."""
+        if path == "/v2/tasks":
+            return ("create", "", None)
+        m_put = re.fullmatch(r"/v2/tasks/([A-Za-z0-9_.-]{4,128})/files/(\d+)", path)
+        if m_put:
+            return ("upload", m_put.group(1), int(m_put.group(2)))
+        m_act = re.fullmatch(r"/v2/tasks/([A-Za-z0-9_.-]{4,128})/(commit|cancel)", path)
+        if m_act:
+            return (m_act.group(2), m_act.group(1), None)
+        return None
+
+    @classmethod
+    def _is_v2_transfer_path(cls, path: str, method: str) -> bool:
+        parsed = cls._parse_v2_transfer_route(path)
+        if not parsed:
+            return False
+        action = parsed[0]
+        if action == "upload":
+            return method == "PUT"
+        return method == "POST"
 
     def _is_explicitly_banned_lan_device(self) -> Tuple[bool, bool]:
         """Return (is_banned, hard_banned) if request carries a banned X-Album-Device."""
@@ -5608,7 +5633,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return False
         if self._is_managed_lan_client():
             if method == "GET" and path in ("/", "/api/online/status"):
-                features = ["livePhoto", "remoteEnroll"]
+                features = ["livePhoto", "remoteEnroll", "pcReceive"]
                 if cfg["profile"] == "legacy" or cfg.get("legacy_writes"):
                     features.extend(("sourceCompare", "onlineRecycle", "lanUpdateRelay"))
                 if cfg["processing"] and cfg["auto_live"]:
@@ -5684,6 +5709,24 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 if cfg["access"] == "direct":
                     return True
                 return True  # verified via _approved_lan_request in do_POST with body bytes
+            if self._is_v2_transfer_path(path, method):
+                is_banned, hard_banned = self._is_explicitly_banned_lan_device()
+                if is_banned:
+                    self.send_json(403, {
+                        "ok": False,
+                        "code": "device_banned" if hard_banned else "device_approval_required",
+                        "message": "该设备已被禁止访问电脑相册" if hard_banned else "该设备未获授权，请在电脑「设备权限」批准后访问",
+                    })
+                    return False
+                if cfg["access"] == "direct":
+                    return True
+                if method == "PUT":
+                    if self._approved_lan_request("PUT", body=None):
+                        return True
+                    self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                         "message": "请在电脑相册批准这台手机"})
+                    return False
+                return True  # POST /v2/tasks* verified with body_bytes in _handle_v2_transfer_post
             if cfg.get("legacy_writes") and method == "POST" and path in self.managed_write_routes:
                 if cfg.get("library_enabled") is False:
                     self.send_json(403, {"ok": False, "code": "library_disabled",
@@ -5730,6 +5773,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if (method == "POST" and path in (
                 {"/api/online/reset-work", "/api/online/transfer-stats/report"} | self.managed_write_routes)
                 and self._is_trusted_lan_client()):
+            return True
+        if self._is_v2_transfer_path(path, method) and self._is_trusted_lan_client():
+            if method == "PUT":
+                if self._approved_lan_request("PUT", body=None):
+                    return True
+                self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                     "message": "请在电脑相册批准这台手机"})
+                return False
             return True
         if method == "GET" and path in ("/", "/api/online/status"):
             self.send_json(200, {"ok": True, "server": "DeviceShareHub-OnlineGallery", "approvalRequired": True})
@@ -6321,6 +6372,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "remoteCatalog",      # 跨网受控远程在线相册（设备证书鉴权 + 按需高清拉取）
                     "transferStats",      # 传输通道统计与 R2 免费额度/预估成本面板
                     "remoteEnroll",       # 局域网自动签发远程工作区设备凭证
+                    "pcReceive",          # 支持手机端通过 /v2/tasks 反向传文件到电脑接收目录
                 ],
                 "remoteCatalogStatus": {
                     "enabled": bool(OnlineGalleryHandler.bridge is not None),
@@ -6457,15 +6509,29 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 d["lastSeen"] = d.get("lastSeen") or time.strftime("%Y-%m-%d %H:%M:%S")
 
             verified = [d for d in devices if d.get("verified")]
+            pc_ip = self._resolve_request_pc_ip()
+            cfg_now = gallery_settings.load_settings()
+            receive_dir = str(cfg_now.get("receive_dir") or gallery_settings.default_receive_dir())
+            pc_peer = {
+                "deviceId": f"windows-{gallery_settings.get_host_id()}",
+                "name": _resolve_host_name(),
+                "model": "Windows PC",
+                "ip": pc_ip,
+                "port": self.server.server_port,
+                "isPc": True,
+                "lastSeenTs": time.time(),
+                "receiveDir": receive_dir,
+            }
             self.send_json(200, {
                 "ok": True,
-                "ip": get_local_ip(),
+                "ip": pc_ip,
                 "port": self.server.server_port,
                 "scannedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "subnets": phone_sync.candidate_subnets(),
                 "onlineCount": len(verified),
                 "totalResponded": len(devices),
                 "devices": devices,
+                "pcPeer": pc_peer,
                 "phonePort": phone_sync.PHONE_ALBUM_PORT,
                 "ttlSeconds": phone_sync.DISCOVER_TTL,
             })
@@ -8019,11 +8085,241 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         return True, ("已记录垃圾备注" if remark else "已清空垃圾备注")
 
+    def _resolve_request_pc_ip(self) -> str:
+        """优先从请求 Host 头提取非回环 IPv4（兼容多网卡/直连客户端），否则回退本机局域网 IP。"""
+        raw_host = (self.headers.get("Host") or "").strip()
+        host_only = raw_host.split(":", 1)[0].strip()
+        if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host_only) and not host_only.startswith("127.") and host_only != "0.0.0.0":
+            return host_only
+        return get_local_ip()
+
+    @staticmethod
+    def _sanitize_incoming_filename(raw_name: str, index: int) -> str:
+        decoded = urllib.parse.unquote(str(raw_name or "")).replace("\\", "/").strip()
+        name = decoded.rsplit("/", 1)[-1].strip()
+        name = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "_", name)
+        name = name.strip(". ")
+        if not name or name in (".", ".."):
+            return f"file_{index}"
+        return name[:180]
+
+    @staticmethod
+    def _unique_dest_path(target_dir: Path, filename: str) -> Path:
+        cand = target_dir / filename
+        if not cand.exists():
+            return cand
+        stem = cand.stem or "file"
+        suffix = cand.suffix
+        for n in range(1, 10000):
+            nxt = target_dir / f"{stem} ({n}){suffix}"
+            if not nxt.exists():
+                return nxt
+        return target_dir / f"{stem}_{uuid.uuid4().hex[:6]}{suffix}"
+
+    def _get_receive_dir(self) -> Path:
+        cfg = gallery_settings.load_settings()
+        raw = str(cfg.get("receive_dir") or "").strip() or gallery_settings.default_receive_dir()
+        target = Path(raw)
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def _resolve_sender_label(self, device_id: str, client_ip: str) -> str:
+        if device_id:
+            with AUTHORIZED_DEVICES_LOCK:
+                entry = load_authorized_devices().get(device_id)
+            if isinstance(entry, dict):
+                lbl = str(entry.get("alias") or entry.get("device_name") or "").strip()
+                if lbl:
+                    return lbl
+        return client_ip or "手机设备"
+
+    def _handle_v2_transfer_post(self, path: str) -> None:
+        parsed = self._parse_v2_transfer_route(path)
+        if not parsed:
+            return self.send_json(404, {"ok": False, "error": "未知传送接口"})
+        action, task_id, _ = parsed
+        try:
+            content_length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            content_length = -1
+        if not 0 <= content_length <= 65536:
+            return self.send_json(400, {"ok": False, "error": "请求体积无效"})
+        body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+        if len(body_bytes) != content_length:
+            return self.send_json(400, {"ok": False, "error": "请求体不完整"})
+
+        need_sig = not self._local_admin_request() and not (
+            self.managed is not None and self.managed.get("access") == "direct"
+        )
+        if need_sig and not self._approved_lan_request("POST", body_bytes):
+            return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                        "message": "请在电脑相册批准这台手机"})
+        client_ip = self.client_address[0] if self.client_address else ""
+        device_id = (getattr(self, "_lan_device_id", "") or self.headers.get("X-Album-Device") or "").strip()
+
+        if action == "create":
+            try:
+                req = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+            except Exception:
+                return self.send_json(400, {"ok": False, "error": "JSON 格式无效"})
+            tid = str(req.get("taskId") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{4,128}", tid):
+                return self.send_json(400, {"ok": False, "error": "taskId 无效"})
+            try:
+                file_count = int(req.get("fileCount") or 0)
+            except (TypeError, ValueError):
+                file_count = -1
+            if not 0 <= file_count <= 10000:
+                return self.send_json(400, {"ok": False, "error": "fileCount 无效"})
+            receive_dir = self._get_receive_dir()
+            staging_dir = receive_dir / ".incoming" / tid
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            now = time.time()
+            with self._incoming_transfer_lock:
+                expired = [k for k, v in self._incoming_transfer_tasks.items() if now - float(v.get("createdAt") or 0) > 7200]
+                for old_id in expired:
+                    old_task = self._incoming_transfer_tasks.pop(old_id, None)
+                    if old_task and old_task.get("stagingDir"):
+                        shutil.rmtree(old_task["stagingDir"], ignore_errors=True)
+                self._incoming_transfer_tasks[tid] = {
+                    "taskId": tid,
+                    "clientIp": client_ip,
+                    "deviceId": device_id,
+                    "senderName": self._resolve_sender_label(device_id, client_ip),
+                    "text": str(req.get("text") or ""),
+                    "fileCount": file_count,
+                    "stagingDir": str(staging_dir),
+                    "files": {},
+                    "createdAt": now,
+                }
+            return self.send_json(200, {"ok": True, "taskId": tid})
+
+        with self._incoming_transfer_lock:
+            task = self._incoming_transfer_tasks.get(task_id)
+            if task is None:
+                return self.send_json(404, {"ok": False, "error": "传送任务不存在或已过期"})
+            if task.get("clientIp") != client_ip or (task.get("deviceId") and device_id != task.get("deviceId")):
+                return self.send_json(403, {"ok": False, "error": "任务归属设备不匹配"})
+            self._incoming_transfer_tasks.pop(task_id, None)
+
+        staging_dir = Path(task["stagingDir"])
+        if action == "cancel":
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            return self.send_json(200, {"ok": True, "cancelled": True})
+
+        receive_dir = self._get_receive_dir()
+        saved_files: List[str] = []
+        total_bytes = 0
+        try:
+            for idx in sorted(task["files"].keys()):
+                meta = task["files"][idx]
+                part_path = Path(meta["partPath"])
+                if not part_path.is_file():
+                    continue
+                dest = self._unique_dest_path(receive_dir, meta["name"])
+                shutil.move(str(part_path), str(dest))
+                saved_files.append(dest.name)
+                total_bytes += int(meta.get("size") or 0)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+        sender_name = task.get("senderName") or client_ip or "手机"
+        self._admin_event_log().record(
+            "transfer",
+            f"已接收来自 {sender_name} 的 {len(saved_files)} 个文件（{', '.join(saved_files[:3])}{' 等' if len(saved_files) > 3 else ''}）",
+            status="成功",
+            device_id=device_id,
+            task_id=task_id,
+            detail=f"{total_bytes} bytes -> {receive_dir}",
+        )
+        _notify_windows_files_received(sender_name, saved_files, str(receive_dir))
+        return self.send_json(200, {
+            "ok": True,
+            "taskId": task_id,
+            "savedCount": len(saved_files),
+            "files": saved_files,
+            "receiveDir": str(receive_dir),
+        })
+
+    def _handle_v2_task_upload(self, task_id: str, index: int) -> None:
+        client_ip = self.client_address[0] if self.client_address else ""
+        device_id = (getattr(self, "_lan_device_id", "") or self.headers.get("X-Album-Device") or "").strip()
+        with self._incoming_transfer_lock:
+            task = self._incoming_transfer_tasks.get(task_id)
+            if task is None:
+                return self.send_json(404, {"ok": False, "error": "传送任务不存在或已过期"})
+            if task.get("clientIp") != client_ip or (task.get("deviceId") and device_id != task.get("deviceId")):
+                return self.send_json(403, {"ok": False, "error": "任务归属设备不匹配"})
+            staging_dir = Path(task["stagingDir"])
+
+        try:
+            content_length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            content_length = -1
+        max_single = 4 * 1024 * 1024 * 1024
+        if not 0 <= content_length <= max_single:
+            return self.send_json(400, {"ok": False, "error": "文件大小无效"})
+
+        part_path = staging_dir / f"{index}.part"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        remaining = content_length
+        received = 0
+        try:
+            with open(part_path, "wb") as out:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(131072, remaining))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    digest.update(chunk)
+                    received += len(chunk)
+                    remaining -= len(chunk)
+        except Exception as exc:
+            part_path.unlink(missing_ok=True)
+            return self.send_json(500, {"ok": False, "error": f"写入临时文件失败: {exc}"})
+
+        if received != content_length:
+            part_path.unlink(missing_ok=True)
+            return self.send_json(400, {"ok": False, "error": "文件传输中断或长度不匹配"})
+
+        expected_sha = (self.headers.get("X-File-Sha256") or "").strip().lower()
+        actual_sha = digest.hexdigest().lower()
+        if expected_sha and expected_sha != actual_sha:
+            part_path.unlink(missing_ok=True)
+            return self.send_json(400, {"ok": False, "error": "文件 SHA-256 校验失败"})
+
+        safe_name = self._sanitize_incoming_filename(self.headers.get("X-File-Name", ""), index)
+        with self._incoming_transfer_lock:
+            task = self._incoming_transfer_tasks.get(task_id)
+            if task is None:
+                part_path.unlink(missing_ok=True)
+                return self.send_json(404, {"ok": False, "error": "传送任务已取消"})
+            task["files"][index] = {
+                "name": safe_name,
+                "partPath": str(part_path),
+                "size": received,
+                "sha256": actual_sha,
+            }
+        return self.send_json(200, {"ok": True, "index": index, "name": safe_name, "bytes": received})
+
+    def do_PUT(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if not self._allow_gallery_request(path, "PUT"):
+            return
+        route = self._parse_v2_transfer_route(path)
+        if route and route[0] == "upload" and route[2] is not None:
+            return self._handle_v2_task_upload(route[1], route[2])
+        self.send_json(404, {"ok": False, "error": "不支持的 PUT 路径"})
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if not self._allow_gallery_request(path, "POST"):
             return
+        if self._is_v2_transfer_path(path, "POST"):
+            return self._handle_v2_transfer_post(path)
         if self.managed is not None and path in (
             "/api/online/live-config", "/api/online/live-process", "/api/online/live-generate",
             "/api/online/live-engine-config", "/api/online/live-open-dir",
@@ -10775,6 +11071,45 @@ def _notify_windows_access_request(
                 _ACCESS_NOTIFY_ACTIVE.discard(key)
 
     threading.Thread(target=_run, daemon=True, name="AccessNotifyToast").start()
+    return True
+
+
+def _notify_windows_files_received(sender_name: str, files: List[str], receive_dir: str) -> bool:
+    """收到手机反传文件后弹一条非阻塞系统气泡提醒。"""
+    if sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST") or not files:
+        return False
+    safe_sender = str(sender_name or "手机").replace("'", "").replace('"', "").replace("\r", " ").replace("\n", " ").strip()[:32]
+    preview = "、".join(files[:2]).replace("'", "").replace('"', "")
+    if len(files) > 2:
+        preview += f" 等 {len(files)} 个文件"
+    title = "工作相册 · 已接收手机文件"
+    body = f"收到来自「{safe_sender}」的 {preview}，已保存到 {receive_dir}"
+
+    def _run():
+        import subprocess
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "Add-Type -AssemblyName System.Drawing; "
+            "$n = New-Object System.Windows.Forms.NotifyIcon; "
+            "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+            "$n.Visible = $true; "
+            f"$n.ShowBalloonTip(5000, '{title}', '{body}', [System.Windows.Forms.ToolTipIcon]::Info); "
+            "Start-Sleep -Seconds 6; "
+            "$n.Dispose()"
+        )
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="ReceiveNotifyToast").start()
     return True
 
 

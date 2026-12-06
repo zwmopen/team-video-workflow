@@ -125,8 +125,13 @@ final class TransferViewController: UIViewController, UITableViewDataSource, UIT
         let cell = tableView.dequeueReusableCell(withIdentifier: identifier) ?? UITableViewCell(style: .subtitle, reuseIdentifier: identifier)
         let peer = peers[indexPath.row]
         let baseName = peer.name.isEmpty ? peer.model : peer.name
-        cell.textLabel?.text = peer.workCount >= 0 ? "\(baseName)（作品数 \(peer.workCount)）" : baseName
-        cell.detailTextLabel?.text = "\(peer.model)  ·  WiFi"
+        if peer.isPc {
+            cell.textLabel?.text = "💻 \(baseName)"
+            cell.detailTextLabel?.text = "电脑 · 传到下载目录  ·  WiFi"
+        } else {
+            cell.textLabel?.text = peer.workCount >= 0 ? "\(baseName)（作品数 \(peer.workCount)）" : baseName
+            cell.detailTextLabel?.text = "\(peer.model)  ·  WiFi"
+        }
         cell.textLabel?.font = .boldSystemFont(ofSize: 16)
         cell.backgroundColor = peer.id == selectedID ? view.tintColor.withAlphaComponent(0.14) : AppColors.secondaryBackground
         cell.layer.cornerRadius = 15

@@ -247,7 +247,11 @@ public final class OnlineService extends Service {
         LinkedHashMap<String, PeerDevice> merged = new LinkedHashMap<>(SERVER_PEERS);
         merged.putAll(PEERS);
         ArrayList<PeerDevice> result = new ArrayList<>(merged.values());
-        result.sort((left, right) -> left.name.compareToIgnoreCase(right.name));
+        // 电脑端永远排在最顶部，其次按名称排序展示手机设备
+        result.sort((left, right) -> {
+            if (left.isPc != right.isPc) return left.isPc ? -1 : 1;
+            return left.name.compareToIgnoreCase(right.name);
+        });
         return result;
     }
 
@@ -1937,7 +1941,7 @@ public final class OnlineService extends Service {
 
     // ==================== DSH-195：服务端设备目录兜底 ====================
 
-    /** 电脑服务端地址：用户手工指定优先，否则用信标自动学到的。 */
+    /** 电脑服务端地址：手填 > 新鲜信标 > 已发现地址 > 最近成功地址。 */
     private String pcServerBaseUrl() {
         SharedPreferences prefs = getSharedPreferences("device_share", Context.MODE_PRIVATE);
         String manual = prefs.getString("manualPcServerUrl", "").trim();
@@ -1946,9 +1950,13 @@ public final class OnlineService extends Service {
         if (!manual.isEmpty() && !isLoopbackUrl(manual) && !manualUrlSuspended) {
             return manual.endsWith("/") ? manual.substring(0, manual.length() - 1) : manual;
         }
-        String beacon = prefs.getString("beaconPcServerUrl", "").trim();
-        if (beacon.isEmpty()) return "";
-        return beacon.endsWith("/") ? beacon.substring(0, beacon.length() - 1) : beacon;
+        for (String key : new String[]{"beaconPcServerUrl", "customPcServerUrl", "lastGoodPcServerUrl"}) {
+            String candidate = prefs.getString(key, "").trim();
+            if (!candidate.isEmpty() && !isLoopbackUrl(candidate)) {
+                return candidate.endsWith("/") ? candidate.substring(0, candidate.length() - 1) : candidate;
+            }
+        }
+        return "";
     }
 
     /** 当前返回的 base 是否来自「手动填写」——用于判定失败计数该记在谁头上 */
@@ -1997,6 +2005,7 @@ public final class OnlineService extends Service {
                         conn.setConnectTimeout(8000);
                         conn.setReadTimeout(8000);
                         conn.setRequestMethod("GET");
+                        OnlineGalleryClient.signLanConnection(this, conn, url, "GET", null);
                         if (conn.getResponseCode() != 200) {
                             DiagnosticLog.write(this, "server_directory_http", "code=" + conn.getResponseCode());
                             return;
@@ -2042,37 +2051,52 @@ public final class OnlineService extends Service {
         }
     }
 
-    /** 解析 /api/online/phones 的 devices[]，过滤自己与掉线设备，合并后广播刷新。 */
+    /** 解析 /api/online/phones 的 devices[] 与 pcPeer，过滤自己与掉线设备，合并后广播刷新。 */
     private void mergeServerDirectory(String body) {
         try {
             JSONObject root = new JSONObject(body);
             JSONArray devices = root.optJSONArray("devices");
-            if (devices == null) return;
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             String ownId = prefs.getString("deviceId", "");
             String ownIp = localIpAddress();
             long now = System.currentTimeMillis();
             Set<String> before = new HashSet<>(SERVER_PEERS.keySet());
 
-            for (int i = 0; i < devices.length(); i++) {
-                JSONObject device = devices.optJSONObject(i);
-                if (device == null) continue;
-                String id = device.optString("deviceId", "").trim();
-                String ip = device.optString("ip", "").trim();
-                if (id.isEmpty() || ip.isEmpty()) continue;
-                if (id.equals(ownId) || ip.equals(ownIp)) continue;
-                // 服务端 lastSeenTs 是 epoch 秒；缺失时按在线处理
-                double seenTs = device.optDouble("lastSeenTs", 0);
-                if (seenTs > 0 && now - seenTs * 1000.0 > SERVER_PEER_FRESH_MS) continue;
-                int port = device.optInt("port", HTTP_PORT);
-                String name = device.optString("name", "").trim();
-                String model = device.optString("model", "").trim();
-                int workCount = -1;
-                JSONObject counts = device.optJSONObject("workCounts");
-                if (counts != null) workCount = counts.optInt("total", -1);
-                PeerDevice peer = new PeerDevice(id, name, model, ip, port, "online",
-                        workCount, now, "WiFi");
-                SERVER_PEERS.put(id, peer);
+            if (devices != null) {
+                for (int i = 0; i < devices.length(); i++) {
+                    JSONObject device = devices.optJSONObject(i);
+                    if (device == null) continue;
+                    String id = device.optString("deviceId", "").trim();
+                    String ip = device.optString("ip", "").trim();
+                    if (id.isEmpty() || ip.isEmpty()) continue;
+                    if (id.equals(ownId) || ip.equals(ownIp)) continue;
+                    // 服务端 lastSeenTs 是 epoch 秒；缺失时按在线处理
+                    double seenTs = device.optDouble("lastSeenTs", 0);
+                    if (seenTs > 0 && now - seenTs * 1000.0 > SERVER_PEER_FRESH_MS) continue;
+                    int port = device.optInt("port", HTTP_PORT);
+                    String name = device.optString("name", "").trim();
+                    String model = device.optString("model", "").trim();
+                    int workCount = -1;
+                    JSONObject counts = device.optJSONObject("workCounts");
+                    if (counts != null) workCount = counts.optInt("total", -1);
+                    PeerDevice peer = new PeerDevice(id, name, model, ip, port, "online",
+                            workCount, now, "WiFi");
+                    SERVER_PEERS.put(id, peer);
+                }
+            }
+
+            JSONObject pcPeer = root.optJSONObject("pcPeer");
+            if (pcPeer != null) {
+                String pcId = pcPeer.optString("deviceId", "").trim();
+                String pcIp = pcPeer.optString("ip", "").trim();
+                if (!pcId.isEmpty() && !pcIp.isEmpty()) {
+                    int pcPort = pcPeer.optInt("port", OnlineGalleryClient.DEFAULT_PC_PORT);
+                    String pcName = pcPeer.optString("name", "我的电脑").trim();
+                    String pcModel = pcPeer.optString("model", "Windows PC").trim();
+                    SERVER_PEERS.entrySet().removeIf(entry -> entry.getValue().isPc && !pcId.equals(entry.getKey()));
+                    SERVER_PEERS.put(pcId, new PeerDevice(
+                            pcId, pcName, pcModel, pcIp, pcPort, "online", -1, now, "WiFi", true));
+                }
             }
 
             if (!before.equals(new HashSet<>(SERVER_PEERS.keySet()))) {
@@ -2113,6 +2137,7 @@ public final class OnlineService extends Service {
         if (socket == null || socket.isClosed()) return;
         byte[] data = "ZWMDS2_DISCOVER".getBytes(StandardCharsets.UTF_8);
         for (PeerDevice peer : new ArrayList<>(SERVER_PEERS.values())) {
+            if (peer.isPc) continue;
             try {
                 socket.send(new DatagramPacket(data, data.length,
                         InetAddress.getByName(peer.ip), DISCOVERY_PORT));

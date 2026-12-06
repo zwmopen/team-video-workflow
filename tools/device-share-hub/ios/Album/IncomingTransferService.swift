@@ -217,7 +217,9 @@ final class IncomingTransferService: P2PTransferEngine.Delegate {
         lastServerDirectoryAt = now
         let baseUrl = OnlineGalleryClient.shared.resolveBaseUrl()
         guard !baseUrl.isEmpty, let url = URL(string: "\(baseUrl)/api/online/phones") else { return }
-        URLSession.shared.dataTask(with: url) { data, response, error in
+        var request = URLRequest(url: url)
+        OnlineGalleryClient.shared.applyLanAuthHeaders(to: &request, method: "GET", body: nil)
+        URLSession.shared.dataTask(with: request) { data, response, error in
             guard error == nil,
                   let response = response as? HTTPURLResponse, response.statusCode == 200,
                   let data = data else { return }

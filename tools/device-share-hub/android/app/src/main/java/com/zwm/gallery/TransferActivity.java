@@ -256,9 +256,10 @@ public final class TransferActivity extends Activity {
             item.setAllCaps(false);
             item.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             item.setPadding(dp(16), dp(10), dp(16), dp(10));
-            String displayName = peer.name;
-            if (peer.workCount >= 0) displayName += "（作品数 " + peer.workCount + "）";
-            item.setText(displayName + "\n" + peer.model + "  ·  " + peer.transport);
+            String displayName = (peer.isPc ? "💻 " : "") + peer.name;
+            if (!peer.isPc && peer.workCount >= 0) displayName += "（作品数 " + peer.workCount + "）";
+            String subtitle = peer.isPc ? ("电脑 · 传到下载目录  ·  " + peer.transport) : (peer.model + "  ·  " + peer.transport);
+            item.setText(displayName + "\n" + subtitle);
             item.setTextSize(15);
             boolean chosen = selected != null && selected.id.equals(peer.id);
             item.setTextColor(chosen ? Color.WHITE : ThemePalette.getTextPrimary(this));

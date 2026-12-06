@@ -730,33 +730,44 @@ public final class OnlineGalleryClient {
 
     private func galleryRead(_ url: URL, body: Data? = nil) -> URLRequest {
         var request = URLRequest(url: url)
+        let method: String
         if let body = body {
+            method = "POST"
             request.httpMethod = "POST"
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        } else {
+            method = "GET"
         }
+        applyLanAuthHeaders(to: &request, method: method, body: body)
+        return request
+    }
+
+    public func applyLanAuthHeaders(to request: inout URLRequest, method: String, body: Data?) {
+        guard let url = request.url else { return }
+        let path = url.path
+        guard path.hasPrefix("/api/online/") || path.hasPrefix("/v2/tasks") else { return }
         let remoteDevice = (RemoteRelayProfile.load()?.certificate["deviceId"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let device = (remoteDevice?.isEmpty == false ? remoteDevice! : DeviceIdentity.id)
         guard let host = url.host, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               host.range(of: #"^(127\.0\.0\.1|localhost|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+)$"#,
                          options: .regularExpression) != nil,
-              !device.isEmpty else { return request }
+              !device.isEmpty else { return }
         let time = Int64(Date().timeIntervalSince1970 * 1000)
         let nonce = UUID().uuidString
         let target = components.percentEncodedPath + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
         let targetHash = Self.galleryProofHash(Data(target.utf8))
-        var proof: [String: Any] = ["method": body == nil ? "GET" : "POST", "targetHash": targetHash,
+        var proof: [String: Any] = ["method": method, "targetHash": targetHash,
                                     "deviceId": device, "time": time, "nonce": nonce]
         if let body = body {
             proof["bodyHash"] = Self.galleryProofHash(body)
         }
-        guard let signature = try? RemoteIdentity.sign(proof) else { return request }
+        guard let signature = try? RemoteIdentity.sign(proof) else { return }
         request.setValue(device, forHTTPHeaderField: "X-Album-Device")
         request.setValue(String(time), forHTTPHeaderField: "X-Album-Time")
         request.setValue(nonce, forHTTPHeaderField: "X-Album-Nonce")
         request.setValue(signature, forHTTPHeaderField: "X-Album-Signature")
-        return request
     }
 
     private static func galleryProofHash(_ data: Data) -> String {
