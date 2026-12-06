@@ -896,7 +896,21 @@ public final class OnlineGalleryClient {
         applyBeaconUrl(url, "", "", onAddressChanged);
     }
 
+    public static boolean shouldIgnoreBeaconForManualPin(String manualUrl, String beaconUrl) {
+        String manual = manualUrl == null ? "" : manualUrl.trim();
+        if (manual.isEmpty() || isLoopbackUrl(manual)) return false;
+        String incoming = beaconUrl == null ? "" : beaconUrl.trim();
+        return !incoming.equals(manual);
+    }
+
     private void applyBeaconUrl(String url, String hostId, String hostName, Runnable onAddressChanged) {
+        SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        String manual = prefs.getString("manualPcServerUrl", "").trim();
+        if (shouldIgnoreBeaconForManualPin(manual, url)) {
+            DiagnosticLog.write(context, "beacon_skipped_manual_pin",
+                    "manual=" + manual + " incoming=" + hostId + " url=" + url);
+            return;
+        }
         String paired = getPairedHostId();
         if (!shouldAcceptBeaconHost(paired, hostId)) {
             DiagnosticLog.write(context, "beacon_ignored_other_host",
@@ -912,7 +926,6 @@ public final class OnlineGalleryClient {
         }
         upsertSavedHost(hostId, hostName, url);
 
-        SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
         String prev = prefs.getString("beaconPcServerUrl", "").trim();
         boolean changed = !url.equals(prev);
 
@@ -923,7 +936,6 @@ public final class OnlineGalleryClient {
 
         // 仅当用户「手工指定」了地址时才不让信标接管；
         // 自动发现的地址必须允许被信标更新，否则电脑换 IP 后手机会一直连旧地址。
-        String manual = prefs.getString("manualPcServerUrl", "").trim();
         boolean userPinned = !manual.isEmpty() && !isLoopbackUrl(manual);
 
         if (!userPinned) {
@@ -1046,6 +1058,46 @@ public final class OnlineGalleryClient {
         return targets;
     }
 
+    private static String trimBaseUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    private void ingestStatusHostMetadata(String baseUrl, String jsonBody) {
+        if (jsonBody == null || jsonBody.trim().isEmpty()) return;
+        try {
+            ingestStatusHostMetadata(baseUrl, new JSONObject(jsonBody));
+        } catch (Exception ignored) {}
+    }
+
+    private void ingestStatusHostMetadata(String baseUrl, JSONObject json) {
+        if (json == null) return;
+        String cleanUrl = trimBaseUrl(baseUrl);
+        String incomingHostId = json.optString("hostId", "").trim();
+        String incomingHostName = json.optString("hostName", "").trim();
+        if (incomingHostId.isEmpty()) return;
+        recordDiscoveredHost(incomingHostId, incomingHostName, cleanUrl);
+        SharedPreferences prefs = context.getSharedPreferences("device_share", Context.MODE_PRIVATE);
+        String manual = trimBaseUrl(prefs.getString("manualPcServerUrl", ""));
+        String curPaired = getPairedHostId();
+        boolean manualMatchesTarget = !manual.isEmpty() && manual.equals(cleanUrl);
+        if (curPaired.isEmpty() || manualMatchesTarget) {
+            if (!incomingHostId.equals(curPaired) || !incomingHostName.equals(getPairedHostName())) {
+                setPairedHost(incomingHostId, incomingHostName);
+            }
+            upsertSavedHost(incomingHostId, incomingHostName, cleanUrl);
+        } else if (curPaired.equals(incomingHostId)) {
+            if (!incomingHostName.isEmpty() && !incomingHostName.equals(getPairedHostName())) {
+                setPairedHost(curPaired, incomingHostName);
+            }
+            upsertSavedHost(incomingHostId, incomingHostName, cleanUrl);
+        }
+    }
+
     private boolean ping(String baseUrl) {
         try {
             URL url = new URL(baseUrl + "/api/online/status");
@@ -1053,6 +1105,15 @@ public final class OnlineGalleryClient {
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(3000);
             int code = conn.getResponseCode();
+            if (code == 200) {
+                try (java.io.InputStream in = conn.getInputStream()) {
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                    ingestStatusHostMetadata(baseUrl, new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                } catch (Exception ignored) {}
+            }
             conn.disconnect();
             return code == 200;
         } catch (Exception e) {
@@ -1317,7 +1378,8 @@ public final class OnlineGalleryClient {
     public void fetchServerFingerprint(Callback<String> callback) {
         executor.execute(() -> {
             try {
-                URL url = new URL(resolveBaseUrl() + "/api/online/status");
+                final String targetBaseUrl = resolveBaseUrl();
+                URL url = new URL(targetBaseUrl + "/api/online/status");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(2500);
                 conn.setReadTimeout(2500);
@@ -1336,18 +1398,7 @@ public final class OnlineGalleryClient {
                 conn.disconnect();
                 String body = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
                 JSONObject json = new JSONObject(body);
-                String incomingHostId = json.optString("hostId", "").trim();
-                String incomingHostName = json.optString("hostName", "").trim();
-                String curPaired = getPairedHostId();
-                if (curPaired.isEmpty() && !incomingHostId.isEmpty()) {
-                    setPairedHost(incomingHostId, incomingHostName);
-                    upsertSavedHost(incomingHostId, incomingHostName, resolveBaseUrl());
-                } else if (!curPaired.isEmpty() && curPaired.equals(incomingHostId) && !incomingHostName.isEmpty()) {
-                    if (!incomingHostName.equals(getPairedHostName())) {
-                        setPairedHost(curPaired, incomingHostName);
-                    }
-                    upsertSavedHost(incomingHostId, incomingHostName, resolveBaseUrl());
-                }
+                ingestStatusHostMetadata(targetBaseUrl, json);
                 int total = json.optInt("totalWorks", -1);
                 // watchdog 缺字段时留空，调用方见空串会保守地照常刷新（宁可多刷，不可漏刷）
                 JSONObject wd = json.optJSONObject("watchdog");

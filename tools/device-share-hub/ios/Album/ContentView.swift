@@ -1663,6 +1663,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                         self.showToast(msg)
                     }
                     self.renderOnlineUI()
+                    if OnlineGalleryClient.shared.pairedHostName.isEmpty {
+                        OnlineGalleryClient.shared.fetchServerFingerprint { _ in }
+                    }
                     if shouldPopPrompt {
                         self.showAlbumAccessHelp()
                     }

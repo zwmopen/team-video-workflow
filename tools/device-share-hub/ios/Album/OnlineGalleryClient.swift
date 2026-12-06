@@ -979,12 +979,20 @@ public final class OnlineGalleryClient {
     /// 局域网主动发现（UDP 信标 / /api/online/status 验真 / 候选回退命中）的电脑地址：
     /// 同步写入 custom / lastGood / beacon，并在已失效时清掉过期的手填地址，避免换网段后旧 IP 永久卡死。
     public func applyDiscoveredBaseUrl(_ urlString: String, hostId: String? = nil, hostName: String? = nil) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.normalizeServerUrlInput(urlString)
         guard !trimmed.isEmpty, !Self.isLoopback(trimmed) else { return }
-        let currentPaired = pairedHostId
-        guard Self.shouldAcceptBeaconHost(pairedHostId: currentPaired, incomingHostId: hostId) else { return }
         let cleanHostId = (hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanHostName = (hostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let manual = prefs.string(forKey: Self.prefManualUrlKey).map({ Self.normalizeServerUrlInput($0) }),
+           !manual.isEmpty, !Self.isLoopback(manual), manual != trimmed {
+            // 保留手选地址（防另一台 PC 的广播把手动切换抢回去），仅登记发现记录
+            if !cleanHostId.isEmpty || !cleanHostName.isEmpty {
+                recordDiscoveredHost(hostId: cleanHostId, hostName: cleanHostName, url: trimmed)
+            }
+            return
+        }
+        let currentPaired = pairedHostId
+        guard Self.shouldAcceptBeaconHost(pairedHostId: currentPaired, incomingHostId: hostId) else { return }
         if currentPaired.isEmpty, !cleanHostId.isEmpty {
             setPairedHost(cleanHostId, name: cleanHostName)
         } else if !currentPaired.isEmpty && currentPaired == cleanHostId && !cleanHostName.isEmpty && cleanHostName != pairedHostName {
@@ -992,10 +1000,6 @@ public final class OnlineGalleryClient {
         }
         if !cleanHostId.isEmpty || !cleanHostName.isEmpty {
             upsertSavedHost(hostId: cleanHostId, hostName: cleanHostName, url: trimmed)
-        }
-        if let manual = prefs.string(forKey: Self.prefManualUrlKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !manual.isEmpty, manual != trimmed {
-            prefs.removeObject(forKey: Self.prefManualUrlKey)
         }
         prefs.set(trimmed, forKey: prefCustomUrlKey)
         prefs.set(trimmed, forKey: Self.prefLastGoodKey)
@@ -1053,6 +1057,28 @@ public final class OnlineGalleryClient {
         return comps.url?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
     }
 
+    private func ingestStatusHostMetadata(baseUrl: String, json: [String: Any]) {
+        let cleanUrl = Self.normalizeServerUrlInput(baseUrl)
+        let incomingHostId = (json["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingHostName = (json["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !incomingHostId.isEmpty else { return }
+        recordDiscoveredHost(hostId: incomingHostId, hostName: incomingHostName, url: cleanUrl)
+        let manual = Self.normalizeServerUrlInput(prefs.string(forKey: Self.prefManualUrlKey) ?? "")
+        let curPaired = pairedHostId
+        let manualMatchesTarget = !manual.isEmpty && manual == cleanUrl
+        if curPaired.isEmpty || manualMatchesTarget {
+            if incomingHostId != curPaired || incomingHostName != pairedHostName {
+                setPairedHost(incomingHostId, name: incomingHostName)
+            }
+            upsertSavedHost(hostId: incomingHostId, hostName: incomingHostName, url: cleanUrl)
+        } else if curPaired == incomingHostId {
+            if !incomingHostName.isEmpty && incomingHostName != pairedHostName {
+                setPairedHost(curPaired, name: incomingHostName)
+            }
+            upsertSavedHost(hostId: incomingHostId, hostName: incomingHostName, url: cleanUrl)
+        }
+    }
+
     public func probeSpecificBaseUrl(_ rawUrl: String, completion: @escaping (Bool, String) -> Void) {
         let normalized = Self.normalizeServerUrlInput(rawUrl)
         guard !normalized.isEmpty, let url = URL(string: "\(normalized)/api/online/status") else {
@@ -1073,6 +1099,7 @@ public final class OnlineGalleryClient {
                 DispatchQueue.main.async { completion(false, reason) }
                 return
             }
+            self?.ingestStatusHostMetadata(baseUrl: normalized, json: json)
             self?.cachedBaseUrl = normalized
             self?.markBaseUrlGood(normalized)
             let works = (json["totalWorks"] as? Int) ?? 0
@@ -1187,9 +1214,13 @@ public final class OnlineGalleryClient {
         }
         var request = galleryRead(url)
         request.timeoutInterval = 3
-        session.dataTask(with: galleryTimedRequest(request)) { [weak self] _, response, _ in
+        session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
             if ok {
+                if let data = data,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    self?.ingestStatusHostMetadata(baseUrl: baseUrl, json: json)
+                }
                 self?.cachedBaseUrl = baseUrl
                 self?.markBaseUrlGood(baseUrl)
                 completion(true)
@@ -1311,20 +1342,7 @@ public final class OnlineGalleryClient {
                 }
                 return
             }
-            if let self = self,
-               let incomingHostId = (json["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !incomingHostId.isEmpty {
-                let incomingHostName = (json["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if self.pairedHostId.isEmpty {
-                    self.setPairedHost(incomingHostId, name: incomingHostName)
-                    self.upsertSavedHost(hostId: incomingHostId, hostName: incomingHostName, url: baseUrl)
-                } else if self.pairedHostId == incomingHostId {
-                    if !incomingHostName.isEmpty && incomingHostName != self.pairedHostName {
-                        self.setPairedHost(incomingHostId, name: incomingHostName)
-                    }
-                    self.upsertSavedHost(hostId: incomingHostId, hostName: incomingHostName, url: baseUrl)
-                }
-            }
+            self?.ingestStatusHostMetadata(baseUrl: baseUrl, json: json)
             if let vs = json["viewState"] as? [String: Any] {
                 self?.consumeRemoteViewState(vs)
             }

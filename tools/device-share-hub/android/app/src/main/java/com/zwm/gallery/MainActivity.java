@@ -4196,13 +4196,21 @@ public final class MainActivity extends Activity {
         return (hour / 24) + " 天前";
     }
 
-    private void switchToHostRecord(OnlineGalleryClient.HostRecord host) {
-        if (host == null || host.url.isEmpty()) return;
-        onlineClient.switchToHost(host.hostId, host.hostName, host.url);
+    private void clearOnlineUiForHostChange() {
+        selectedOnlineCategory = WorkCategory.ALL;
         onlineWorks.clear();
         lastCategoriesResult = null;
         onlineListFromSnapshot = false;
         onlineSnapshotAtMs = 0L;
+        if (isOnlineMode && categoryBar != null) {
+            updateOnlineCategoryCounts(null, java.util.Collections.emptyList());
+        }
+    }
+
+    private void switchToHostRecord(OnlineGalleryClient.HostRecord host) {
+        if (host == null || host.url.isEmpty()) return;
+        onlineClient.switchToHost(host.hostId, host.hostName, host.url);
+        clearOnlineUiForHostChange();
         onlineNeedsApproval = false;
         pendingApprovalPromptOnSwitch = true;
         if (!isOnlineMode) {
@@ -4314,9 +4322,7 @@ public final class MainActivity extends Activity {
                 .setNeutralButton("手动输 IP", (d, w) -> showEditPcIpDialog())
                 .setPositiveButton("解锁绑定", (d, w) -> {
                     onlineClient.unlockPairedHost();
-                    onlineWorks.clear();
-                    lastCategoriesResult = null;
-                    onlineListFromSnapshot = false;
+                    clearOnlineUiForHostChange();
                     toast("已解除绑定，正在重新搜索电脑…");
                     refreshOnlineWorks(true);
                 })
@@ -4492,15 +4498,24 @@ public final class MainActivity extends Activity {
                     onlineNeedsApproval = true;
                     boolean shouldPopPrompt = pendingApprovalPromptOnSwitch;
                     pendingApprovalPromptOnSwitch = false;
-                    onlineWorks.clear();
-                    lastCategoriesResult = null;
-                    onlineListFromSnapshot = false;
+                    clearOnlineUiForHostChange();
                     OnlineListCache.clear(MainActivity.this);
                     statusText.setText("○ 设备未授权 · 点击申请");
                     statusText.setContentDescription("设备未授权，点按申请访问权限");
                     statusText.setClickable(true);
                     finishVisibleRefresh("设备未授权，请申请访问权限");
                     renderOnlineApprovalCard();
+                    onlineClient.fetchServerFingerprint(new OnlineGalleryClient.Callback<String>() {
+                        @Override
+                        public void onSuccess(String fp) {
+                            if (onlineNeedsApproval && isOnlineMode && !isFinishing()) {
+                                renderOnlineApprovalCard();
+                            }
+                        }
+
+                        @Override
+                        public void onError(Exception ignored) {}
+                    });
                     if (shouldPopPrompt && !isFinishing()) {
                         showApprovalRequestDialog();
                     }
@@ -9531,9 +9546,7 @@ public final class MainActivity extends Activity {
                         String url = normalizePcAddress(raw);
                         // 走「手工指定」通道：明确表达意图，不会被自动信标悄悄改掉
                         onlineClient.setManualBaseUrl(url);
-                        onlineWorks.clear();
-                        lastCategoriesResult = null;
-                        onlineListFromSnapshot = false;
+                        clearOnlineUiForHostChange();
                         pendingApprovalPromptOnSwitch = true;
                         DiagnosticLog.write(this, "online_manual_address", url);
                         toast("已设置电脑地址: " + url);

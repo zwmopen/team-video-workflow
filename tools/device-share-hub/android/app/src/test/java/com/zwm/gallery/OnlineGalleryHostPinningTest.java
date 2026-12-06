@@ -57,4 +57,16 @@ public final class OnlineGalleryHostPinningTest {
         assertEquals("host-c", merged.get(1).hostId);
         assertEquals("host-b", merged.get(2).hostId);
     }
+
+    @Test
+    public void manualPinIgnoresUnsolicitedBeaconsFromOtherUrls() {
+        assertTrue(OnlineGalleryClient.shouldIgnoreBeaconForManualPin(
+                "http://192.168.10.226:27302", "http://192.168.10.226:45835"));
+        assertFalse(OnlineGalleryClient.shouldIgnoreBeaconForManualPin(
+                "http://192.168.10.226:27302", "http://192.168.10.226:27302"));
+        assertFalse(OnlineGalleryClient.shouldIgnoreBeaconForManualPin(
+                "", "http://192.168.10.226:45835"));
+        assertFalse(OnlineGalleryClient.shouldIgnoreBeaconForManualPin(
+                "http://127.0.0.1:45835", "http://192.168.10.226:45835"));
+    }
 }
