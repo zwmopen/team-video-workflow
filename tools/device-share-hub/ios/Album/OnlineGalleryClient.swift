@@ -898,11 +898,15 @@ public final class OnlineGalleryClient {
     }
 
     public func recordDiscoveredHost(_ payload: LanDiscovery.BeaconPayload) {
-        let cleanUrl = payload.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        recordDiscoveredHost(hostId: payload.hostId, hostName: payload.hostName, url: payload.url)
+    }
+
+    public func recordDiscoveredHost(hostId: String, hostName: String, url: String) {
+        let cleanUrl = Self.normalizeServerUrlInput(url)
         guard !cleanUrl.isEmpty, !Self.isLoopback(cleanUrl) else { return }
         let nowMs = Date().timeIntervalSince1970 * 1000
-        let entry = SavedPcHost(hostId: payload.hostId, hostName: payload.hostName, url: cleanUrl, lastSeenMs: nowMs)
-        let key = payload.hostId.isEmpty ? cleanUrl : payload.hostId
+        let entry = SavedPcHost(hostId: hostId, hostName: hostName, url: cleanUrl, lastSeenMs: nowMs)
+        let key = hostId.isEmpty ? cleanUrl : hostId
         stateLock.lock()
         discoveredHosts[key] = entry
         let saved = loadSavedHosts()
