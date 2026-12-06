@@ -10729,6 +10729,7 @@ def _notify_windows_access_request(
     if sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST"):
         return False
     if not _should_emit_access_notify(device_id):
+        print(f"[access-notify] throttled device_id={device_id}", flush=True)
         return False
     key = (device_id or "").strip() or "_unknown"
     with _ACCESS_NOTIFY_LOCK:
@@ -10744,23 +10745,27 @@ def _notify_windows_access_request(
     def _run():
         import subprocess
         try:
+            print(f"[access-notify] spawning popup device_id={device_id} ip={client_ip}", flush=True)
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_cmd],
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 timeout=55,
                 check=False,
             )
-            _handle_windows_access_prompt_result(
-                int(proc.returncode or 0),
+            rc = int(proc.returncode or 0)
+            outcome = _handle_windows_access_prompt_result(
+                rc,
                 device_id=device_id,
                 port=port,
                 bridge=bridge,
                 event_log=event_log,
             )
-        except Exception:
-            pass
+            err_txt = (proc.stderr or b"").decode("utf-8", "replace").strip()
+            print(f"[access-notify] done device_id={device_id} rc={rc} outcome={outcome} err={err_txt[:180]}", flush=True)
+        except Exception as exc:
+            print(f"[access-notify] failed device_id={device_id} err={exc}", flush=True)
         finally:
             with _ACCESS_NOTIFY_LOCK:
                 _ACCESS_NOTIFY_ACTIVE.discard(key)
