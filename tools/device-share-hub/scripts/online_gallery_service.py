@@ -2529,6 +2529,54 @@ def scan_errors() -> Dict[str, Any]:
     return {"count": len(items), "recent": items[-10:]}
 
 
+def _extract_v2_metadata_compare_fields(aux: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]]:
+    """Extract sourceMaterialPath and pageMap from V2 metadata.json canonical structure."""
+    if not isinstance(aux, dict):
+        return "", []
+    canonical = aux.get("canonical")
+    if not isinstance(canonical, dict):
+        return "", []
+    src_obj = canonical.get("source") if isinstance(canonical.get("source"), dict) else {}
+    src_mat_path = str(src_obj.get("materialPath") or "").strip()
+    if not src_mat_path or not os.path.isdir(src_mat_path):
+        mat_paths = src_obj.get("materialPaths")
+        if isinstance(mat_paths, list):
+            for cand in mat_paths:
+                cand_s = str(cand or "").strip()
+                if cand_s and os.path.isdir(cand_s):
+                    src_mat_path = cand_s
+                    break
+    if src_mat_path and not os.path.isdir(src_mat_path):
+        src_mat_path = ""
+
+    outputs_obj = canonical.get("outputs") if isinstance(canonical.get("outputs"), dict) else {}
+    out_pages = outputs_obj.get("pages")
+    page_map: List[Dict[str, Any]] = []
+    if isinstance(out_pages, list):
+        for idx, item in enumerate(out_pages):
+            if not isinstance(item, dict):
+                continue
+            src_path = str(item.get("sourcePath") or item.get("sourceImage") or "").strip()
+            if not src_path:
+                continue
+            raw_page = item.get("page")
+            if isinstance(raw_page, int):
+                page_num = raw_page
+            elif isinstance(raw_page, str) and raw_page.lstrip("Pp").isdigit():
+                page_num = int(raw_page.lstrip("Pp"))
+            else:
+                page_num = idx + 1
+            out_path = str(item.get("path") or item.get("output") or item.get("file") or "").strip()
+            out_name = os.path.basename(out_path.replace("\\", "/")) if out_path else f"P{page_num}.png"
+            page_map.append({
+                "page": f"P{page_num}",
+                "output": out_name,
+                "path": out_path or out_name,
+                "sourcePath": src_path,
+            })
+    return src_mat_path, page_map
+
+
 def sort_work_images(images: List[str], manifest_data: Optional[Dict[str, Any]] = None) -> List[str]:
     """智能对作品图片进行语义排序：
     1. 优先对齐 manifest.json 中显式声明的 pageMap / pages 顺序；
@@ -2703,6 +2751,7 @@ class WorkScanner:
         # ⚠️ 必须是 RLock：快照更新与 wire 缓存作废可能会在同线程内重入嵌套！
         self._scan_state_lock = threading.RLock()
         self._scan_refreshing = False
+        self._scan_pending_force: bool = False
         self._scan_revision = 0
         self._cached_scan_revision = 0
         self._cleanup_refreshing = False
@@ -2719,7 +2768,9 @@ class WorkScanner:
         self._force_scan_throttled = 0
         # 在线回收站各 Tab 的列表缓存：{folder: (时间戳, 作品列表)}
         # 阶段库作品数可达 500+，每条都要读文案文件，不缓存的话手机每次切 Tab 都要等 1.5s+
+        self._stage_cache_lock = threading.RLock()
         self._stage_cache: Dict[str, Any] = {}
+        self._stage_counts_cache: Dict[str, Tuple[float, int]] = {}
         # 单作品目录级 mtime+size 极速增量缓存：避免每次 force scan 重复跑 414 万次正则与磁盘递归
         self._inspect_cache: Dict[Tuple[str, str, str], Tuple[Any, Dict[str, Any], Dict[str, Any]]] = {}
         # 「文件名 -> 绝对路径」索引：兼容 iOS 旧契约 /api/online/image?path=<文件名>
@@ -2824,7 +2875,7 @@ class WorkScanner:
         force=True（手机下拉刷新）时绕过缓存。
         """
         now = time.time()
-        with self._lock:
+        with self._stage_cache_lock:
             cached = self._stage_cache.get(folder_name)
             if cached and not force and (now - cached[0] < 300.0):
                 return cached[1]
@@ -2851,27 +2902,35 @@ class WorkScanner:
             out.append(w)
         out.sort(key=lambda w: w.get("updatedAt", 0), reverse=True)
 
-        with self._lock:
+        with self._stage_cache_lock:
             self._stage_cache[folder_name] = (now, out)
         return out
 
     def get_stage_works_count(self, folder_name: str, force: bool = False) -> int:
+        now = time.time()
         if not force:
-            with self._lock:
+            with self._stage_cache_lock:
                 cached = self._stage_cache.get(folder_name)
                 if cached:
                     return len(cached[1])
+                cnt_cached = self._stage_counts_cache.get(folder_name)
+                if cnt_cached and (now - cnt_cached[0] < 30.0):
+                    return cnt_cached[1]
         base = os.path.join(self.root, folder_name)
-        return len(list(self._iter_work_dirs(base)))
+        count = len(list(self._iter_work_dirs(base)))
+        with self._stage_cache_lock:
+            self._stage_counts_cache[folder_name] = (time.time(), count)
+        return count
 
     def invalidate_stage_cache(self) -> None:
-        """作废回收站两个 Tab 的 5 秒缓存。
+        """作废回收站两个 Tab 的缓存与计数缓存（不阻塞在扫描大锁上）。
 
         任何会改变阶段库内容的入口（重置 / 删除 / 使用）改完磁盘后都应调用，
         否则手机端紧接着的那次列表请求会拿到陈旧值。
         """
-        with self._lock:
+        with self._stage_cache_lock:
             self._stage_cache.clear()
+            self._stage_counts_cache.clear()
         self.invalidate_wire_cache()
 
     def resolve_stage_work(self, work_id: str) -> Optional[Dict[str, Any]]:
@@ -2946,10 +3005,13 @@ class WorkScanner:
         if not isinstance(manifest_data, dict):
             manifest_data = {}
 
+        v2_src_root, v2_page_map = _extract_v2_metadata_compare_fields(manifest_data)
+
         raw_page_map = (
             manifest_data.get("pageMap")
             or manifest_data.get("sourcePageMap")
             or manifest_data.get("pagePlan")
+            or v2_page_map
             or []
         )
         page_map = raw_page_map if isinstance(raw_page_map, list) else []
@@ -2960,6 +3022,7 @@ class WorkScanner:
             or manifest_data.get("rawMaterialPath")
             or manifest_data.get("sourceCurrentPath")
             or manifest_data.get("sourceOriginalPath")
+            or v2_src_root
             or ""
         ).strip()
 
@@ -2970,11 +3033,13 @@ class WorkScanner:
                 sub_dir = os.path.join(dir_path, cand_sub)
                 if os.path.isdir(sub_dir):
                     try:
-                        for fn in sorted(os.listdir(sub_dir)):
+                        cands: List[str] = []
+                        for fn in os.listdir(sub_dir):
                             if os.path.splitext(fn)[1].lower() in IMAGE_EXTENSIONS:
                                 full_s = os.path.join(sub_dir, fn)
                                 if os.path.isfile(full_s):
-                                    local_src_imgs.append(full_s)
+                                    cands.append(full_s)
+                        local_src_imgs = sort_work_images(cands)
                     except Exception:
                         pass
                     if local_src_imgs:
@@ -2998,11 +3063,13 @@ class WorkScanner:
         src_dir_imgs: List[str] = []
         if src_root and os.path.isdir(src_root):
             try:
-                for fn in sorted(os.listdir(src_root)):
+                cands = []
+                for fn in os.listdir(src_root):
                     if os.path.splitext(fn)[1].lower() in IMAGE_EXTENSIONS:
                         full_s = os.path.join(src_root, fn)
                         if os.path.isfile(full_s):
-                            src_dir_imgs.append(full_s)
+                            cands.append(full_s)
+                src_dir_imgs = sort_work_images(cands)
             except Exception:
                 pass
 
@@ -3035,11 +3102,17 @@ class WorkScanner:
         for idx, img_rel in enumerate(images):
             out_bn = os.path.basename(str(img_rel).replace("\\", "/"))
             page_stem = os.path.splitext(out_bn)[0]
+            cleaned_stem = re.sub(r'[（(]\s*修改版\s*\d+\s*[）)]', '', page_stem).strip()
+            p_match = re.match(r'^([pP]\d+)', page_stem)
+            p_tok = p_match.group(1) if p_match else ""
 
             pm = (
                 pm_by_out.get(out_bn)
                 or pm_by_out.get(page_stem)
                 or pm_by_out.get(page_stem.lower())
+                or (pm_by_out.get(cleaned_stem) if cleaned_stem else None)
+                or (pm_by_out.get(p_tok.upper()) if p_tok else None)
+                or (pm_by_out.get(p_tok.lower()) if p_tok else None)
             )
             if not pm and idx < len(page_map) and isinstance(page_map[idx], dict):
                 pm = page_map[idx]
@@ -3611,6 +3684,83 @@ class WorkScanner:
             print(f"[WorkScanner] 瞬时剔除 {pruned_count} 套已物理删除的作品快照，当前保留 {len(valid)} 套")
         return pruned_count
 
+    def apply_work_mutation_in_memory(
+        self,
+        work_id: str,
+        updater=None,
+        *,
+        match_source_path: str = "",
+        remove: bool = False,
+        remove_source_path: str = "",
+        moved_work: Optional[Dict[str, Any]] = None,
+        insert_work: Optional[Dict[str, Any]] = None,
+        clear_stage_cache: bool = False,
+        schedule_bg_scan: bool = True,
+    ) -> int:
+        """毫秒级原地更新/剔除/插入内存作品快照并作废 wire 缓存，绝不申请扫描大锁 self._lock。"""
+        def _norm_abs(p: str) -> str:
+            return os.path.normcase(os.path.abspath(p)) if p else ""
+
+        norm_match = _norm_abs(match_source_path)
+        norm_remove_src = _norm_abs(remove_source_path)
+
+        with self._scan_state_lock:
+            cached = list(self._cached_works)
+            new_works: List[Dict[str, Any]] = []
+            if remove:
+                for w in cached:
+                    wid = w.get("id")
+                    if wid == work_id:
+                        continue
+                    if norm_remove_src:
+                        wp = _norm_abs(w.get("path", ""))
+                        ws = _norm_abs(w.get("source_path", ""))
+                        if wp == norm_remove_src or ws == norm_remove_src:
+                            continue
+                    new_works.append(w)
+                if moved_work is not None:
+                    self._moved_works[work_id] = moved_work
+            elif insert_work is not None:
+                ins = dict(insert_work)
+                ins_id = ins.get("id") or work_id
+                new_works.append(ins)
+                for w in cached:
+                    wid = w.get("id")
+                    if wid == work_id or wid == ins_id:
+                        continue
+                    new_works.append(w)
+                self._moved_works.pop(work_id, None)
+                if ins_id:
+                    self._moved_works.pop(ins_id, None)
+            else:
+                for w in cached:
+                    wid = w.get("id")
+                    matched = (wid == work_id)
+                    if not matched and norm_match:
+                        wp = _norm_abs(w.get("path", ""))
+                        ws = _norm_abs(w.get("source_path", ""))
+                        if wp == norm_match or ws == norm_match:
+                            matched = True
+                    if matched and updater is not None:
+                        nw = dict(w)
+                        updater(nw)
+                        new_works.append(nw)
+                    else:
+                        new_works.append(w)
+
+            self._cached_works = new_works
+            self._works_by_id = {w["id"]: w for w in new_works if w.get("id")}
+            self._scan_revision += 1
+            self._cached_scan_revision = self._scan_revision
+            self._wire_revision = -1
+            remaining = len(new_works)
+
+        if clear_stage_cache:
+            self.invalidate_stage_cache()
+        if schedule_bg_scan:
+            self._schedule_background_scan(force=True)
+        return remaining
+
     def scan_throttled(self, force: bool = False) -> List[Dict[str, Any]]:
         """兼容现有 HTTP 调用方的快照入口。"""
         return self.scan_snapshot_throttled(force=force)[0]
@@ -3660,17 +3810,31 @@ class WorkScanner:
         return cached, cached_revision
 
     def _schedule_background_scan(self, force: bool = False) -> bool:
-        """启动至多一个后台扫描；返回是否新启动了任务。"""
+        """启动至多一个后台扫描（支持运行期间新写变更的 pending 合并续扫）；返回是否新启动了任务。"""
         with self._scan_state_lock:
             if self._scan_refreshing:
+                if force:
+                    self._scan_pending_force = True
                 return False
             self._scan_refreshing = True
 
         def _run_scan():
-            started = time.perf_counter()
+            works: List[Dict[str, Any]] = []
+            cur_force = force
+            passes = 0
             try:
-                works = self.scan(force=force)
-                print(f"[DSH-157] background scan complete: works={len(works)} elapsed_ms={_dsh157_elapsed_ms(started)}")
+                while True:
+                    passes += 1
+                    started = time.perf_counter()
+                    works = self.scan(force=cur_force)
+                    print(f"[DSH-157] background scan complete: works={len(works)} elapsed_ms={_dsh157_elapsed_ms(started)}")
+                    with self._scan_state_lock:
+                        if self._scan_pending_force and passes < 3:
+                            self._scan_pending_force = False
+                            cur_force = True
+                            continue
+                        self._scan_refreshing = False
+                        break
                 # DSH-182：扫描完顺手预热封面缩略图（独立线程，不占用本线程退出）
                 try:
                     if self.library_profile == "legacy":
@@ -3682,6 +3846,7 @@ class WorkScanner:
             finally:
                 with self._scan_state_lock:
                     self._scan_refreshing = False
+                    self._scan_pending_force = False
 
         thread = threading.Thread(target=_run_scan, name="DSH157-list-scan", daemon=True)
         try:
@@ -3689,6 +3854,7 @@ class WorkScanner:
         except Exception:
             with self._scan_state_lock:
                 self._scan_refreshing = False
+                self._scan_pending_force = False
             raise
         return True
 
@@ -3856,7 +4022,9 @@ class WorkScanner:
                 # 此前只清 _cached_works / _last_scan_time，漏了 _stage_cache
                 # （回收站两个 Tab 的 5 秒缓存）⇒ 手机端点「重置」后立刻重拉列表，
                 # 仍拿到 useCount=1 的旧值，表现为「重置失败」（5 秒后又自己好）。
-                self._stage_cache.clear()
+                with self._stage_cache_lock:
+                    self._stage_cache.clear()
+                    self._stage_counts_cache.clear()
             if not force and self._cached_works and (now - self._last_scan_time < SCAN_CACHE_TTL):
                 return self._cached_works
 
@@ -3984,8 +4152,8 @@ class WorkScanner:
 
             # 按时间倒序（标题通常带时间戳）
             results.sort(key=lambda w: w.get("title", ""), reverse=True)
-            self._works_by_id = {w["id"]: w for w in results}
             with self._scan_state_lock:
+                self._works_by_id = {w["id"]: w for w in results}
                 self._last_scan_time = time.time()
                 self._scan_revision += 1
                 self._cached_scan_revision = self._scan_revision
@@ -4503,6 +4671,12 @@ class WorkScanner:
                                 if page_map:
                                     manifest_data["pageMap"] = page_map
                 # 仅补来源相关字段；原 manifest 的其他字段保持原样。
+                if allow_compare and aux_name == "metadata.json":
+                    v2_src_mat, v2_pm = _extract_v2_metadata_compare_fields(aux)
+                    if v2_src_mat and not manifest_data.get("sourceMaterialPath"):
+                        manifest_data["sourceMaterialPath"] = v2_src_mat
+                    if v2_pm and not manifest_data.get("pageMap"):
+                        manifest_data["pageMap"] = v2_pm
                 for key in (
                     "sourcePath", "sourceMaterialPath", "sourceMaterialPaths",
                     "rawMaterialPath", "sourceCurrentPath", "sourceOriginalPath",
@@ -5633,7 +5807,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return False
         if self._is_managed_lan_client():
             if method == "GET" and path in ("/", "/api/online/status"):
-                features = ["livePhoto", "remoteEnroll", "pcReceive"]
+                features = ["livePhoto", "remoteEnroll", "pcReceive", "openWorkFolder"]
                 if cfg["profile"] == "legacy" or cfg.get("legacy_writes"):
                     features.extend(("sourceCompare", "onlineRecycle", "lanUpdateRelay"))
                 if cfg["processing"] and cfg["auto_live"]:
@@ -5727,6 +5901,20 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                                          "message": "请在电脑相册批准这台手机"})
                     return False
                 return True  # POST /v2/tasks* verified with body_bytes in _handle_v2_transfer_post
+            if method == "POST" and path == "/api/online/open-work-folder":
+                if cfg.get("library_enabled") is False:
+                    self.send_json(403, {"ok": False, "code": "library_disabled",
+                                         "message": "电脑端已关闭在线相册读取"})
+                    return False
+                is_banned, hard_banned = self._is_explicitly_banned_lan_device()
+                if is_banned:
+                    self.send_json(403, {
+                        "ok": False,
+                        "code": "device_banned" if hard_banned else "device_approval_required",
+                        "message": "该设备已被禁止访问电脑相册" if hard_banned else "该设备未获授权，请在电脑「设备权限」批准后访问",
+                    })
+                    return False
+                return True  # verified via _approved_lan_request in do_POST with body bytes
             if cfg.get("legacy_writes") and method == "POST" and path in self.managed_write_routes:
                 if cfg.get("library_enabled") is False:
                     self.send_json(403, {"ok": False, "code": "library_disabled",
@@ -5771,7 +5959,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             return True
         # These handlers verify the signed request body before mutating state.
         if (method == "POST" and path in (
-                {"/api/online/reset-work", "/api/online/transfer-stats/report"} | self.managed_write_routes)
+                {"/api/online/reset-work", "/api/online/transfer-stats/report", "/api/online/open-work-folder"} | self.managed_write_routes)
                 and self._is_trusted_lan_client()):
             return True
         if self._is_v2_transfer_path(path, method) and self._is_trusted_lan_client():
@@ -6361,6 +6549,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "onlineRecycle",      # 在线回收站双 Tab（已使用 / 已标记垃圾）
                     "garbageRemark",      # 垃圾样本备注
                     "workPath",           # 作品文件夹路径（复制路径按钮）
+                    "openWorkFolder",     # 长按「复制路径」在电脑打开作品文件夹
                     "phoneCountSync",     # 手机本地分享次数回读电脑
                     "phoneDiscovery",     # 电脑主动扫描在线手机
                     "lanUpdateRelay",     # 局域网更新中转：手机连不上 GitHub，电脑代取清单+安装包
@@ -7680,10 +7869,23 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             except Exception as _me:
                 print(f"[Warn] 更新 manifest.json 失败: {_me}")
 
-        # 4. 强制刷新扫描器缓存
-        self.scanner.scan(force=True)
-        updated_work = self.scanner.get_work(work_id)
-        remaining_images = updated_work.get("images", []) if updated_work else [img for img in current_images if img != img_name]
+        # 4. 内存原地更新图片列表并触发后台异步对账（秒回不阻塞）
+        remaining_images = [
+            img for img in current_images
+            if os.path.basename(str(img).replace("\\", "/")) != img_name and img != img_name
+        ]
+        target_work["images"] = list(remaining_images)
+        target_work["imageCount"] = len(remaining_images)
+        self.scanner.apply_work_mutation_in_memory(
+            work_id,
+            lambda w: w.update({
+                "images": list(remaining_images),
+                "imageCount": len(remaining_images),
+            }),
+            match_source_path=real_dir,
+            clear_stage_cache=False,
+            schedule_bg_scan=True,
+        )
 
         return True, f"已成功删除图片 {img_name}", remaining_images
 
@@ -8333,6 +8535,16 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/admin/"):
             return self._handle_admin_post(path)
 
+        if path == "/api/online/open-work-folder" and not self._local_admin_request():
+            content_length = int(self.headers.get("Content-Length", "0") or 0)
+            if not 0 < content_length <= 8192:
+                return self.send_json(400, {"ok": False, "message": "请求格式无效"})
+            body_bytes = self.rfile.read(content_length)
+            if not self._approved_lan_request("POST", body_bytes):
+                return self.send_json(403, {"ok": False, "code": "device_approval_required",
+                                            "message": "请在电脑相册批准这台手机"})
+            self.rfile = BytesIO(body_bytes)
+
         if (self.managed is not None and not self._local_admin_request()
                 and path in (
                     "/api/online/use-work", "/api/online/restore",
@@ -8407,7 +8619,17 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         item_upd = dict(item)
                         item_upd["pending_key_candidate"] = key
                         item_upd["pending_signing_public_key"] = signing_key
-                        item_upd["pending_count"] = int(item_upd.get("pending_count") or 0) + 1
+                        req_ids = list(item_upd.get("request_ids") or [])
+                        should_notify = bool(request_id or is_access_req)
+                        if request_id:
+                            if request_id in req_ids:
+                                should_notify = False
+                            else:
+                                req_ids.append(request_id)
+                                item_upd["request_ids"] = req_ids[-64:]
+                                item_upd["pending_count"] = int(item_upd.get("pending_count") or 0) + 1
+                        else:
+                            item_upd["pending_count"] = int(item_upd.get("pending_count") or 0) + 1
                         item_upd["last_seen_ip"] = client_ip
                         item_upd["requested_at"] = int(time.time())
                         devices[device_id] = item_upd
@@ -8418,14 +8640,26 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             status="待确认",
                             device_id=device_id,
                         )
+                        if should_notify:
+                            _notify_windows_access_request(
+                                device_id,
+                                clean_name,
+                                client_ip,
+                                self.server.server_port,
+                                bridge=self.bridge,
+                                event_log=self._admin_event_log(),
+                                key_changed=True,
+                            )
+                        host_label = _resolve_host_name()
+                        mismatch_msg = f"设备签名密钥已变更，已向「{host_label}」发送重新授权申请，请在电脑弹窗或工作台设备卡片中点击「允许」"
                         return self.send_json(403, {
                             "ok": False,
                             "code": "device_key_mismatch",
-                            "error": "设备签名密钥已变更（可能因重装升级），请在电脑「设备权限」页重新批准该设备",
-                            "message": "设备签名密钥已变更（可能因重装升级），请在电脑「设备权限」页重新批准该设备",
+                            "error": mismatch_msg,
+                            "message": mismatch_msg,
                         })
                     perm = admin_console.normalize_permission(item)
-                    if item.get("approval_key") and perm == "banned" and (item.get("banned_at") or not (request_id or is_access_req)):
+                    if item.get("approval_key") and perm == "banned" and not (request_id or is_access_req):
                         return self.send_json(403, {"ok": False, "code": "device_banned",
                                                     "message": "该设备已被禁止访问电脑成品库"})
                     if not item.get("approval_key"):
@@ -8559,9 +8793,11 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             save_authorized_devices(devices)
                         perm = admin_console.normalize_permission(item)
                     if perm not in ("rw", "ro"):
+                        host_label = _resolve_host_name()
+                        pending_cnt = int(item.get("pending_count") or 0)
                         return self.send_json(403, {"ok": False, "code": "approval_pending",
-                                                    "pendingCount": int(item.get("pending_count") or 0),
-                                                    "message": "请在电脑的设备权限页面批准"})
+                                                    "pendingCount": pending_cnt,
+                                                    "message": f"已向「{host_label}」发送在线相册访问申请（第 {pending_cnt} 次），请在电脑弹窗或工作台设备卡片中点击「允许」"})
                 if is_access_req or self.bridge is None:
                     return self.send_json(200, {"ok": True, "localApproved": True, "permission": perm})
                 try:
@@ -8941,9 +9177,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                             json.dumps({"id": work["id"], "title": work.get("title") or "本地照片", "images": imgs}, ensure_ascii=False),
                             encoding="utf-8",
                         )
-                self.scanner.invalidate_stage_cache()
-                if not str(work.get("id") or "").startswith("__local_ai__:"):
-                    self.scanner.scan(force=True)
+                self.scanner.apply_work_mutation_in_memory(
+                    work.get("id") or work_id,
+                    lambda w: w.update({"images": list(imgs), "imageCount": len(imgs)}),
+                    clear_stage_cache=False,
+                    schedule_bg_scan=(not str(work.get("id") or "").startswith("__local_ai__:")),
+                )
                 try:
                     thumb_cache_dir = os.path.join(tempfile.gettempdir(), "gallery_thumb_cache")
                     wid_str = str(work.get("id") or work_id)
@@ -9051,6 +9290,9 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         if path == "/api/online/live-open-dir":
             return self._handle_live_open_dir_post()
+
+        if path == "/api/online/open-work-folder":
+            return self._handle_open_work_folder_post()
 
         if path == "/api/online/use-work":
             content_length = int(self.headers.get("Content-Length", 0))
@@ -9190,15 +9432,48 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
             msg = f"已记录第 {new_count} 次使用" + ("，已移入「_已发送」" if moved else "，作品保留在货架（手机端发送不归档）")
 
-            self.scanner.invalidate_stage_cache()
-            self.scanner.scan(force=True)
-
             max_u = int(target_work.get("maxUses") or 10)
+            rem_uses = max(0, max_u - new_count)
+            last_used_ms = dist.get("lastUsedAtMs", now_ms)
+            status_label = "已发送" if new_count >= 2 else "已发1次"
+
+            def _apply_use(w: Dict[str, Any]) -> None:
+                w["useCount"] = new_count
+                w["used"] = True
+                w["maxUses"] = max_u
+                w["remainingUses"] = rem_uses
+                w["statusLabel"] = status_label
+                w["dispatchedTo"] = list(dispatched_list)
+                w["dispatchedVersions"] = list(dispatched_versions)
+                w["firstSharedAtMs"] = dist.get("firstSharedAtMs", 0)
+                w["expireAtMs"] = 0
+                w["lastUsedAtMs"] = last_used_ms
+                w["originDevice"] = dist.get("originDevice", "")
+
+            _apply_use(target_work)
+            if moved:
+                self.scanner.apply_work_mutation_in_memory(
+                    work_id,
+                    remove=True,
+                    remove_source_path=dir_path,
+                    moved_work=target_work,
+                    clear_stage_cache=True,
+                    schedule_bg_scan=True,
+                )
+            else:
+                self.scanner.apply_work_mutation_in_memory(
+                    work_id,
+                    _apply_use,
+                    match_source_path=dir_path,
+                    clear_stage_cache=False,
+                    schedule_bg_scan=True,
+                )
+
             self.send_json(200, {
                 "ok": True,
                 "workId": work_id,
                 "useCount": new_count,
-                "remainingUses": max(0, max_u - new_count),
+                "remainingUses": rem_uses,
                 "moved": moved,
                 "targetPath": target_dest_path,
                 "message": msg,
@@ -9333,29 +9608,43 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             elif orig_shelf:
                 target_work["shelf"] = orig_shelf
 
-            with self.scanner._lock:
-                self.scanner._works_by_id[work_id] = target_work
-                if "__link_" in work_id:
-                    self.scanner._works_by_id[work_id.split("__link_")[0]] = target_work
-                for idx, cw in enumerate(self.scanner._cached_works):
-                    if cw.get("id") == work_id:
-                        self.scanner._cached_works[idx] = target_work
-                        break
-                self.scanner._moved_works.pop(work_id, None)
-                self.scanner._stage_cache.clear()
-                self.scanner._scan_revision += 1
-                self.scanner._cached_scan_revision = self.scanner._scan_revision
-                rev_now = self.scanner._cached_scan_revision
-                works_now = list(self.scanner._cached_works)
-            self.scanner.update_wire_cache(works_now, rev_now)
+            with self.scanner._scan_state_lock:
+                in_active = work_id in self.scanner._works_by_id
+            if moved or not in_active:
+                self.scanner.apply_work_mutation_in_memory(
+                    work_id,
+                    insert_work=target_work,
+                    clear_stage_cache=True,
+                    schedule_bg_scan=True,
+                )
+            else:
+                def _apply_reset(w: Dict[str, Any]) -> None:
+                    w["useCount"] = 0
+                    w["used"] = False
+                    w["maxUses"] = max_u
+                    w["remainingUses"] = max_u
+                    w["statusLabel"] = ""
+                    w["dispatchedTo"] = []
+                    w["dispatchedVersions"] = []
+                    w["firstSharedAtMs"] = 0
+                    w["lastUsedAtMs"] = 0
+                    w["expireAtMs"] = 0
+                    w["originDevice"] = ""
+                    w["stage"] = "已发送0次"
+                    if not is_link:
+                        w["path"] = target_work["path"]
+                        w["shelf"] = target_work["shelf"]
+                        w["folder"] = target_work["folder"]
+                    elif orig_shelf:
+                        w["shelf"] = orig_shelf
 
-            # 将耗时的全盘深度重新扫描放入后台守护线程异步执行（彻底消除超时与死锁）
-            threading.Thread(
-                target=self.scanner.scan,
-                kwargs={"force": True},
-                name="bg-scan-after-reset",
-                daemon=True
-            ).start()
+                self.scanner.apply_work_mutation_in_memory(
+                    work_id,
+                    _apply_reset,
+                    match_source_path=dir_path,
+                    clear_stage_cache=True,
+                    schedule_bg_scan=True,
+                )
 
             self.send_json(200, {
                 "ok": True,
@@ -9402,7 +9691,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                         "action": "already_archived",
                         "message": f"作品已在电脑端「{stage_hit.get('folder')}」归档",
                         "targetPath": stage_hit.get("path", ""),
-                        "remainingWorks": len(self.scanner.scan()),
+                        "remainingWorks": self.scanner.snapshot_count(),
                     })
                     return
                 if stage_hit:
@@ -9419,14 +9708,19 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 # 【软链接镜像删除（仅限普通跨城市软链接镜像）】：
                 # 仅解绑当前副货架上的软链接，绝对不污染/移走主货架物理本体！
                 unlink_ok, unlink_msg = unlink_junction(dir_path, self.scanner.root)
-                self.scanner.scan(force=True)
+                remaining_after_unlink = self.scanner.apply_work_mutation_in_memory(
+                    work_id,
+                    remove=True,
+                    clear_stage_cache=False,
+                    schedule_bg_scan=True,
+                )
                 self.send_json(200, {
                     "ok": True,
                     "workId": work_id,
                     "isSymlink": True,
                     "action": "junction_unlinked",
                     "message": "软链接镜像已从当前货架安全解绑移除，物理本体保留在原货架不受影响",
-                    "remainingWorks": len(self.scanner.scan())
+                    "remainingWorks": remaining_after_unlink
                 })
                 return
 
@@ -9466,7 +9760,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             except Exception as _ce:
                 print(f"[Warn] 清理关联软链接失败: {_ce}")
 
-            self.scanner.scan(force=True)
+            remaining_after_del = self.scanner.apply_work_mutation_in_memory(
+                work_id,
+                remove=True,
+                remove_source_path=dir_path,
+                moved_work=target_work,
+                clear_stage_cache=True,
+                schedule_bg_scan=True,
+            )
 
             # 触发电脑端统一通知（异步不阻塞）
             try:
@@ -9502,7 +9803,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 "message": action_desc,
                 "targetPath": target_dest,
                 "remark": remark,
-                "remainingWorks": len(self.scanner.scan())
+                "remainingWorks": remaining_after_del
             })
             return
 
@@ -9571,24 +9872,25 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     "message": msg or "恢复失败",
                 })
 
-            # 局部内存更新 + 作废回收站缓存
-            with self.scanner._lock:
-                target_work["useCount"] = 0
-                target_work["used"] = False
-                target_work["remainingUses"] = int(target_work.get("maxUses") or 10)
-                target_work["statusLabel"] = ""
-                target_work["dispatchedTo"] = []
-                target_work["dispatchedVersions"] = []
-                target_work["path"] = target_dest
-                target_work["stage"] = "已发送0次"
-                shelf_cand = os.path.basename(os.path.dirname(target_dest))
-                target_work["shelf"] = shelf_cand
-                target_work["destination"] = shelf_cand
-                target_work["folder"] = shelf_cand
-                self.scanner._works_by_id[work_id] = target_work
-                self.scanner._moved_works.pop(work_id, None)
-                self.scanner._stage_cache.clear()
-            self.scanner.scan(force=True)
+            # 局部内存更新 + 作废回收站缓存 + 后台异步对账（秒回不阻塞）
+            target_work["useCount"] = 0
+            target_work["used"] = False
+            target_work["remainingUses"] = int(target_work.get("maxUses") or 10)
+            target_work["statusLabel"] = ""
+            target_work["dispatchedTo"] = []
+            target_work["dispatchedVersions"] = []
+            target_work["path"] = target_dest
+            target_work["stage"] = "已发送0次"
+            shelf_cand = os.path.basename(os.path.dirname(target_dest))
+            target_work["shelf"] = shelf_cand
+            target_work["destination"] = shelf_cand
+            target_work["folder"] = shelf_cand
+            self.scanner.apply_work_mutation_in_memory(
+                work_id,
+                insert_work=target_work,
+                clear_stage_cache=True,
+                schedule_bg_scan=True,
+            )
 
             self.send_json(200, {
                 "ok": True,
@@ -9699,10 +10001,22 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_json(500, {"ok": False, "message": f"物理写盘失败: {e}"})
 
-            # 更新内存缓存与时间戳
+            # 更新内存缓存与时间戳（并同步更新快照 + 作废 wire 缓存）
+            now_edit_ms = int(time.time() * 1000)
             target_work["copyText"] = final_text_to_write
             target_work["hasCopyText"] = True
-            target_work["updatedAt"] = int(time.time() * 1000)
+            target_work["updatedAt"] = now_edit_ms
+            self.scanner.apply_work_mutation_in_memory(
+                work_id,
+                lambda w: w.update({
+                    "copyText": final_text_to_write,
+                    "hasCopyText": True,
+                    "updatedAt": now_edit_ms,
+                }),
+                match_source_path=dir_path,
+                clear_stage_cache=False,
+                schedule_bg_scan=False,
+            )
 
             # 更新作品标签与操作记录
             tag_file = os.path.join(dir_path, "作品标签.json")
@@ -10130,7 +10444,14 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             if perm not in ("rw", "ro", "banned"):
                 return self.send_json(400, {"ok": False, "error": "权限选项必须是 可读可写 / 只读 / 禁止"})
             _apply_device_permission_local(
-                device_id, perm, bridge=self.bridge, event_log=self._admin_event_log()
+                device_id,
+                perm,
+                bridge=self.bridge,
+                event_log=self._admin_event_log(),
+                only_if_exists=bool(req.get("onlyIfExists")),
+                cascade_peers=not bool(req.get("noCascade")),
+                current_port=getattr(self.server, "server_port", 0),
+                event_note="联动封禁" if bool(req.get("noCascade")) and perm == "banned" else "",
             )
             return self.send_json(200, {"ok": True, "deviceId": device_id, "permission": perm})
 
@@ -10714,6 +11035,93 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
         except Exception as err:
             self.send_json(500, {"ok": False, "error": str(err)})
 
+    def _handle_open_work_folder_post(self) -> None:
+        try:
+            content_length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            content_length = 0
+        if not 0 < content_length <= 8192:
+            return self.send_json(400, {"ok": False, "code": "invalid_request", "message": "打开目录请求格式无效"})
+        raw_body = self.rfile.read(content_length).decode("utf-8", errors="replace")
+        try:
+            req = json.loads(raw_body)
+        except Exception:
+            return self.send_json(400, {"ok": False, "code": "invalid_json", "message": "Invalid JSON body"})
+        if not isinstance(req, dict):
+            return self.send_json(400, {"ok": False, "code": "invalid_request", "message": "打开目录请求格式无效"})
+
+        work_id = str(req.get("workId") or "").strip()
+        req_path = str(req.get("path") or "").strip()
+
+        dir_path = ""
+        if work_id:
+            target_work = self.scanner.get_work(work_id)
+            if not target_work and "__link_" in work_id:
+                target_work = self.scanner.get_work(work_id.split("__link_")[0])
+            if not target_work:
+                target_work = self.scanner.resolve_stage_work(work_id)
+            if target_work:
+                cand = str(target_work.get("path") or "").strip()
+                is_link = target_work.get("is_symlink", False) or (cand and is_junction_or_symlink(cand))
+                if is_link:
+                    source_p = target_work.get("source_path") or resolve_junction_source(cand)
+                    if source_p and os.path.isdir(source_p):
+                        cand = source_p
+                if cand and os.path.isdir(cand):
+                    dir_path = cand
+
+        if not dir_path and req_path:
+            real_root = os.path.realpath(self.scanner.root)
+            real_req = os.path.realpath(req_path)
+            try:
+                inside_root = os.path.commonpath([real_root, real_req]) == real_root
+            except ValueError:
+                inside_root = False
+            if not inside_root:
+                return self.send_json(403, {
+                    "ok": False,
+                    "code": "path_outside_root",
+                    "message": "仅允许打开电脑成品库内的作品文件夹",
+                })
+            if os.path.isdir(real_req):
+                dir_path = real_req
+
+        if not dir_path or not os.path.isdir(dir_path):
+            return self.send_json(404, {
+                "ok": False,
+                "code": "folder_not_found",
+                "message": "电脑端找不到该作品文件夹",
+            })
+
+        try:
+            _open_local_folder_in_explorer(dir_path)
+            return self.send_json(200, {
+                "ok": True,
+                "workId": work_id,
+                "path": dir_path,
+                "folderName": os.path.basename(dir_path),
+                "message": "已在电脑打开文件夹",
+            })
+        except Exception as err:
+            return self.send_json(500, {"ok": False, "error": str(err), "message": f"打开电脑文件夹失败: {err}"})
+
+
+def _open_local_folder_in_explorer(dir_path: str) -> None:
+    """Open a verified local folder on the host desktop (Windows Explorer / macOS Finder / Linux)."""
+    norm_dir = os.path.normpath(dir_path)
+    if sys.platform == "win32":
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(norm_dir)
+                return
+        except Exception:
+            pass
+        subprocess.Popen(["explorer.exe", norm_dir], close_fds=True)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", norm_dir], close_fds=True)
+    else:
+        subprocess.Popen(["xdg-open", norm_dir], close_fds=True)
+
 
 def start_adb_reverse_daemon(port: int):
     """
@@ -10821,8 +11229,71 @@ def _resolve_host_name() -> str:
     return socket.gethostname() or "我的电脑"
 
 
+def _get_peer_admin_ports(current_port: int) -> List[int]:
+    """Return sibling local OnlineGallery admin ports excluding current_port."""
+    raw = os.environ.get("DSH_PEER_ADMIN_PORTS", "").strip()
+    ports: List[int] = []
+    if raw:
+        for tok in raw.split(","):
+            tok = tok.strip()
+            if tok.isdigit():
+                val = int(tok)
+                if 1 <= val <= 65535 and val != int(current_port or 0) and val not in ports:
+                    ports.append(val)
+        return ports
+    for val in (45835, 45836):
+        if val != int(current_port or 0) and val not in ports:
+            ports.append(val)
+    return ports
+
+
+def _cascade_peer_ban_async(
+    device_id: str, current_port: int, peer_ports: Optional[List[int]] = None
+) -> None:
+    """Asynchronously ban device_id across sibling local gallery instances without blocking or looping."""
+    raw_env = os.environ.get("DSH_PEER_ADMIN_PORTS", "").strip()
+    if peer_ports is None and not raw_env and os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    targets = peer_ports if peer_ports is not None else _get_peer_admin_ports(current_port)
+    if not targets:
+        return
+
+    def _run():
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        q_dev = urllib.parse.quote(device_id, safe="")
+        payload = json.dumps({"permission": "banned", "noCascade": True, "onlyIfExists": True}).encode("utf-8")
+        for p in targets:
+            try:
+                with opener.open(urllib.request.Request(f"http://127.0.0.1:{int(p)}/admin"), timeout=2.0) as r:
+                    adm_html = r.read().decode("utf-8", "replace")
+                m = re.search(r'CSRF_TOKEN\s*=\s*"([^"]+)"', adm_html)
+                if not m:
+                    continue
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{int(p)}/api/admin/devices/{q_dev}/permission",
+                    data=payload,
+                    method="POST",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": m.group(1)},
+                )
+                with opener.open(req, timeout=2.5):
+                    pass
+            except Exception:
+                pass
+
+    threading.Thread(target=_run, daemon=True, name="PeerBanCascade").start()
+
+
 def _apply_device_permission_local(
-    device_id: str, perm: str, bridge=None, event_log=None
+    device_id: str,
+    perm: str,
+    bridge=None,
+    event_log=None,
+    *,
+    only_if_exists: bool = False,
+    cascade_peers: bool = True,
+    current_port: int = 0,
+    peer_ports: Optional[List[int]] = None,
+    event_note: str = "",
 ) -> Dict[str, Any]:
     """Unified helper to approve (rw/ro) or deny (banned) a mobile device and invalidate caches."""
     clean_perm = str(perm or "").strip().lower()
@@ -10830,8 +11301,51 @@ def _apply_device_permission_local(
         raise ValueError(f"invalid permission: {perm}")
     with AUTHORIZED_DEVICES_LOCK:
         devices = load_authorized_devices()
+        bare_id = device_id[len("android-"):] if device_id.startswith("android-") else ""
+        if only_if_exists and device_id not in devices and (not bare_id or bare_id not in devices):
+            return {}
         item = dict(devices.get(device_id, {}))
-        if bridge:
+        item["permission"] = clean_perm
+        item["approved_at"] = int(time.time()) if clean_perm in ("rw", "ro") else 0
+        if clean_perm == "banned":
+            item["banned_at"] = int(time.time())
+            item.pop("pending_signing_public_key", None)
+            item.pop("pending_key_candidate", None)
+            if bare_id and bare_id in devices and isinstance(devices[bare_id], dict):
+                bare_item = dict(devices[bare_id])
+                bare_item["permission"] = "banned"
+                bare_item["approved_at"] = 0
+                bare_item["banned_at"] = int(time.time())
+                bare_item["pending_count"] = 0
+                devices[bare_id] = bare_item
+        elif item.get("pending_signing_public_key") and item.get("pending_key_candidate"):
+            item["signing_public_key"] = item.pop("pending_signing_public_key")
+            item["approval_key"] = item.pop("pending_key_candidate")
+        item["pending_count"] = 0
+        item["host_id"] = gallery_settings.get_host_id()
+        if device_id in devices or not only_if_exists:
+            devices[device_id] = item
+        save_authorized_devices(devices)
+    with OnlineGalleryHandler.lan_permissions_lock:
+        OnlineGalleryHandler.lan_members_expires = 0
+    label = {"rw": "可读可写", "ro": "只读", "banned": "禁止"}[clean_perm]
+    note_suffix = f"（{event_note}）" if event_note else ""
+    if event_log is not None:
+        try:
+            event_log.record(
+                "device",
+                f"{item.get('alias') or item.get('device_name') or device_id} 权限已设为「{label}」{note_suffix}",
+                status="成功",
+                device_id=device_id,
+            )
+        except Exception:
+            pass
+    try:
+        OnlineGalleryHandler._schedule_windows_context_menu_sync()
+    except Exception:
+        pass
+    if bridge:
+        def _sync_remote_perm():
             try:
                 q_id = urllib.parse.quote(device_id, safe="")
                 bridge._http(
@@ -10843,36 +11357,10 @@ def _apply_device_permission_local(
                 )
             except Exception:
                 pass
-        item["permission"] = clean_perm
-        item["approved_at"] = int(time.time()) if clean_perm in ("rw", "ro") else 0
-        if clean_perm == "banned":
-            item["banned_at"] = int(time.time())
-            item.pop("pending_signing_public_key", None)
-            item.pop("pending_key_candidate", None)
-        elif item.get("pending_signing_public_key") and item.get("pending_key_candidate"):
-            item["signing_public_key"] = item.pop("pending_signing_public_key")
-            item["approval_key"] = item.pop("pending_key_candidate")
-        item["pending_count"] = 0
-        item["host_id"] = gallery_settings.get_host_id()
-        devices[device_id] = item
-        save_authorized_devices(devices)
-    with OnlineGalleryHandler.lan_permissions_lock:
-        OnlineGalleryHandler.lan_members_expires = 0
-    label = {"rw": "可读可写", "ro": "只读", "banned": "禁止"}[clean_perm]
-    if event_log is not None:
-        try:
-            event_log.record(
-                "device",
-                f"{item.get('alias') or item.get('device_name') or device_id} 权限已设为「{label}」",
-                status="成功",
-                device_id=device_id,
-            )
-        except Exception:
-            pass
-    try:
-        OnlineGalleryHandler._schedule_windows_context_menu_sync()
-    except Exception:
-        pass
+        threading.Thread(target=_sync_remote_perm, daemon=True, name="RemotePermSync").start()
+    if clean_perm == "banned" and cascade_peers:
+        port_now = int(current_port or gallery_settings.load_settings().get("port") or DEFAULT_PORT)
+        _cascade_peer_ban_async(device_id, port_now, peer_ports=peer_ports)
     return item
 
 
@@ -10895,90 +11383,320 @@ def _should_emit_access_notify(device_id: str, now: Optional[float] = None) -> b
 
 
 def _build_windows_access_prompt_ps(
-    device_name: str, client_ip: str, host_name: str, timeout_sec: int = 45
+    device_name: str,
+    client_ip: str,
+    host_name: str,
+    timeout_sec: int = 60,
+    key_changed: bool = False,
+    dark_mode: Optional[bool] = None,
 ) -> str:
-    """Build PowerShell WinForms script for bottom-right Yes/No/OpenAdmin approval popup."""
+    """Build PowerShell WPF floating-card script for bottom-right Yes/No/OpenAdmin approval popup."""
     def _ps_single_quote(val: str) -> str:
         return "'" + val.replace("'", "''") + "'"
 
     safe_dev = (device_name or "新手机").replace("\r", " ").replace("\n", " ").strip()
     safe_ip = (client_ip or "").replace("\r", " ").replace("\n", " ").strip()
     safe_host = (host_name or "本机电脑").replace("\r", " ").replace("\n", " ").strip()
-    header_lit = _ps_single_quote("工作相册 · 新设备访问申请")
-    body_lit = _ps_single_quote(
-        f"{safe_dev}（{safe_ip}）\r\n正在申请访问「{safe_host}」的在线相册。\r\n点击此处或下方按钮可直接跳转权限页面。"
-    )
+
+    if dark_mode is None:
+        bj_hour = (int(time.time()) // 3600 + 8) % 24
+        is_dark = bj_hour >= 20 or bj_hour < 6
+    else:
+        is_dark = bool(dark_mode)
+
+    if is_dark:
+        pal = {
+            "card_bg": "#172338",
+            "card_border": "#2A3C59",
+            "soft_bg": "#1F2E47",
+            "soft_hover": "#2A3C59",
+            "ink": "#F1F5F9",
+            "muted": "#94A3B8",
+            "icon_bg": "#3B2E1A" if key_changed else "#1E3A5F",
+            "icon_fg": "#FBBF24" if key_changed else "#60A5FA",
+            "primary_bg": "#3B82F6",
+            "primary_hover": "#2563EB",
+            "primary_fg": "#FFFFFF",
+            "danger_bg": "#3B1D28",
+            "danger_hover": "#4F2433",
+            "danger_fg": "#FCA5A5",
+            "neutral_bg": "#1F2E47",
+            "neutral_hover": "#2A3C59",
+            "neutral_fg": "#E2E8F0",
+            "track_bg": "#243550",
+            "bar_fg": "#FBBF24" if key_changed else "#60A5FA",
+            "shadow_opacity": "0.42",
+        }
+    else:
+        pal = {
+            "card_bg": "#FFFFFF",
+            "card_border": "#E2E8F0",
+            "soft_bg": "#F1F5F9",
+            "soft_hover": "#E2E8F0",
+            "ink": "#0F172A",
+            "muted": "#64748B",
+            "icon_bg": "#FEF3C7" if key_changed else "#EFF6FF",
+            "icon_fg": "#D97706" if key_changed else "#2563EB",
+            "primary_bg": "#2563EB",
+            "primary_hover": "#1D4ED8",
+            "primary_fg": "#FFFFFF",
+            "danger_bg": "#FEE2E2",
+            "danger_hover": "#FECACA",
+            "danger_fg": "#B91C1C",
+            "neutral_bg": "#F1F5F9",
+            "neutral_hover": "#E2E8F0",
+            "neutral_fg": "#0F172A",
+            "track_bg": "#E2E8F0",
+            "bar_fg": "#F59E0B" if key_changed else "#2563EB",
+            "shadow_opacity": "0.18",
+        }
+
+    if key_changed:
+        title_text = "设备密钥已变更"
+        sub_text = "需重新确认后放行"
+        meta_text = f"{safe_ip}  →  {safe_host} · 可能重装过 App"
+    else:
+        title_text = "新设备访问申请"
+        sub_text = "工作相册 · 访问授权"
+        meta_text = f"{safe_ip}  →  {safe_host}"
+
+    balloon_title = f"工作相册 · {title_text}"
+    balloon_body = f"{safe_dev}（{safe_ip}）→ {safe_host}"
+
     timeout_ms = max(5, int(timeout_sec)) * 1000
+    xaml_lines = [
+        '<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"',
+        '        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"',
+        '        WindowStyle="None" AllowsTransparency="True" Background="Transparent"',
+        '        ResizeMode="NoResize" Topmost="True" ShowInTaskbar="True"',
+        '        WindowStartupLocation="Manual" Left="-9999" Top="-9999"',
+        '        SizeToContent="Height" Width="408"',
+        '        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"',
+        '        UseLayoutRounding="True" SnapsToDevicePixels="True"',
+        '        TextOptions.TextFormattingMode="Display">',
+        '  <Grid Margin="14">',
+        f'    <Border x:Name="CardBorder" Background="{pal["card_bg"]}" BorderBrush="{pal["card_border"]}"',
+        '            BorderThickness="1" CornerRadius="16" Padding="16,14,16,14">',
+        '      <Border.Effect>',
+        f'        <DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Color="#0F172A" Opacity="{pal["shadow_opacity"]}"/>',
+        '      </Border.Effect>',
+        '      <Grid>',
+        '        <Grid.RowDefinitions>',
+        '          <RowDefinition Height="Auto"/>',
+        '          <RowDefinition Height="Auto"/>',
+        '          <RowDefinition Height="Auto"/>',
+        '          <RowDefinition Height="Auto"/>',
+        '        </Grid.RowDefinitions>',
+        '        <Grid Grid.Row="0">',
+        '          <Grid.ColumnDefinitions>',
+        '            <ColumnDefinition Width="Auto"/>',
+        '            <ColumnDefinition Width="*"/>',
+        '            <ColumnDefinition Width="Auto"/>',
+        '          </Grid.ColumnDefinitions>',
+        f'          <Border Grid.Column="0" Width="36" Height="36" CornerRadius="10" Background="{pal["icon_bg"]}" VerticalAlignment="Center">',
+        '            <Path Data="M7,2 H17 A2,2 0 0 1 19,4 V20 A2,2 0 0 1 17,22 H7 A2,2 0 0 1 5,20 V4 A2,2 0 0 1 7,2 Z M10,18.5 H14"',
+        f'                  Width="18" Height="18" Stretch="Uniform" Stroke="{pal["icon_fg"]}"',
+        '                  StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"',
+        '                  HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '          </Border>',
+        '          <StackPanel Grid.Column="1" Margin="11,0,8,0" VerticalAlignment="Center">',
+        f'            <TextBlock x:Name="TitleText" FontSize="14.5" FontWeight="SemiBold" Foreground="{pal["ink"]}"/>',
+        f'            <TextBlock x:Name="SubText" FontSize="11.5" Margin="0,1,0,0" Foreground="{pal["muted"]}"/>',
+        '          </StackPanel>',
+        f'          <Button x:Name="CloseBtn" Grid.Column="2" Width="28" Height="28" Content="×" FontSize="15"',
+        f'                  Foreground="{pal["muted"]}" Background="Transparent" BorderThickness="0" Cursor="Hand" VerticalAlignment="Top">',
+        '            <Button.Template>',
+        '              <ControlTemplate TargetType="Button">',
+        '                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8">',
+        '                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '                </Border>',
+        '                <ControlTemplate.Triggers>',
+        '                  <Trigger Property="IsMouseOver" Value="True">',
+        f'                    <Setter TargetName="Bd" Property="Background" Value="{pal["soft_bg"]}"/>',
+        '                  </Trigger>',
+        '                </ControlTemplate.Triggers>',
+        '              </ControlTemplate>',
+        '            </Button.Template>',
+        '          </Button>',
+        '        </Grid>',
+        f'        <Border x:Name="InfoCard" Grid.Row="1" Background="{pal["soft_bg"]}" BorderBrush="{pal["card_border"]}"',
+        '                BorderThickness="1" CornerRadius="12" Padding="12,10" Margin="0,12,0,12" Cursor="Hand">',
+        '          <StackPanel>',
+        f'            <TextBlock x:Name="DeviceNameText" FontSize="14" FontWeight="SemiBold" Foreground="{pal["ink"]}" TextTrimming="CharacterEllipsis"/>',
+        f'            <TextBlock x:Name="MetaText" FontSize="12" Margin="0,3,0,0" Foreground="{pal["muted"]}" TextTrimming="CharacterEllipsis"/>',
+        '          </StackPanel>',
+        '        </Border>',
+        '        <Grid Grid.Row="2">',
+        '          <Grid.ColumnDefinitions>',
+        '            <ColumnDefinition Width="1.25*"/>',
+        '            <ColumnDefinition Width="*"/>',
+        '            <ColumnDefinition Width="*"/>',
+        '          </Grid.ColumnDefinitions>',
+        f'          <Button x:Name="AllowBtn" Grid.Column="0" Height="36" Content="允许" FontSize="13" FontWeight="SemiBold"',
+        f'                  Foreground="{pal["primary_fg"]}" Background="{pal["primary_bg"]}" BorderThickness="0" Cursor="Hand">',
+        '            <Button.Template>',
+        '              <ControlTemplate TargetType="Button">',
+        '                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10">',
+        '                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '                </Border>',
+        '                <ControlTemplate.Triggers>',
+        '                  <Trigger Property="IsMouseOver" Value="True">',
+        f'                    <Setter TargetName="Bd" Property="Background" Value="{pal["primary_hover"]}"/>',
+        '                  </Trigger>',
+        '                </ControlTemplate.Triggers>',
+        '              </ControlTemplate>',
+        '            </Button.Template>',
+        '          </Button>',
+        f'          <Button x:Name="DenyBtn" Grid.Column="1" Height="36" Margin="8,0,0,0" Content="拒绝" FontSize="13" FontWeight="Medium"',
+        f'                  Foreground="{pal["danger_fg"]}" Background="{pal["danger_bg"]}" BorderThickness="0" Cursor="Hand">',
+        '            <Button.Template>',
+        '              <ControlTemplate TargetType="Button">',
+        '                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10">',
+        '                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '                </Border>',
+        '                <ControlTemplate.Triggers>',
+        '                  <Trigger Property="IsMouseOver" Value="True">',
+        f'                    <Setter TargetName="Bd" Property="Background" Value="{pal["danger_hover"]}"/>',
+        '                  </Trigger>',
+        '                </ControlTemplate.Triggers>',
+        '              </ControlTemplate>',
+        '            </Button.Template>',
+        '          </Button>',
+        f'          <Button x:Name="AdminBtn" Grid.Column="2" Height="36" Margin="8,0,0,0" Content="权限页" FontSize="13" FontWeight="Medium"',
+        f'                  Foreground="{pal["neutral_fg"]}" Background="{pal["neutral_bg"]}" BorderThickness="0" Cursor="Hand">',
+        '            <Button.Template>',
+        '              <ControlTemplate TargetType="Button">',
+        '                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10">',
+        '                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '                </Border>',
+        '                <ControlTemplate.Triggers>',
+        '                  <Trigger Property="IsMouseOver" Value="True">',
+        f'                    <Setter TargetName="Bd" Property="Background" Value="{pal["neutral_hover"]}"/>',
+        '                  </Trigger>',
+        '                </ControlTemplate.Triggers>',
+        '              </ControlTemplate>',
+        '            </Button.Template>',
+        '          </Button>',
+        '        </Grid>',
+        '        <Grid x:Name="ProgressTrack" Grid.Row="3" Height="3" Margin="0,12,0,0">',
+        f'          <Border Background="{pal["track_bg"]}" CornerRadius="2"/>',
+        f'          <Border x:Name="ProgressFill" Background="{pal["bar_fg"]}" HorizontalAlignment="Left" CornerRadius="2"/>',
+        '        </Grid>',
+        '      </Grid>',
+        '    </Border>',
+        '  </Grid>',
+        '</Window>',
+    ]
+    xaml_text = "\r\n".join(xaml_lines)
+
     return "\r\n".join([
-        "Add-Type -AssemblyName System.Windows.Forms",
-        "Add-Type -AssemblyName System.Drawing",
-        "[System.Windows.Forms.Application]::EnableVisualStyles()",
+        "$ProgressPreference = 'SilentlyContinue'",
+        "Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing",
+        "try {",
+        "  if (-not ('DshWin32' -as [type])) {",
+        '    Add-Type -TypeDefinition @"',
+        "using System;",
+        "using System.Runtime.InteropServices;",
+        "public static class DshWin32 {",
+        '  [DllImport("user32.dll", SetLastError = true)]',
+        "  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);",
+        '  [DllImport("user32.dll")]',
+        "  [return: MarshalAs(UnmanagedType.Bool)]",
+        "  public static extern bool FlashWindow(IntPtr hWnd, bool bInvert);",
+        "}",
+        '"@',
+        "  }",
+        "} catch {}",
         "$script:resultCode = 0",
-        "$form = New-Object System.Windows.Forms.Form",
-        "$form.Text = " + header_lit,
-        "$form.Width = 400",
-        "$form.Height = 204",
-        "$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow",
-        "$form.MaximizeBox = $false",
-        "$form.MinimizeBox = $false",
-        "$form.TopMost = $true",
-        "$form.ShowInTaskbar = $false",
-        "$form.BackColor = [System.Drawing.Color]::White",
-        "$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual",
-        "$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea",
-        "$form.Location = New-Object System.Drawing.Point(($wa.Right - $form.Width - 18), ($wa.Bottom - $form.Height - 18))",
-        "$lblTitle = New-Object System.Windows.Forms.Label",
-        "$lblTitle.Text = " + header_lit,
-        "$lblTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10.5, [System.Drawing.FontStyle]::Bold)",
-        "$lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(20, 132, 91)",
-        "$lblTitle.Location = New-Object System.Drawing.Point(16, 12)",
-        "$lblTitle.Size = New-Object System.Drawing.Size(356, 24)",
-        "$form.Controls.Add($lblTitle)",
-        "$lblBody = New-Object System.Windows.Forms.Label",
-        "$lblBody.Text = " + body_lit,
-        "$lblBody.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.2)",
-        "$lblBody.ForeColor = [System.Drawing.Color]::FromArgb(40, 48, 56)",
-        "$lblBody.Location = New-Object System.Drawing.Point(16, 40)",
-        "$lblBody.Size = New-Object System.Drawing.Size(356, 70)",
-        "$lblBody.Cursor = [System.Windows.Forms.Cursors]::Hand",
-        f"$lblBody.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_OPEN_ADMIN}; $form.Close() }})",
-        "$form.Controls.Add($lblBody)",
-        "$btnAllow = New-Object System.Windows.Forms.Button",
-        "$btnAllow.Text = '允许（是）'",
-        "$btnAllow.BackColor = [System.Drawing.Color]::FromArgb(20, 132, 91)",
-        "$btnAllow.ForeColor = [System.Drawing.Color]::White",
-        "$btnAllow.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat",
-        "$btnAllow.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.2, [System.Drawing.FontStyle]::Bold)",
-        "$btnAllow.Location = New-Object System.Drawing.Point(16, 120)",
-        "$btnAllow.Size = New-Object System.Drawing.Size(112, 34)",
-        f"$btnAllow.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_ALLOW}; $form.Close() }})",
-        "$form.Controls.Add($btnAllow)",
-        "$btnDeny = New-Object System.Windows.Forms.Button",
-        "$btnDeny.Text = '拒绝（否）'",
-        "$btnDeny.BackColor = [System.Drawing.Color]::FromArgb(245, 224, 224)",
-        "$btnDeny.ForeColor = [System.Drawing.Color]::FromArgb(180, 35, 35)",
-        "$btnDeny.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat",
-        "$btnDeny.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.2)",
-        "$btnDeny.Location = New-Object System.Drawing.Point(138, 120)",
-        "$btnDeny.Size = New-Object System.Drawing.Size(112, 34)",
-        f"$btnDeny.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_DENY}; $form.Close() }})",
-        "$form.Controls.Add($btnDeny)",
-        "$btnOpen = New-Object System.Windows.Forms.Button",
-        "$btnOpen.Text = '打开权限页'",
-        "$btnOpen.BackColor = [System.Drawing.Color]::FromArgb(238, 242, 245)",
-        "$btnOpen.ForeColor = [System.Drawing.Color]::FromArgb(35, 45, 55)",
-        "$btnOpen.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat",
-        "$btnOpen.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.0)",
-        "$btnOpen.Location = New-Object System.Drawing.Point(260, 120)",
-        "$btnOpen.Size = New-Object System.Drawing.Size(112, 34)",
-        f"$btnOpen.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_OPEN_ADMIN}; $form.Close() }})",
-        "$form.Controls.Add($btnOpen)",
-        "$timer = New-Object System.Windows.Forms.Timer",
-        f"$timer.Interval = {timeout_ms}",
-        "$timer.Add_Tick({ $timer.Stop(); $form.Close() })",
-        "$timer.Start()",
-        "[void]$form.ShowDialog()",
-        "$timer.Dispose()",
+        "$titleText = " + _ps_single_quote(title_text),
+        "$subText = " + _ps_single_quote(sub_text),
+        "$devText = " + _ps_single_quote(safe_dev),
+        "$metaText = " + _ps_single_quote(meta_text),
+        "$balloonTitle = " + _ps_single_quote(balloon_title),
+        "$balloonBody = " + _ps_single_quote(balloon_body),
+        "$softBg = [System.Windows.Media.BrushConverter]::new().ConvertFromString('" + pal["soft_bg"] + "')",
+        "$softHover = [System.Windows.Media.BrushConverter]::new().ConvertFromString('" + pal["soft_hover"] + "')",
+        "$xaml = @'",
+        xaml_text,
+        "'@",
+        "$reader = [System.Xml.XmlNodeReader]::new([xml]$xaml)",
+        "$win = [Windows.Markup.XamlReader]::Load($reader)",
+        "$win.Title = $balloonTitle",
+        "$win.FindName('TitleText').Text = $titleText",
+        "$win.FindName('SubText').Text = $subText",
+        "$win.FindName('DeviceNameText').Text = $devText",
+        "$win.FindName('MetaText').Text = $metaText",
+        "$infoCard = $win.FindName('InfoCard')",
+        "$allowBtn = $win.FindName('AllowBtn')",
+        "$denyBtn = $win.FindName('DenyBtn')",
+        "$adminBtn = $win.FindName('AdminBtn')",
+        "$closeBtn = $win.FindName('CloseBtn')",
+        "$progressTrack = $win.FindName('ProgressTrack')",
+        "$progressFill = $win.FindName('ProgressFill')",
+        "$infoCard.Add_MouseEnter({ $infoCard.Background = $softHover })",
+        "$infoCard.Add_MouseLeave({ $infoCard.Background = $softBg })",
+        f"$infoCard.Add_MouseLeftButtonUp({{ $script:resultCode = {_ACCESS_EXIT_OPEN_ADMIN}; $win.Close() }})",
+        f"$allowBtn.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_ALLOW}; $win.Close() }})",
+        f"$denyBtn.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_DENY}; $win.Close() }})",
+        f"$adminBtn.Add_Click({{ $script:resultCode = {_ACCESS_EXIT_OPEN_ADMIN}; $win.Close() }})",
+        "$closeBtn.Add_Click({ $script:resultCode = 0; $win.Close() })",
+        "$notify = New-Object System.Windows.Forms.NotifyIcon",
+        "$notify.Icon = [System.Drawing.SystemIcons]::Information",
+        "$notify.Text = '工作相册 · 访问申请'",
+        "$notify.Visible = $true",
+        f"$totalMs = {timeout_ms}",
+        "$startedAt = [System.Diagnostics.Stopwatch]::StartNew()",
+        "$timer = New-Object System.Windows.Threading.DispatcherTimer",
+        "$timer.Interval = [TimeSpan]::FromMilliseconds(100)",
+        "$timer.Add_Tick({",
+        "  $elapsed = $startedAt.ElapsedMilliseconds",
+        "  $remain = [Math]::Max(0.0, 1.0 - ($elapsed / $totalMs))",
+        "  $trackW = $progressTrack.ActualWidth",
+        "  if ($trackW -gt 0) { $progressFill.Width = $trackW * $remain }",
+        "  if ($elapsed -ge $totalMs) { $timer.Stop(); $win.Close() }",
+        "})",
+        "$placeBottomRight = {",
+        "  try {",
+        "    $scr = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position)",
+        "    if (-not $scr) { $scr = [System.Windows.Forms.Screen]::PrimaryScreen }",
+        "    $wa = $scr.WorkingArea",
+        "    $src = [System.Windows.PresentationSource]::FromVisual($win)",
+        "    $sx = 1.0; $sy = 1.0",
+        "    if ($src -and $src.CompositionTarget) {",
+        "      $m = $src.CompositionTarget.TransformToDevice",
+        "      if ($m.M11 -gt 0) { $sx = $m.M11 }",
+        "      if ($m.M22 -gt 0) { $sy = $m.M22 }",
+        "    }",
+        "    $w = if ($win.ActualWidth -gt 0) { $win.ActualWidth } else { 408 }",
+        "    $h = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { 220 }",
+        "    $win.Left = ($wa.Right / $sx) - $w - 4",
+        "    $win.Top = ($wa.Bottom / $sy) - $h - 4",
+        "  } catch {}",
+        "}",
+        "$win.Add_Loaded($placeBottomRight)",
+        "$win.Add_ContentRendered({",
+        "  & $placeBottomRight",
+        "  try { [System.Media.SystemSounds]::Exclamation.Play() } catch {}",
+        "  try {",
+        "    $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle",
+        "    if ($hwnd -ne [IntPtr]::Zero) {",
+        "      [void][DshWin32]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, 0x0043)",
+        "      [void][DshWin32]::FlashWindow($hwnd, $true)",
+        "    }",
+        "  } catch {}",
+        "  $win.Activate()",
+        "  $trackW = $progressTrack.ActualWidth",
+        "  if ($trackW -gt 0) { $progressFill.Width = $trackW }",
+        "  $startedAt.Restart()",
+        "  $timer.Start()",
+        "  try { $notify.ShowBalloonTip(5000, $balloonTitle, $balloonBody, [System.Windows.Forms.ToolTipIcon]::Info) } catch {}",
+        "})",
+        "try {",
+        "  [void]$win.ShowDialog()",
+        "} finally {",
+        "  try { $timer.Stop() } catch {}",
+        "  try { $notify.Visible = $false; $notify.Dispose() } catch {}",
+        "}",
         "exit $script:resultCode",
     ])
 
@@ -11007,7 +11725,9 @@ def _handle_windows_access_prompt_result(
         _apply_device_permission_local(device_id, "rw", bridge=bridge, event_log=event_log)
         return "approved"
     if exit_code == _ACCESS_EXIT_DENY:
-        _apply_device_permission_local(device_id, "banned", bridge=bridge, event_log=event_log)
+        _apply_device_permission_local(
+            device_id, "banned", bridge=bridge, event_log=event_log, current_port=port
+        )
         return "denied"
     if exit_code == _ACCESS_EXIT_OPEN_ADMIN:
         target = f"http://127.0.0.1:{int(port)}/admin?device={urllib.parse.quote(str(device_id or ''), safe='')}"
@@ -11024,6 +11744,7 @@ def _notify_windows_access_request(
     port: int,
     bridge=None,
     event_log=None,
+    key_changed: bool = False,
 ) -> bool:
     """收到手机「申请访问」时在 Windows 右下角弹出可交互确认框（允许是 / 拒绝否 / 点击跳转权限页）。"""
     if sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -11038,20 +11759,24 @@ def _notify_windows_access_request(
         device_name=device_name,
         client_ip=client_ip,
         host_name=_resolve_host_name(),
-        timeout_sec=45,
+        timeout_sec=60,
+        key_changed=key_changed,
     )
     encoded_cmd = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
 
     def _run():
         import subprocess
         try:
-            print(f"[access-notify] spawning popup device_id={device_id} ip={client_ip}", flush=True)
+            print(
+                f"[access-notify] spawning popup device_id={device_id} ip={client_ip} key_changed={int(bool(key_changed))}",
+                flush=True,
+            )
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_cmd],
+                ["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_cmd],
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=55,
+                timeout=70,
                 check=False,
             )
             rc = int(proc.returncode or 0)

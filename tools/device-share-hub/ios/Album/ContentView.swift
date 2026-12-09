@@ -2007,6 +2007,9 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             cell.onOnlineCopyPath = { [weak self] in
                 self?.copyOnlineWorkPath(entry)
             }
+            cell.onOnlineOpenFolder = { [weak self] in
+                self?.openOnlineWorkFolderOnPC(entry)
+            }
             cell.onCopyPreview = { [weak self, weak cell] item in
                 self?.presentCopyPreview(item, workId: entry.id) {
                     self?.shareOnline(entry, item: item, source: cell)
@@ -3026,6 +3029,13 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     /// 「复制路径」（在线）：复制电脑成品库中该作品文件夹的绝对路径。
     private func copyOnlineWorkPath(_ entry: OnlineWorkEntry) {
         copyFolderPath(entry.path, origin: "电脑在线作品")
+    }
+
+    /// 长按「复制路径」1.5 秒：在电脑端打开该作品文件夹。
+    private func openOnlineWorkFolderOnPC(_ entry: OnlineWorkEntry) {
+        OnlineGalleryClient.shared.openWorkFolder(workId: entry.id, path: entry.path) { [weak self] ok, msg in
+            self?.showToast(ok ? "📂 已在电脑打开文件夹" : "⚠️ \(msg)")
+        }
     }
 
     private func copyFolderPath(_ path: String, origin: String) {
@@ -4092,6 +4102,13 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     var onOnlineReset: (() -> Void)?
     /// 在线作品：复制电脑成品库里的作品文件夹路径
     var onOnlineCopyPath: (() -> Void)?
+    /// 在线作品：长按「复制路径」1.5 秒直接在电脑打开文件夹
+    var onOnlineOpenFolder: (() -> Void)?
+    private lazy var copyPathLongPressGesture: UILongPressGestureRecognizer = {
+        let g = UILongPressGestureRecognizer(target: self, action: #selector(copyPathLongPressed(_:)))
+        g.minimumPressDuration = 1.5
+        return g
+    }()
 
     var firstThumbnailImage: UIImage? {
         (previewStack.arrangedSubviews.first as? ThumbnailButton)?.imageViewWidget.image
@@ -4135,6 +4152,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         configureResetButton()
         configureDeleteButton()
         configureCopyPathButton()
+        copyPathButton.addGestureRecognizer(copyPathLongPressGesture)
 
         // DSH-091 C3：换行参数逐项对齐 Android `FlowLayout`
         // （horizontalSpacing = verticalSpacing = dp(8)，按钮高 dp(36)）。
@@ -4513,6 +4531,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         resetButton.addTarget(self, action: #selector(onlineResetTapped), for: .touchUpInside)
         copyPathButton.addTarget(self, action: #selector(onlineCopyPathTapped), for: .touchUpInside)
         deleteButton.addTarget(self, action: #selector(onlineDeleteTapped), for: .touchUpInside)
+        copyPathLongPressGesture.isEnabled = true
     }
 
     /// 空壳作品占位按钮：文案与 Android `onlineWorkCard` 的不可点击占位**逐字一致**，
@@ -4597,6 +4616,11 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     @objc private func onlineResetTapped() { onOnlineReset?() }
     @objc private func onlineDeleteTapped() { onOnlineDelete?() }
     @objc private func onlineCopyPathTapped() { onOnlineCopyPath?() }
+    @objc private func copyPathLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        onOnlineOpenFolder?()
+    }
 
     func configure(_ work: WorkItem, viewMode: LibraryViewController.GalleryViewMode = .grid) {
         isOnlineCard = false
@@ -4700,6 +4724,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
         copyPathButton.addTarget(self, action: #selector(copyPathTapped), for: .touchUpInside)
         deleteButton.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
+        copyPathLongPressGesture.isEnabled = false
     }
 
     private func configureResetButton() { resetButton.apply(.reset, title: "重置状态") }
@@ -6735,6 +6760,12 @@ final class OnlineAiEditChatController: UIViewController {
     private var isPolling: Bool = false
     private var pollGeneration: Int = 0
     private var pollFailCount: Int = 0
+    private var pendingPromptText: String = ""
+    private var activeElapsedSec: Double = 0.0
+    private weak var genStageLabel: UILabel?
+    private weak var genTimeLabel: UILabel?
+    private weak var genProgressTrack: UIView?
+    private weak var genProgressFillWidth: NSLayoutConstraint?
 
     init(workId: String, workTitle: String, pageIndex: Int, activeImageToken: String, initialPrompt: String?) {
         self.workId = workId
@@ -6948,19 +6979,202 @@ final class OnlineAiEditChatController: UIViewController {
                 self.selectedCandidateId = sel
             }
             let runningTask = (s["activeTaskId"] as? String) ?? ""
-            self.renderThread()
             if !runningTask.isEmpty {
                 self.activeTaskId = runningTask
+                self.activeElapsedSec = 0.0
                 self.isPolling = true
                 self.sendButton.isEnabled = false
+                self.renderThread()
                 self.schedulePoll(delay: 0.6)
-            } else if runInitialPrompt, let p = self.initialPrompt, !p.isEmpty {
-                self.dispatchGenerate(prompt: p)
+            } else {
+                self.renderThread()
+                if runInitialPrompt, let p = self.initialPrompt, !p.isEmpty {
+                    self.dispatchGenerate(prompt: p)
+                }
             }
         }
     }
 
+    private func aiEditStageText(_ sec: Double) -> String {
+        if sec < 4.0 { return "正在理解修改要求…" }
+        if sec < 14.0 { return "AI 正在重绘画面…" }
+        if sec < 26.0 { return "正在雕琢光影细节…" }
+        return "即将完成，正在精修…"
+    }
+
+    private func updateGeneratingProgressUI() {
+        let sec = max(0.0, activeElapsedSec)
+        genStageLabel?.text = aiEditStageText(sec)
+        genTimeLabel?.text = String(format: "生成中 · 已用时 %.1fs", sec)
+        let ratio = min(0.92, 0.12 + 0.80 * (1.0 - exp(-sec / 18.0)))
+        if let track = genProgressTrack, let widthConstraint = genProgressFillWidth {
+            let applyWidth = { [weak track, weak widthConstraint] in
+                guard let track = track, let widthConstraint = widthConstraint else { return }
+                let w = track.bounds.width
+                if w > 0 {
+                    widthConstraint.constant = max(12, w * CGFloat(ratio))
+                    track.layoutIfNeeded()
+                }
+            }
+            if track.bounds.width > 0 {
+                applyWidth()
+            } else {
+                DispatchQueue.main.async(execute: applyWidth)
+            }
+        }
+    }
+
+    private func buildGeneratingCardView() -> UIView {
+        let card = UIView()
+        card.backgroundColor = UIColor(red: 26/255, green: 31/255, blue: 42/255, alpha: 1.0)
+        card.layer.cornerRadius = 12
+        card.translatesAutoresizingMaskIntoConstraints = false
+
+        let previewBox = UIView()
+        previewBox.backgroundColor = UIColor(red: 18/255, green: 22/255, blue: 30/255, alpha: 1.0)
+        previewBox.layer.cornerRadius = 10
+        previewBox.clipsToBounds = true
+        previewBox.translatesAutoresizingMaskIntoConstraints = false
+
+        let blurIv = UIImageView()
+        blurIv.contentMode = .scaleAspectFill
+        blurIv.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.addSubview(blurIv)
+
+        if let cid = selectedCandidateId, !cid.isEmpty, !sessionId.isEmpty {
+            OnlineGalleryClient.shared.loadAiEditCandidateImage(sessionId: sessionId, candidateId: cid) { [weak blurIv] img in
+                if let img = img { blurIv?.image = img }
+            }
+        } else if !activeImageToken.isEmpty {
+            if let fast = OnlineGalleryClient.shared.getFastCachedImage(path: activeImageToken, workId: workId, isThumbnail: true) {
+                blurIv.image = fast
+            } else {
+                OnlineGalleryClient.shared.loadImage(path: activeImageToken, workId: workId, isThumbnail: true) { [weak blurIv] img in
+                    if let img = img { blurIv?.image = img }
+                }
+            }
+        }
+
+        let blurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let blurOverlay = UIVisualEffectView(effect: blurEffect)
+        blurOverlay.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.addSubview(blurOverlay)
+
+        let shimmerHost = UIView()
+        shimmerHost.backgroundColor = .clear
+        shimmerHost.isUserInteractionEnabled = false
+        shimmerHost.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.addSubview(shimmerHost)
+
+        let grad = CAGradientLayer()
+        grad.colors = [
+            UIColor.white.withAlphaComponent(0.0).cgColor,
+            UIColor.white.withAlphaComponent(0.28).cgColor,
+            UIColor.white.withAlphaComponent(0.0).cgColor
+        ]
+        grad.startPoint = CGPoint(x: 0.0, y: 0.5)
+        grad.endPoint = CGPoint(x: 1.0, y: 0.5)
+        grad.locations = [-1.0, -0.5, 0.0]
+        grad.frame = CGRect(x: 0, y: 0, width: 68, height: 88)
+        shimmerHost.layer.addSublayer(grad)
+        let shimmerAnim = CABasicAnimation(keyPath: "locations")
+        shimmerAnim.fromValue = [-1.0, -0.5, 0.0]
+        shimmerAnim.toValue = [1.0, 1.5, 2.0]
+        shimmerAnim.duration = 1.4
+        shimmerAnim.repeatCount = .infinity
+        grad.add(shimmerAnim, forKey: "shimmerSweep")
+
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = .white
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        previewBox.addSubview(spinner)
+
+        let stageLbl = UILabel()
+        stageLbl.font = .systemFont(ofSize: 13, weight: .semibold)
+        stageLbl.textColor = .white
+        self.genStageLabel = stageLbl
+
+        let timeLbl = UILabel()
+        timeLbl.font = .systemFont(ofSize: 11)
+        timeLbl.textColor = UIColor(red: 156/255, green: 168/255, blue: 188/255, alpha: 1.0)
+        self.genTimeLabel = timeLbl
+
+        let hintLbl = UILabel()
+        hintLbl.text = "完成后自动展示高清预览，未确认前原图不变"
+        hintLbl.font = .systemFont(ofSize: 10.5)
+        hintLbl.textColor = UIColor(red: 122/255, green: 134/255, blue: 152/255, alpha: 1.0)
+        hintLbl.numberOfLines = 2
+
+        let track = UIView()
+        track.backgroundColor = UIColor(red: 42/255, green: 52/255, blue: 70/255, alpha: 1.0)
+        track.layer.cornerRadius = 2
+        track.clipsToBounds = true
+        track.translatesAutoresizingMaskIntoConstraints = false
+        self.genProgressTrack = track
+
+        let fill = UIView()
+        fill.backgroundColor = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0)
+        fill.layer.cornerRadius = 2
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        track.addSubview(fill)
+        let fillW = fill.widthAnchor.constraint(equalToConstant: 16)
+        self.genProgressFillWidth = fillW
+
+        let infoStack = UIStackView(arrangedSubviews: [stageLbl, timeLbl, hintLbl, track])
+        infoStack.axis = .vertical
+        infoStack.spacing = 3
+        infoStack.setCustomSpacing(8, after: hintLbl)
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+
+        card.addSubview(previewBox)
+        card.addSubview(infoStack)
+
+        NSLayoutConstraint.activate([
+            previewBox.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            previewBox.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            previewBox.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            previewBox.widthAnchor.constraint(equalToConstant: 68),
+            previewBox.heightAnchor.constraint(equalToConstant: 88),
+
+            blurIv.topAnchor.constraint(equalTo: previewBox.topAnchor),
+            blurIv.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            blurIv.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor),
+            blurIv.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor),
+
+            blurOverlay.topAnchor.constraint(equalTo: previewBox.topAnchor),
+            blurOverlay.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            blurOverlay.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor),
+            blurOverlay.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor),
+
+            shimmerHost.topAnchor.constraint(equalTo: previewBox.topAnchor),
+            shimmerHost.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            shimmerHost.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor),
+            shimmerHost.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor),
+
+            spinner.centerXAnchor.constraint(equalTo: previewBox.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+
+            infoStack.leadingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: 12),
+            infoStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            infoStack.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+
+            track.heightAnchor.constraint(equalToConstant: 4),
+            fill.topAnchor.constraint(equalTo: track.topAnchor),
+            fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
+            fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
+            fillW
+        ])
+
+        updateGeneratingProgressUI()
+        return card
+    }
+
     private func renderThread() {
+        genStageLabel = nil
+        genTimeLabel = nil
+        genProgressTrack = nil
+        genProgressFillWidth = nil
         threadStack.arrangedSubviews.forEach {
             threadStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -7102,6 +7316,39 @@ final class OnlineAiEditChatController: UIViewController {
                 }
             }
         }
+        if isPolling {
+            var lastUserText = ""
+            if let lastM = msgs.last, (lastM["role"] as? String) == "user" {
+                lastUserText = (lastM["text"] as? String) ?? ""
+            }
+            if !pendingPromptText.isEmpty && pendingPromptText != lastUserText {
+                let row = UIView()
+                let lbl = UILabel()
+                lbl.text = pendingPromptText
+                lbl.font = .systemFont(ofSize: 13)
+                lbl.textColor = .white
+                lbl.numberOfLines = 0
+                lbl.translatesAutoresizingMaskIntoConstraints = false
+                let pill = UIView()
+                pill.backgroundColor = UIColor(red: 48/255, green: 48/255, blue: 52/255, alpha: 1.0)
+                pill.layer.cornerRadius = 12
+                pill.translatesAutoresizingMaskIntoConstraints = false
+                pill.addSubview(lbl)
+                row.addSubview(pill)
+                NSLayoutConstraint.activate([
+                    lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
+                    lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
+                    lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -12),
+                    lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
+                    pill.topAnchor.constraint(equalTo: row.topAnchor),
+                    pill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                    pill.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                    pill.leadingAnchor.constraint(greaterThanOrEqualTo: row.leadingAnchor, constant: 48)
+                ])
+                threadStack.addArrangedSubview(row)
+            }
+            threadStack.addArrangedSubview(buildGeneratingCardView())
+        }
         let canConfirm = (selectedCandidateId != nil && !(selectedCandidateId ?? "").isEmpty && !isPolling)
         confirmButton.isEnabled = canConfirm
         confirmButton.alpha = canConfirm ? 1.0 : 0.45
@@ -7150,12 +7397,15 @@ final class OnlineAiEditChatController: UIViewController {
     }
 
     private func dispatchGenerate(prompt: String) {
+        pendingPromptText = prompt
+        activeElapsedSec = 0.0
         isPolling = true
         pollFailCount = 0
         sendButton.isEnabled = false
         confirmButton.isEnabled = false
         confirmButton.alpha = 0.45
         taskStatusLabel.text = "正在提交修改任务…"
+        renderThread()
         OnlineGalleryClient.shared.startAiEditGenerate(
             workId: workId,
             pageIndex: pageIndex,
@@ -7170,11 +7420,13 @@ final class OnlineAiEditChatController: UIViewController {
                 self.schedulePoll(delay: 0.9)
             } else {
                 self.isPolling = false
+                self.pendingPromptText = ""
                 self.sendButton.isEnabled = true
                 let hasCand = (self.selectedCandidateId?.isEmpty == false)
                 self.confirmButton.isEnabled = hasCand
                 self.confirmButton.alpha = hasCand ? 1.0 : 0.45
                 self.taskStatusLabel.text = "提交失败：\(err ?? "未知错误")"
+                self.renderThread()
             }
         }
     }
@@ -7193,11 +7445,13 @@ final class OnlineAiEditChatController: UIViewController {
                         self.schedulePoll(delay: 1.5)
                     } else {
                         self.isPolling = false
+                        self.pendingPromptText = ""
                         self.sendButton.isEnabled = true
                         let hasCand = (self.selectedCandidateId?.isEmpty == false)
                         self.confirmButton.isEnabled = hasCand
                         self.confirmButton.alpha = hasCand ? 1.0 : 0.45
                         self.taskStatusLabel.text = "轮询超时，请重新发送或关闭后重进恢复"
+                        self.renderThread()
                     }
                     return
                 }
@@ -7205,10 +7459,13 @@ final class OnlineAiEditChatController: UIViewController {
                 let st = (t["status"] as? String) ?? ""
                 let sec = (t["elapsedSec"] as? Double) ?? 0.0
                 if st == "queued" || st == "running" {
+                    self.activeElapsedSec = sec
+                    self.updateGeneratingProgressUI()
                     self.taskStatusLabel.text = String(format: "Magpie 免费生成中… 已用时 %.1fs", sec)
                     self.schedulePoll(delay: 1.2)
                 } else {
                     self.isPolling = false
+                    self.pendingPromptText = ""
                     self.sendButton.isEnabled = true
                     if st == "done" {
                         if let cid = t["candidateId"] as? String, !cid.isEmpty {

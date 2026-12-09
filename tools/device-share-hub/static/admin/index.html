@@ -60,6 +60,10 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
 .err{background:var(--red)}
 .badge{color:white;background:#ef4444;border-radius:100px;font-size:11px;padding:2px 6px}
 .card{border:1px solid var(--line);border-radius:12px;padding:13px;margin:9px 0;background:color-mix(in srgb,var(--card) 75%,var(--soft) 25%)}
+@keyframes dshPulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 34%,transparent),var(--panel-shadow);border-color:var(--accent)}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 16%,transparent),var(--panel-shadow);border-color:var(--accent)}}
+.card.pending-pulse{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--card));animation:dshPulse 1.5s ease-in-out infinite}
+.req-bar{display:flex;align-items:center;gap:8px;margin-top:9px;padding:7px 10px;border-radius:9px;background:color-mix(in srgb,var(--accent) 11%,var(--soft));font-size:12px}
+.req-bar .allow-now{background:var(--accent);color:#fff;padding:5px 12px;border-radius:8px;font-weight:600;flex:none}
 .iconbox{width:44px;height:44px;background:var(--soft);border:1px solid var(--line);border-radius:12px;display:grid;place-items:center;flex:none}
 .perm{width:108px;display:flex;align-items:center;justify-content:center;gap:5px}
 .rw{background:#dcfce7;color:#15803d}
@@ -145,6 +149,8 @@ let pendingFiles=[]; // [{name, relName, file}]
 let pendingPaths=[]; // [localDirPath]
 let devices=[],transfers=[],logs=[],settings={},serviceInfo={ok:true,port:45835,ip:'127.0.0.1',totalWorks:0,profile:'folders'};
 let busyKeys=new Set(),backupPreview=null,backupRaw=null;
+let permSeq=0;
+const optimisticPerms=new Map();
 
 const urlParams=new URLSearchParams(location.search);
 const initDeviceParam=(urlParams.get('device')||'').trim();
@@ -210,6 +216,17 @@ async function loadState(refreshPhones=false){
       api('/api/admin/settings')
     ]);
     devices=devRes.devices||[];
+    const nowTs=Date.now();
+    devices.forEach(d=>{
+      const ov=optimisticPerms.get(d.deviceId);
+      if(!ov)return;
+      if(ov.inFlight||(nowTs-ov.ts<3000&&d.permission!==ov.perm)){
+        d.permission=ov.perm;
+        d.pendingCount=0;
+      }else{
+        optimisticPerms.delete(d.deviceId);
+      }
+    });
     transfers=txRes.tasks||[];
     logs=logRes.events||[];
     settings=setRes.settings||{};
@@ -240,35 +257,57 @@ function switchTab(i){
 function permClass(p){return p==='rw'?'rw':p==='banned'?'ban':''}
 
 function setPerm(deviceId,perm){
-  if(perm==='banned'){
-    const dev=devices.find(d=>d.deviceId===deviceId);
-    const nm=dev?(dev.displayName||dev.originalName||''):'';
-    modal('确认禁止该设备？','<p style="margin-bottom:14px">禁止后 <b>'+(nm?('「'+E(nm)+'」'):'该设备')+' 将无法连接本相册，需重新授权才能恢复。</p><div class="row" style="justify-content:flex-end;gap:10px"><button onclick="closeM()">取消</button><button class="pill" style="background:var(--red);color:#fff" onclick="closeM();doSetPerm('+JSON.stringify(String(deviceId))+',\'banned\')">确认禁止</button></div>');
-    return;
-  }
   doSetPerm(deviceId,perm);
 }
 async function doSetPerm(deviceId,perm){
+  const dev=devices.find(d=>d.deviceId===deviceId);
+  const prevPerm=dev?dev.permission:null;
+  const prevPending=dev?dev.pendingCount:0;
+  const nm=dev?(dev.displayName||dev.originalName||''):'';
+  const seq=++permSeq;
+  optimisticPerms.set(deviceId,{perm,seq,inFlight:true,ts:Date.now()});
+  if(dev){
+    dev.permission=perm;
+    dev.pendingCount=0;
+  }
+  openId='';
+  render();
+  toast(perm==='banned'?(nm?('已禁止「'+nm+'」'):'已禁止该设备'):('已设为「'+PERM_LABELS[perm]+'」'));
   try{
     await api('/api/admin/devices/'+encodeURIComponent(deviceId)+'/permission',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({permission:perm})
     });
-    openId='';
-    toast('已设为「'+PERM_LABELS[perm]+'」');
-    await loadState(false);
+    const cur=optimisticPerms.get(deviceId);
+    if(cur&&cur.seq===seq){
+      cur.inFlight=false;
+      cur.ts=Date.now();
+    }
+    loadState(false);
   }catch(err){
-    toast('权限更新失败：'+err.message);
+    const cur=optimisticPerms.get(deviceId);
+    if(cur&&cur.seq===seq){
+      optimisticPerms.delete(deviceId);
+      const target=devices.find(d=>d.deviceId===deviceId);
+      if(target&&prevPerm!==null){
+        target.permission=prevPerm;
+        target.pendingCount=prevPending;
+      }
+      render();
+    }
+    toast('权限更新失败，已恢复原状态：'+err.message);
   }
 }
 
 function auth(){
   const onlineCount=devices.filter(d=>d.online).length;
-  const listHtml=devices.length?devices.map(d=>{
+  const ordered=[...devices].sort((a,b)=>((Number(b.pendingCount)>0?1:0)-(Number(a.pendingCount)>0?1:0)));
+  const listHtml=ordered.length?ordered.map(d=>{
     const perm=(d.permission==='rw'||d.permission==='ro')?d.permission:'banned';
     const isOpen=openId===d.deviceId;
-    return '<div class="card"><div class="row"><span class="iconbox">'+ic('phone')+'</span><div class="spacer"><div class="row"><b>'+E(d.displayName||d.originalName)+'</b>'+(d.pendingCount?'<span class="badge">'+d.pendingCount+'</span>':'')+'</div><small><i class="dot '+(!d.online?'off':'')+'"></i>'+(d.online?'在线':'离线')+' · '+E(d.shortId)+(d.alias&&d.alias!==d.originalName?' · 原名 '+E(d.originalName):'')+'</small></div><button class="perm '+permClass(perm)+'" onclick="openId=openId==='+E(JSON.stringify(String(d.deviceId)))+'?\'\':'+E(JSON.stringify(String(d.deviceId)))+';render()">'+E(PERM_LABELS[perm])+ic('down')+'</button></div>'+(isOpen?'<div class="menu">'+[['rw','edit'],['ro','eye'],['banned','ban']].map(([p,ico])=>'<button class="'+permClass(p)+' '+(perm===p?'selected':'')+'" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\''+p+'\')">'+ic(ico)+E(PERM_LABELS[p])+'<span class="spacer"></span>'+(perm===p?ic('check'):'')+'</button>').join('')+'</div>':'')+'</div>';
+    const pCnt=Number(d.pendingCount)||0;
+    return '<div class="card'+(pCnt>0?' pending-pulse':'')+'"><div class="row"><span class="iconbox">'+ic('phone')+'</span><div class="spacer"><div class="row"><b>'+E(d.displayName||d.originalName)+'</b>'+(pCnt?'<span class="badge">'+pCnt+'</span>':'')+'</div><small><i class="dot '+(!d.online?'off':'')+'"></i>'+(d.online?'在线':'离线')+' · '+E(d.shortId)+(d.alias&&d.alias!==d.originalName?' · 原名 '+E(d.originalName):'')+'</small></div><button class="perm '+permClass(perm)+'" onclick="openId=openId==='+E(JSON.stringify(String(d.deviceId)))+'?\'\':'+E(JSON.stringify(String(d.deviceId)))+';render()">'+E(PERM_LABELS[perm])+ic('down')+'</button></div>'+(pCnt>0?'<div class="req-bar"><i class="dot" style="background:var(--accent)"></i><span class="spacer">正在申请访问「'+E(settings.device_name||'本机电脑')+'」的在线相册（第 '+pCnt+' 次）</span><button class="allow-now" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\'rw\')">一键允许</button></div>':'')+(isOpen?'<div class="menu">'+[['rw','edit'],['ro','eye'],['banned','ban']].map(([p,ico])=>'<button class="'+permClass(p)+' '+(perm===p?'selected':'')+'" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\''+p+'\')">'+ic(ico)+E(PERM_LABELS[p])+'<span class="spacer"></span>'+(perm===p?ic('check'):'')+'</button>').join('')+'</div>':'')+'</div>';
   }).join(''):'<div class="empty">暂未发现手机设备。请确认手机打开「工作相册」并连接同一局域网或 USB。</div>';
   return '<div class="row"><h2>设备列表</h2><span class="spacer"></span><small>'+onlineCount+' 台在线</small><button style="padding:5px 10px" onclick="loadState(true)">刷新</button></div>'+listHtml;
 }
@@ -602,7 +641,7 @@ function render(){
 
 render();
 loadState(true);
-setInterval(()=>{if(tab===0||tab===1)loadState(false)},5000);
+setInterval(()=>{if(tab===0||tab===1)loadState(false)},2500);
 </script>
 </body>
 </html>

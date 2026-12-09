@@ -2959,6 +2959,38 @@ public final class OnlineGalleryClient {
         }.resumeGalleryDirect()
     }
 
+    /// 长按「复制路径」1.5 秒：在电脑端打开对应作品文件夹。
+    public func openWorkFolder(workId: String, path: String = "", completion: ((Bool, String) -> Void)? = nil) {
+        let baseUrl = resolveBaseUrl()
+        guard let url = URL(string: "\(baseUrl)/api/online/open-work-folder") else {
+            completion?(false, "URL 错误")
+            return
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: [
+            "workId": workId,
+            "path": path
+        ]) else {
+            completion?(false, "请求格式无效")
+            return
+        }
+        session.dataTask(with: galleryTimedRequest(galleryRead(url, body: body))) { data, response, err in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if code == 403 {
+                let friendly = Self.parseFriendly403Message(data: data, defaultMessage: "请先在电脑相册批准这台手机")
+                DispatchQueue.main.async { completion?(false, friendly) }
+                return
+            }
+            guard let json = json else {
+                DispatchQueue.main.async { completion?(false, err?.localizedDescription ?? "请求失败") }
+                return
+            }
+            let ok = ((json["ok"] as? Bool) ?? false) && (code.map { (200...299).contains($0) } ?? true)
+            let msg = (json["message"] as? String) ?? (json["error"] as? String) ?? (ok ? "已在电脑打开文件夹" : "打开电脑文件夹失败")
+            DispatchQueue.main.async { completion?(ok, msg) }
+        }.resumeGalleryDirect()
+    }
+
     // ==================================================================
     // 在线回收站（与安卓严格对齐）：已使用 / 已标记垃圾 双 Tab
     //   已使用    -> _已发送

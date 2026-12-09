@@ -260,12 +260,18 @@ final class OnlineRecycleViewController: UITableViewController {
         // 「加载更多」行不是作品：不放任何滑动操作，否则 works[indexPath.row] 直接越界崩溃。
         guard !isLoadMoreRow(indexPath.row) else { return nil }
         let work = works[indexPath.row]
-        // 「复制路径」与 Android 保持一致：排在「删除 / 备注」之后
+        // 「复制路径」与 Android 保持一致：排在「删除 / 备注」之后；新增「打开目录」直达电脑文件夹
         let copyPath = UIContextualAction(style: .normal, title: "复制路径") { [weak self] _, _, done in
             done(true)
             self?.copyWorkFolderPath(work)
         }
         copyPath.backgroundColor = UIColor(red: 0.42, green: 0.47, blue: 0.44, alpha: 1)
+
+        let openFolder = UIContextualAction(style: .normal, title: "打开目录") { [weak self] _, _, done in
+            done(true)
+            self?.openWorkFolderOnPC(work)
+        }
+        openFolder.backgroundColor = UIColor(red: 0.16, green: 0.50, blue: 0.36, alpha: 1)
 
         if currentTab == .garbage {
             let remark = UIContextualAction(style: .normal, title: "备注") { [weak self] _, _, done in
@@ -273,13 +279,13 @@ final class OnlineRecycleViewController: UITableViewController {
                 self?.promptRemark(work)
             }
             remark.backgroundColor = UIColor(red: 0.20, green: 0.45, blue: 0.62, alpha: 1)
-            return UISwipeActionsConfiguration(actions: [remark, copyPath])
+            return UISwipeActionsConfiguration(actions: [remark, copyPath, openFolder])
         }
         let delete = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
             done(true)
             self?.confirmDelete(work)
         }
-        return UISwipeActionsConfiguration(actions: [delete, copyPath])
+        return UISwipeActionsConfiguration(actions: [delete, copyPath, openFolder])
     }
 
     /// 复制电脑上该作品文件夹的绝对路径（回收站作品同样可用）。
@@ -291,6 +297,12 @@ final class OnlineRecycleViewController: UITableViewController {
         }
         UIPasteboard.general.string = trimmed
         showToast("📋 已复制电脑作品文件夹路径")
+    }
+
+    private func openWorkFolderOnPC(_ work: OnlineWorkEntry) {
+        OnlineGalleryClient.shared.openWorkFolder(workId: work.id, path: work.path) { [weak self] ok, msg in
+            self?.showToast(ok ? "📂 已在电脑打开文件夹" : "⚠️ \(msg)")
+        }
     }
 
     // MARK: - 恢复 / 删除 / 备注

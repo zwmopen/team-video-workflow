@@ -123,6 +123,7 @@ public final class MainActivity extends Activity {
     private static final long ONLINE_AUTO_REFRESH_INTERVAL_MS = 30_000L;
     // 用户刚操作过（滚动/搜索/点按）就先让路，等下一轮再刷，免得列表被拽回去
     private static final long AUTO_REFRESH_QUIET_MS = 8_000L;
+    private static final long OPEN_PC_FOLDER_HOLD_MS = 1500L;
     private final ArrayDeque<Runnable> onlineThumbPending = new ArrayDeque<>();
     private int onlineThumbBurst = ONLINE_THUMB_BURST_BUDGET;
     private boolean onlineThumbDraining = false;
@@ -5239,7 +5240,7 @@ public final class MainActivity extends Activity {
         // 「复制路径」紧跟在第二个按钮之后：回收站里的作品同样复制电脑成品库路径
         LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(-2, dp(36));
         copyParams.setMargins(dp(8), 0, 0, 0);
-        actionRow.addView(copyPathButton(work.path, work.garbage ? "垃圾样本" : "电脑在线作品"), copyParams);
+        actionRow.addView(copyPathButton(work.path, work.garbage ? "垃圾样本" : "电脑在线作品", work.id), copyParams);
 
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
         actionParams.setMargins(0, dp(8), 0, dp(2));
@@ -6001,7 +6002,7 @@ public final class MainActivity extends Activity {
         bottomActionRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
         bottomParams.setMargins(0, dp(4), 0, dp(2));
-        Button copyPath = copyPathButton(work.path, "电脑在线作品");
+        Button copyPath = copyPathButton(work.path, "电脑在线作品", work.id);
         styleAlbumAction(copyPath, "复制路径", false);
         LinearLayout.LayoutParams resetParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
         resetParams.setMargins(0, 0, dp(4), 0);
@@ -8147,6 +8148,32 @@ public final class MainActivity extends Activity {
         sheetDlg.show();
     }
 
+    private static Bitmap makeSoftBlurredThumb(Bitmap src) {
+        if (src == null || src.isRecycled()) return null;
+        try {
+            int sw = Math.max(1, src.getWidth());
+            int sh = Math.max(1, src.getHeight());
+            int maxDim = Math.max(sw, sh);
+            int tw = Math.max(12, Math.round(18f * sw / maxDim));
+            int th = Math.max(12, Math.round(18f * sh / maxDim));
+            Bitmap tiny = Bitmap.createScaledBitmap(src, tw, th, true);
+            int bw = Math.max(48, Math.round(112f * sw / maxDim));
+            int bh = Math.max(48, Math.round(112f * sh / maxDim));
+            Bitmap blurred = Bitmap.createScaledBitmap(tiny, bw, bh, true);
+            if (tiny != src && tiny != blurred && !tiny.isRecycled()) tiny.recycle();
+            return blurred;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String aiEditStageText(double elapsedSec) {
+        if (elapsedSec < 4.0) return "正在理解修改要求…";
+        if (elapsedSec < 14.0) return "AI 正在重绘画面…";
+        if (elapsedSec < 26.0) return "正在雕琢光影细节…";
+        return "即将完成，正在精修…";
+    }
+
     static void openSharedAiEditChat(
             Activity host,
             OnlineGalleryClient client,
@@ -8289,6 +8316,46 @@ public final class MainActivity extends Activity {
 
         final android.os.Handler pollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
         final boolean[] polling = {false};
+        final String[] pendingPromptText = {""};
+        final double[] activeElapsedSec = {0.0};
+        final TextView[] genStageTvRef = {null};
+        final TextView[] genTimeTvRef = {null};
+        final View[] genBarTrackRef = {null};
+        final View[] genBarFillRef = {null};
+        final java.util.List<android.animation.Animator> activeGenAnims = new java.util.ArrayList<>();
+        final Runnable cancelGenAnims = () -> {
+            for (android.animation.Animator a : activeGenAnims) {
+                try { a.cancel(); } catch (Throwable ignored) {}
+            }
+            activeGenAnims.clear();
+        };
+        final Runnable updateGenProgressUi = () -> {
+            double sec = Math.max(0.0, activeElapsedSec[0]);
+            if (genStageTvRef[0] != null) {
+                genStageTvRef[0].setText(aiEditStageText(sec));
+            }
+            if (genTimeTvRef[0] != null) {
+                genTimeTvRef[0].setText("生成中 · 已用时 " + String.format("%.1fs", sec));
+            }
+            final double ratio = Math.min(0.92, 0.12 + 0.80 * (1.0 - Math.exp(-sec / 18.0)));
+            final View track = genBarTrackRef[0];
+            final View fill = genBarFillRef[0];
+            if (track != null && fill != null) {
+                Runnable applyW = () -> {
+                    int tw = track.getWidth();
+                    if (tw > 0) {
+                        ViewGroup.LayoutParams lp = fill.getLayoutParams();
+                        int targetW = Math.max(aiDp(host, 12), (int) Math.round(tw * ratio));
+                        if (lp.width != targetW) {
+                            lp.width = targetW;
+                            fill.setLayoutParams(lp);
+                        }
+                    }
+                };
+                if (track.getWidth() > 0) applyW.run();
+                else track.post(applyW);
+            }
+        };
         final Runnable[] renderSession = new Runnable[1];
 
         Runnable showComparePair = () -> {
@@ -8418,6 +8485,11 @@ public final class MainActivity extends Activity {
         compareBtn.setOnClickListener(v -> showComparePair.run());
 
         renderSession[0] = () -> {
+            cancelGenAnims.run();
+            genStageTvRef[0] = null;
+            genTimeTvRef[0] = null;
+            genBarTrackRef[0] = null;
+            genBarFillRef[0] = null;
             thread.removeAllViews();
             org.json.JSONObject s = currentSessionObj[0];
             if (s == null) return;
@@ -8542,6 +8614,130 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
+            if (polling[0]) {
+                String lastUserText = "";
+                if (msgs != null && msgs.length() > 0) {
+                    org.json.JSONObject lastM = msgs.optJSONObject(msgs.length() - 1);
+                    if (lastM != null && "user".equals(lastM.optString("role"))) {
+                        lastUserText = lastM.optString("text");
+                    }
+                }
+                if (!pendingPromptText[0].isEmpty() && !pendingPromptText[0].equals(lastUserText)) {
+                    TextView optBubble = aiText(host, pendingPromptText[0], 13, false);
+                    optBubble.setTextColor(Color.WHITE);
+                    optBubble.setBackground(aiRound(host, Color.rgb(48, 48, 52), 12));
+                    optBubble.setPadding(aiDp(host, 12), aiDp(host, 8), aiDp(host, 12), aiDp(host, 8));
+                    LinearLayout.LayoutParams oblp = new LinearLayout.LayoutParams(-2, -2);
+                    oblp.gravity = Gravity.END;
+                    oblp.bottomMargin = aiDp(host, 8);
+                    thread.addView(optBubble, oblp);
+                }
+
+                LinearLayout genCard = new LinearLayout(host);
+                genCard.setOrientation(LinearLayout.HORIZONTAL);
+                genCard.setGravity(Gravity.CENTER_VERTICAL);
+                genCard.setBackground(aiRound(host, Color.rgb(26, 31, 42), 12));
+                genCard.setPadding(aiDp(host, 10), aiDp(host, 10), aiDp(host, 10), aiDp(host, 10));
+
+                FrameLayout previewBox = new FrameLayout(host);
+                previewBox.setBackground(aiRound(host, Color.rgb(18, 22, 30), 10));
+                previewBox.setClipToOutline(true);
+
+                final ImageView blurIv = new ImageView(host);
+                blurIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                previewBox.addView(blurIv, new FrameLayout.LayoutParams(-1, -1));
+
+                String baseCand = selectedCandId[0];
+                if (baseCand != null && !baseCand.isEmpty() && !sessionIdHolder[0].isEmpty()) {
+                    client.loadAiEditCandidateBitmap(sessionIdHolder[0], baseCand, new OnlineGalleryClient.Callback<Bitmap>() {
+                        @Override public void onSuccess(Bitmap b) {
+                            Bitmap blurred = makeSoftBlurredThumb(b);
+                            if (chatDlg.isShowing() && blurred != null) blurIv.setImageBitmap(blurred);
+                        }
+                        @Override public void onError(Exception e) {}
+                    });
+                } else {
+                    String tokenToLoad = !currentActiveToken[0].isEmpty() ? currentActiveToken[0] : activeFileName[0];
+                    Bitmap cachedFull = THUMBNAIL_CACHE.get("online:full:" + workId + ":" + tokenToLoad);
+                    Bitmap cachedPrev = cachedFull != null ? cachedFull : THUMBNAIL_CACHE.get("online:" + workId + ":" + tokenToLoad);
+                    Bitmap blurred = makeSoftBlurredThumb(cachedPrev);
+                    if (blurred != null) {
+                        blurIv.setImageBitmap(blurred);
+                    } else if (!tokenToLoad.isEmpty()) {
+                        client.loadThumbnail(workId, tokenToLoad, new OnlineGalleryClient.Callback<Bitmap>() {
+                            @Override public void onSuccess(Bitmap b) {
+                                Bitmap bl = makeSoftBlurredThumb(b);
+                                if (chatDlg.isShowing() && bl != null) blurIv.setImageBitmap(bl);
+                            }
+                            @Override public void onError(Exception e) {}
+                        });
+                    }
+                }
+
+                View scrim = new View(host);
+                scrim.setBackgroundColor(Color.argb(72, 10, 14, 22));
+                previewBox.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+
+                View shimmer = new View(host);
+                shimmer.setBackground(new GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{0x00FFFFFF, 0x48FFFFFF, 0x00FFFFFF}));
+                previewBox.addView(shimmer, new FrameLayout.LayoutParams(aiDp(host, 38), -1));
+                android.animation.ObjectAnimator shimmerAnim = android.animation.ObjectAnimator.ofFloat(
+                        shimmer, "translationX", -aiDp(host, 68), aiDp(host, 96));
+                shimmerAnim.setDuration(1400);
+                shimmerAnim.setRepeatCount(ValueAnimator.INFINITE);
+                shimmerAnim.setRepeatMode(ValueAnimator.RESTART);
+                shimmerAnim.setInterpolator(new android.view.animation.LinearInterpolator());
+                activeGenAnims.add(shimmerAnim);
+                shimmerAnim.start();
+
+                android.widget.ProgressBar spinner = new android.widget.ProgressBar(host);
+                spinner.setIndeterminate(true);
+                spinner.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
+                previewBox.addView(spinner, new FrameLayout.LayoutParams(aiDp(host, 24), aiDp(host, 24), Gravity.CENTER));
+                genCard.addView(previewBox, new LinearLayout.LayoutParams(aiDp(host, 68), aiDp(host, 88)));
+
+                LinearLayout infoCol = new LinearLayout(host);
+                infoCol.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(0, -2, 1f);
+                icLp.leftMargin = aiDp(host, 12);
+
+                TextView stageTv = aiText(host, aiEditStageText(activeElapsedSec[0]), 13, true);
+                stageTv.setTextColor(Color.WHITE);
+                genStageTvRef[0] = stageTv;
+                infoCol.addView(stageTv);
+
+                TextView timeTv = aiText(host, "生成中 · 已用时 " + String.format("%.1fs", Math.max(0.0, activeElapsedSec[0])), 11, false);
+                timeTv.setTextColor(Color.rgb(156, 168, 188));
+                LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(-1, -2);
+                ttLp.topMargin = aiDp(host, 3);
+                infoCol.addView(timeTv, ttLp);
+                genTimeTvRef[0] = timeTv;
+
+                TextView hintTv = aiText(host, "完成后自动展示高清预览，未确认前原图不变", 11, false);
+                hintTv.setTextColor(Color.rgb(122, 134, 152));
+                LinearLayout.LayoutParams htLp = new LinearLayout.LayoutParams(-1, -2);
+                htLp.topMargin = aiDp(host, 2);
+                infoCol.addView(hintTv, htLp);
+
+                FrameLayout barTrack = new FrameLayout(host);
+                barTrack.setBackground(aiRound(host, Color.rgb(42, 52, 70), 2));
+                View barFill = new View(host);
+                barFill.setBackground(aiRound(host, Color.rgb(59, 130, 246), 2));
+                barTrack.addView(barFill, new FrameLayout.LayoutParams(aiDp(host, 16), -1));
+                LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(-1, aiDp(host, 4));
+                btLp.topMargin = aiDp(host, 8);
+                infoCol.addView(barTrack, btLp);
+                genBarTrackRef[0] = barTrack;
+                genBarFillRef[0] = barFill;
+
+                genCard.addView(infoCol, icLp);
+                LinearLayout.LayoutParams gcLp = new LinearLayout.LayoutParams(-1, -2);
+                gcLp.bottomMargin = aiDp(host, 8);
+                thread.addView(genCard, gcLp);
+                updateGenProgressUi.run();
+            }
             boolean canConfirm = selectedCandId[0] != null && !selectedCandId[0].isEmpty() && !polling[0];
             confirmBtn.setEnabled(canConfirm);
             confirmBtn.setAlpha(canConfirm ? 1f : 0.45f);
@@ -8558,10 +8754,13 @@ public final class MainActivity extends Activity {
                     String st = t.optString("status");
                     double sec = t.optDouble("elapsedSec", 0.0);
                     if ("queued".equals(st) || "running".equals(st)) {
+                        activeElapsedSec[0] = sec;
+                        updateGenProgressUi.run();
                         taskStatusTv.setText("Magpie 免费生成中… 已用时 " + String.format("%.1fs", sec));
                         pollHandler.postDelayed(startPoll[0], 1200);
                     } else {
                         polling[0] = false;
+                        pendingPromptText[0] = "";
                         sendBtn.setEnabled(true);
                         if ("done".equals(st)) {
                             if (!t.isNull("candidateId")) {
@@ -8586,11 +8785,13 @@ public final class MainActivity extends Activity {
                 @Override public void onError(Exception e) {
                     if (chatDlg.isShowing()) {
                         polling[0] = false;
+                        pendingPromptText[0] = "";
                         sendBtn.setEnabled(true);
                         boolean hasCand = selectedCandId[0] != null && !selectedCandId[0].isEmpty();
                         confirmBtn.setEnabled(hasCand);
                         confirmBtn.setAlpha(hasCand ? 1f : 0.45f);
                         taskStatusTv.setText("轮询出错：" + e.getMessage());
+                        renderSession[0].run();
                     }
                 }
             });
@@ -8603,11 +8804,14 @@ public final class MainActivity extends Activity {
                 return;
             }
             followInput.setText("");
+            pendingPromptText[0] = ptxt;
+            activeElapsedSec[0] = 0.0;
             polling[0] = true;
             sendBtn.setEnabled(false);
             confirmBtn.setEnabled(false);
             confirmBtn.setAlpha(0.45f);
             taskStatusTv.setText("正在提交修改任务…");
+            renderSession[0].run();
             client.startAiEditGenerate(workId, pageIndex, ptxt, selectedCandId[0], deviceName, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
                 @Override public void onSuccess(org.json.JSONObject t) {
                     if (!chatDlg.isShowing() || t == null) return;
@@ -8617,12 +8821,14 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onError(Exception e) {
                     polling[0] = false;
+                    pendingPromptText[0] = "";
                     sendBtn.setEnabled(true);
                     boolean hasCand = selectedCandId[0] != null && !selectedCandId[0].isEmpty();
                     confirmBtn.setEnabled(hasCand);
                     confirmBtn.setAlpha(hasCand ? 1f : 0.45f);
                     String friendlyMsg = OnlineGalleryClient.formatAiEditErrorMessage(e);
                     taskStatusTv.setText(friendlyMsg);
+                    renderSession[0].run();
                     Toast.makeText(host, friendlyMsg, Toast.LENGTH_LONG).show();
                 }
             });
@@ -8692,7 +8898,10 @@ public final class MainActivity extends Activity {
         });
 
         backBtn.setOnClickListener(v -> chatDlg.dismiss());
-        chatDlg.setOnDismissListener(d -> pollHandler.removeCallbacksAndMessages(null));
+        chatDlg.setOnDismissListener(d -> {
+            cancelGenAnims.run();
+            pollHandler.removeCallbacksAndMessages(null);
+        });
         chatDlg.show();
 
         client.fetchAiEditSession(workId, pageIndex, new OnlineGalleryClient.Callback<org.json.JSONObject>() {
@@ -8702,15 +8911,19 @@ public final class MainActivity extends Activity {
                 String sel = s.isNull("selectedCandidateId") ? "" : s.optString("selectedCandidateId", "");
                 selectedCandId[0] = sel.isEmpty() ? null : sel;
                 String runningTask = s.isNull("activeTaskId") ? "" : s.optString("activeTaskId", "");
-                renderSession[0].run();
                 if (!runningTask.isEmpty()) {
                     activeTaskId[0] = runningTask;
+                    activeElapsedSec[0] = 0.0;
                     polling[0] = true;
                     sendBtn.setEnabled(false);
+                    renderSession[0].run();
                     pollHandler.postDelayed(startPoll[0], 600);
-                } else if (initialPrompt != null && !initialPrompt.isEmpty()) {
-                    followInput.setText(initialPrompt);
-                    dispatchPrompt.run();
+                } else {
+                    renderSession[0].run();
+                    if (initialPrompt != null && !initialPrompt.isEmpty()) {
+                        followInput.setText(initialPrompt);
+                        dispatchPrompt.run();
+                    }
                 }
             }
             @Override public void onError(Exception e) {
@@ -9542,12 +9755,122 @@ public final class MainActivity extends Activity {
 
     /** 统一的「复制路径」按钮（放在「删除」按钮之后）。 */
     private Button copyPathButton(String path, String originLabel) {
+        return copyPathButton(path, originLabel, null);
+    }
+
+    /** 统一的「复制路径」按钮；在线作品传入 onlineWorkId 时支持长按 1.5 秒直接打开电脑文件夹。 */
+    private Button copyPathButton(String path, String originLabel, String onlineWorkId) {
         Button copy = new Button(this);
         copy.setText("复制路径");
         styleNeumorphicButton(copy, STYLE_MUTED_GRAY);
-        copy.setContentDescription("复制" + originLabel + "文件夹路径");
+        boolean canOpenPc = onlineWorkId != null && !onlineWorkId.trim().isEmpty();
+        copy.setContentDescription(canOpenPc
+                ? ("点击复制" + originLabel + "文件夹路径，长按1.5秒在电脑打开文件夹")
+                : ("复制" + originLabel + "文件夹路径"));
         copy.setOnClickListener(v -> copyWorkFolderPath(path, originLabel));
+        if (canOpenPc) {
+            final int touchSlop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+            final float[] downPos = new float[2];
+            final boolean[] holding = {false};
+            final boolean[] triggered = {false};
+            final CharSequence[] origText = {"复制路径"};
+            final Runnable[] hintTask = new Runnable[1];
+            final Runnable[] openTask = new Runnable[1];
+            final Runnable cleanup = () -> {
+                if (hintTask[0] != null) uiHandler.removeCallbacks(hintTask[0]);
+                if (openTask[0] != null) uiHandler.removeCallbacks(openTask[0]);
+                copy.setAlpha(1f);
+                if (origText[0] != null && !origText[0].toString().equals(copy.getText().toString())) {
+                    copy.setText(origText[0]);
+                }
+            };
+            copy.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) {}
+                @Override public void onViewDetachedFromWindow(View v) {
+                    holding[0] = false;
+                    cleanup.run();
+                }
+            });
+            copy.setOnTouchListener((v, event) -> {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        holding[0] = true;
+                        triggered[0] = false;
+                        downPos[0] = event.getX();
+                        downPos[1] = event.getY();
+                        CharSequence cur = copy.getText();
+                        origText[0] = (cur != null && cur.length() > 0) ? cur : "复制路径";
+                        copy.setAlpha(0.75f);
+                        if (hintTask[0] != null) uiHandler.removeCallbacks(hintTask[0]);
+                        if (openTask[0] != null) uiHandler.removeCallbacks(openTask[0]);
+                        hintTask[0] = () -> {
+                            if (holding[0] && !triggered[0]) {
+                                copy.setText("按住打开电脑…");
+                            }
+                        };
+                        openTask[0] = () -> {
+                            if (!holding[0]) return;
+                            triggered[0] = true;
+                            holding[0] = false;
+                            cleanup.run();
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            openOnlineWorkFolderOnPc(onlineWorkId, path);
+                        };
+                        uiHandler.postDelayed(hintTask[0], 450L);
+                        uiHandler.postDelayed(openTask[0], OPEN_PC_FOLDER_HOLD_MS);
+                        return false;
+                    case MotionEvent.ACTION_MOVE:
+                        if (holding[0]) {
+                            float dx = Math.abs(event.getX() - downPos[0]);
+                            float dy = Math.abs(event.getY() - downPos[1]);
+                            if (dx > touchSlop || dy > touchSlop) {
+                                holding[0] = false;
+                                cleanup.run();
+                            }
+                        }
+                        return false;
+                    case MotionEvent.ACTION_UP:
+                        holding[0] = false;
+                        cleanup.run();
+                        if (triggered[0]) {
+                            v.setPressed(false);
+                            return true;
+                        }
+                        return false;
+                    case MotionEvent.ACTION_CANCEL:
+                        holding[0] = false;
+                        cleanup.run();
+                        return false;
+                    default:
+                        return false;
+                }
+            });
+        }
         return copy;
+    }
+
+    private void openOnlineWorkFolderOnPc(String workId, String path) {
+        onlineClient.openWorkFolder(workId, path, getDeviceName(), new OnlineGalleryClient.Callback<OnlineGalleryClient.ActionResult>() {
+            @Override
+            public void onSuccess(OnlineGalleryClient.ActionResult result) {
+                if (result != null && result.ok) {
+                    toast("📂 已在电脑打开文件夹");
+                } else {
+                    String msg = result != null && !result.message.isEmpty() ? result.message : "打开电脑文件夹失败";
+                    toast("⚠️ " + msg);
+                }
+            }
+
+            @Override
+            public void onError(Exception error) {
+                if (OnlineGalleryClient.isApprovalRequired(error)) {
+                    toast("请先在电脑相册批准这台手机");
+                } else {
+                    String msg = error != null && error.getMessage() != null ? error.getMessage() : "请检查电脑连接";
+                    toast("⚠️ 打开电脑文件夹失败: " + msg);
+                }
+            }
+        });
     }
 
     private String getDeviceName() {

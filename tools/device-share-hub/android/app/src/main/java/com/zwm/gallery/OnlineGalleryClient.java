@@ -2155,6 +2155,28 @@ public final class OnlineGalleryClient {
         });
     }
 
+    /** 长按「复制路径」1.5 秒：在电脑端打开对应作品文件夹。 */
+    public void openWorkFolder(String workId, String path, String deviceName, Callback<ActionResult> callback) {
+        executor.execute(() -> {
+            try {
+                String baseUrl = resolveBaseUrl();
+                URL url = new URL(baseUrl + "/api/online/open-work-folder");
+                JSONObject body = new JSONObject();
+                body.put("workId", workId == null ? "" : workId);
+                body.put("path", path == null ? "" : path);
+                body.put("device", deviceName == null ? "" : deviceName);
+                String resp = httpPost(url, body.toString());
+                JSONObject json = new JSONObject(resp);
+                boolean ok = json.optBoolean("ok", false);
+                String msg = json.optString("message", ok ? "已在电脑打开文件夹" : "打开电脑文件夹失败");
+                ActionResult res = new ActionResult(ok, workId, msg, json.optString("path", ""));
+                mainHandler.post(() -> callback.onSuccess(res));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
     /**
      * DSH-138: 手机端在线修改文案并同步写回电脑真源（文案.txt）。
      */
@@ -3124,6 +3146,7 @@ public final class OnlineGalleryClient {
                 || "/api/online/restore".equals(path)
                 || "/api/online/remark-garbage".equals(path)
                 || "/api/online/update-copy".equals(path)
+                || "/api/online/open-work-folder".equals(path)
                 || "/api/online/ai-edit/presets".equals(path)
                 || "/api/online/ai-edit/generate".equals(path)
                 || "/api/online/ai-edit/confirm".equals(path)
