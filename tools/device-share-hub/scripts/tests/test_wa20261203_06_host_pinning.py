@@ -203,7 +203,7 @@ def test_windows_access_prompt_builder_and_result_actions(tmp_path: Path):
     assert "TransformToDevice" in ps
     assert "SetWindowPos" in ps
     assert "Exclamation" in ps
-    assert "NotifyIcon" in ps and "$notify.Dispose()" in ps
+    assert "ShowBalloonTip" not in ps and "NotifyIcon" not in ps
     assert "exit $script:resultCode" in ps
     encoded = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
     assert base64.b64decode(encoded).decode("utf-16le") == ps

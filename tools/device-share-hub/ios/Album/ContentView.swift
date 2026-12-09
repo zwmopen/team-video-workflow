@@ -7055,7 +7055,12 @@ final class OnlineAiEditChatController: UIViewController {
             }
         }
 
-        let blurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let blurEffect: UIBlurEffect
+        if #available(iOS 13.0, *) {
+            blurEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        } else {
+            blurEffect = UIBlurEffect(style: .dark)
+        }
         let blurOverlay = UIVisualEffectView(effect: blurEffect)
         blurOverlay.translatesAutoresizingMaskIntoConstraints = false
         previewBox.addSubview(blurOverlay)
@@ -7084,7 +7089,12 @@ final class OnlineAiEditChatController: UIViewController {
         shimmerAnim.repeatCount = .infinity
         grad.add(shimmerAnim, forKey: "shimmerSweep")
 
-        let spinner = UIActivityIndicatorView(style: .medium)
+        let spinner: UIActivityIndicatorView
+        if #available(iOS 13.0, *) {
+            spinner = UIActivityIndicatorView(style: .medium)
+        } else {
+            spinner = UIActivityIndicatorView(style: .white)
+        }
         spinner.color = .white
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.startAnimating()
