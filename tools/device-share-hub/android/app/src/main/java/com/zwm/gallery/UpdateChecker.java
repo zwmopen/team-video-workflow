@@ -92,16 +92,12 @@ final class UpdateChecker {
                 JSONObject release = fetchManifest(activity);
                 String tag = release.optString("version_name",
                         release.optString("tag_name", "")).replaceFirst("^[vV]", "");
-                String apkUrl = release.optString("apk_url", "");
-                String sha256 = release.optString("sha256", "");
-                if (!OptionalModules.isLiteEdition()) {
-                    String fullUrl = release.optString("apk_full_url", "");
-                    String fullSha = release.optString("apk_full_sha256", "");
-                    if (!fullUrl.isEmpty() && !fullSha.isEmpty()) {
-                        apkUrl = fullUrl;
-                        sha256 = fullSha;
-                    }
-                }
+                String apkUrl = resolveDefaultUpdateUrl(
+                        release.optString("apk_lite_url", ""),
+                        release.optString("apk_url", ""));
+                String sha256 = resolveDefaultUpdateSha(
+                        release.optString("apk_lite_sha256", ""),
+                        release.optString("sha256", ""));
                 final String targetUrl = apkUrl;
                 final String targetSha = sha256;
                 String source = release.optString("source", "cloud");
@@ -437,6 +433,14 @@ final class UpdateChecker {
                 executor.shutdown();
             }
         });
+    }
+
+    static String resolveDefaultUpdateUrl(String liteUrl, String fallbackUrl) {
+        return firstNonEmpty(liteUrl, fallbackUrl);
+    }
+
+    static String resolveDefaultUpdateSha(String liteSha, String fallbackSha) {
+        return firstNonEmpty(liteSha, fallbackSha);
     }
 
     private static String firstNonEmpty(String a, String b) {

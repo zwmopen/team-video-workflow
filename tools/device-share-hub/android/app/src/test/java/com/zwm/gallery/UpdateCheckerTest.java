@@ -39,4 +39,16 @@ public final class UpdateCheckerTest {
         assertFalse(UpdateChecker.shouldShowCheckResultToast(true, true));
         assertTrue(UpdateChecker.shouldShowCheckResultToast(false, true));
     }
+
+    @Test
+    public void defaultUpdateAlwaysPrefersLiteEditionWithFallback() {
+        assertEquals("https://ex/lite.apk",
+                UpdateChecker.resolveDefaultUpdateUrl("https://ex/lite.apk", "https://ex/fallback.apk"));
+        assertEquals("https://ex/fallback.apk",
+                UpdateChecker.resolveDefaultUpdateUrl("   ", "https://ex/fallback.apk"));
+        assertEquals("litehash",
+                UpdateChecker.resolveDefaultUpdateSha("litehash", "fallbackhash"));
+        assertEquals("fallbackhash",
+                UpdateChecker.resolveDefaultUpdateSha("", "fallbackhash"));
+    }
 }

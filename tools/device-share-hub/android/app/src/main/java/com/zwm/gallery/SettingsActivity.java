@@ -1252,8 +1252,8 @@ public final class SettingsActivity extends Activity {
         boolean isLite = OptionalModules.isLiteEdition();
         String msg = "当前安装形态：" + OptionalModules.editionTitle() + "\n"
                 + OptionalModules.editionSummary() + "\n\n"
-                + "• 极速轻量版（约 1.5 MB）：日常传图、实况分享、AI 改图、在线看图全都有；「图片加工」也已支持在上方直接一键激活，不用重装。\n"
-                + "• 完整增强版（约 14.7 MB）：仅当需要跨网 WebRTC P2P 直传或原生 C++ 高精度修图时再按需下载（覆盖升级，数据零丢失）。";
+                + "• 极速轻量版（约 1.5 MB · 默认更新）：日常传图、实况分享、AI 改图、在线看图全都有；「图片加工」也已支持在上方直接一键激活，不用重装。\n"
+                + "• 完整增强版（约 14.7 MB · 手动按需下载）：仅当需要跨网 WebRTC P2P 直传或原生 C++ 高精度修图时再按需下载（覆盖升级，数据零丢失）；后续常规检查更新仍默认推送轻量版。";
         new AlertDialog.Builder(this, ThemePalette.dialogThemeRes(this))
                 .setTitle("增强组件（按需下载）")
                 .setMessage(msg)
