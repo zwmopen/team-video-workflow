@@ -11382,22 +11382,14 @@ def _should_emit_access_notify(device_id: str, now: Optional[float] = None) -> b
         return True
 
 
-def _build_windows_access_prompt_ps(
-    device_name: str,
-    client_ip: str,
-    host_name: str,
-    timeout_sec: int = 60,
-    key_changed: bool = False,
+def _ps_single_quote(val: Any) -> str:
+    return "'" + str(val or "").replace("'", "''") + "'"
+
+
+def _wpf_prompt_palette(
     dark_mode: Optional[bool] = None,
-) -> str:
-    """Build PowerShell WPF floating-card script for bottom-right Yes/No/OpenAdmin approval popup."""
-    def _ps_single_quote(val: str) -> str:
-        return "'" + val.replace("'", "''") + "'"
-
-    safe_dev = (device_name or "新手机").replace("\r", " ").replace("\n", " ").strip()
-    safe_ip = (client_ip or "").replace("\r", " ").replace("\n", " ").strip()
-    safe_host = (host_name or "本机电脑").replace("\r", " ").replace("\n", " ").strip()
-
+    warn_accent: bool = False,
+) -> Dict[str, str]:
     if dark_mode is None:
         bj_hour = (int(time.time()) // 3600 + 8) % 24
         is_dark = bj_hour >= 20 or bj_hour < 6
@@ -11405,15 +11397,15 @@ def _build_windows_access_prompt_ps(
         is_dark = bool(dark_mode)
 
     if is_dark:
-        pal = {
+        return {
             "card_bg": "#172338",
             "card_border": "#2A3C59",
             "soft_bg": "#1F2E47",
             "soft_hover": "#2A3C59",
             "ink": "#F1F5F9",
             "muted": "#94A3B8",
-            "icon_bg": "#3B2E1A" if key_changed else "#1E3A5F",
-            "icon_fg": "#FBBF24" if key_changed else "#60A5FA",
+            "icon_bg": "#3B2E1A" if warn_accent else "#1E3A5F",
+            "icon_fg": "#FBBF24" if warn_accent else "#60A5FA",
             "primary_bg": "#3B82F6",
             "primary_hover": "#2563EB",
             "primary_fg": "#FFFFFF",
@@ -11424,32 +11416,46 @@ def _build_windows_access_prompt_ps(
             "neutral_hover": "#2A3C59",
             "neutral_fg": "#E2E8F0",
             "track_bg": "#243550",
-            "bar_fg": "#FBBF24" if key_changed else "#60A5FA",
+            "bar_fg": "#FBBF24" if warn_accent else "#60A5FA",
             "shadow_opacity": "0.42",
         }
-    else:
-        pal = {
-            "card_bg": "#FFFFFF",
-            "card_border": "#E2E8F0",
-            "soft_bg": "#F1F5F9",
-            "soft_hover": "#E2E8F0",
-            "ink": "#0F172A",
-            "muted": "#64748B",
-            "icon_bg": "#FEF3C7" if key_changed else "#EFF6FF",
-            "icon_fg": "#D97706" if key_changed else "#2563EB",
-            "primary_bg": "#2563EB",
-            "primary_hover": "#1D4ED8",
-            "primary_fg": "#FFFFFF",
-            "danger_bg": "#FEE2E2",
-            "danger_hover": "#FECACA",
-            "danger_fg": "#B91C1C",
-            "neutral_bg": "#F1F5F9",
-            "neutral_hover": "#E2E8F0",
-            "neutral_fg": "#0F172A",
-            "track_bg": "#E2E8F0",
-            "bar_fg": "#F59E0B" if key_changed else "#2563EB",
-            "shadow_opacity": "0.18",
-        }
+    return {
+        "card_bg": "#FFFFFF",
+        "card_border": "#E2E8F0",
+        "soft_bg": "#F1F5F9",
+        "soft_hover": "#E2E8F0",
+        "ink": "#0F172A",
+        "muted": "#64748B",
+        "icon_bg": "#FEF3C7" if warn_accent else "#EFF6FF",
+        "icon_fg": "#D97706" if warn_accent else "#2563EB",
+        "primary_bg": "#2563EB",
+        "primary_hover": "#1D4ED8",
+        "primary_fg": "#FFFFFF",
+        "danger_bg": "#FEE2E2",
+        "danger_hover": "#FECACA",
+        "danger_fg": "#B91C1C",
+        "neutral_bg": "#F1F5F9",
+        "neutral_hover": "#E2E8F0",
+        "neutral_fg": "#0F172A",
+        "track_bg": "#E2E8F0",
+        "bar_fg": "#F59E0B" if warn_accent else "#2563EB",
+        "shadow_opacity": "0.18",
+    }
+
+
+def _build_windows_access_prompt_ps(
+    device_name: str,
+    client_ip: str,
+    host_name: str,
+    timeout_sec: int = 60,
+    key_changed: bool = False,
+    dark_mode: Optional[bool] = None,
+) -> str:
+    """Build PowerShell WPF floating-card script for bottom-right Yes/No/OpenAdmin approval popup."""
+    safe_dev = (device_name or "新手机").replace("\r", " ").replace("\n", " ").strip()
+    safe_ip = (client_ip or "").replace("\r", " ").replace("\n", " ").strip()
+    safe_host = (host_name or "本机电脑").replace("\r", " ").replace("\n", " ").strip()
+    pal = _wpf_prompt_palette(dark_mode=dark_mode, warn_accent=key_changed)
 
     if key_changed:
         title_text = "设备密钥已变更"
@@ -11793,40 +11799,394 @@ def _notify_windows_access_request(
     return True
 
 
+_RECEIVE_EXIT_OPEN_FOLDER = 10
+_RECEIVE_EXIT_LOCATE = _RECEIVE_EXIT_OPEN_FOLDER
+_RECEIVE_EXIT_OPEN_FILE = 11
+_UNSAFE_DIRECT_OPEN_EXTS = frozenset({
+    ".exe", ".bat", ".cmd", ".com", ".msi", ".msp", ".ps1", ".vbs", ".vbe",
+    ".js", ".jse", ".wsf", ".wsh", ".scr", ".hta", ".reg", ".lnk", ".pif",
+    ".cpl", ".msc", ".dll",
+})
+
+
+def _open_local_folder_or_select_file(receive_dir: str, files: Optional[List[str]] = None) -> None:
+    """Open the received folder in Explorer/Finder, highlighting the single saved file when applicable."""
+    norm_dir = os.path.normpath(str(receive_dir or "").strip())
+    if not norm_dir or not os.path.isdir(norm_dir):
+        return
+    if sys.platform == "win32" and files and len(files) == 1:
+        fname = os.path.basename(str(files[0] or "").strip())
+        if fname:
+            candidate = os.path.normpath(os.path.join(norm_dir, fname))
+            try:
+                in_root = os.path.commonpath([os.path.abspath(norm_dir), os.path.abspath(candidate)]) == os.path.abspath(norm_dir)
+            except ValueError:
+                in_root = False
+            if in_root and os.path.isfile(candidate):
+                try:
+                    subprocess.Popen(["explorer.exe", "/select,", candidate], close_fds=True)
+                    return
+                except Exception:
+                    pass
+    _open_local_folder_in_explorer(norm_dir)
+
+
+def _open_local_file_safely(
+    receive_dir: str,
+    files: Optional[List[str]] = None,
+    open_file_path_fn=None,
+    fallback_locate_fn=None,
+) -> str:
+    """Open a single non-executable received file with the OS default app, or fall back to folder/locate."""
+    locate_fn = fallback_locate_fn or _open_local_folder_or_select_file
+    norm_dir = os.path.normpath(str(receive_dir or "").strip())
+    if norm_dir and os.path.isdir(norm_dir) and files and len(files) == 1:
+        fname = os.path.basename(str(files[0] or "").strip())
+        if fname:
+            candidate = os.path.normpath(os.path.join(norm_dir, fname))
+            try:
+                in_root = os.path.commonpath([os.path.abspath(norm_dir), os.path.abspath(candidate)]) == os.path.abspath(norm_dir)
+            except ValueError:
+                in_root = False
+            ext = os.path.splitext(candidate)[1].lower()
+            if in_root and os.path.isfile(candidate) and ext not in _UNSAFE_DIRECT_OPEN_EXTS:
+                if open_file_path_fn is not None:
+                    open_file_path_fn(candidate)
+                    return "opened_file"
+                if sys.platform == "win32":
+                    try:
+                        if hasattr(os, "startfile"):
+                            os.startfile(candidate)  # type: ignore[attr-defined]
+                            return "opened_file"
+                    except Exception:
+                        pass
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", candidate], close_fds=True)
+                    return "opened_file"
+                else:
+                    subprocess.Popen(["xdg-open", candidate], close_fds=True)
+                    return "opened_file"
+    locate_fn(norm_dir, files)
+    return "opened_folder"
+
+
+def _build_windows_receive_prompt_ps(
+    sender_name: str,
+    files: List[str],
+    receive_dir: str,
+    timeout_sec: int = 15,
+    dark_mode: Optional[bool] = None,
+) -> str:
+    """Build PowerShell WPF floating-card script matching the access-request popup aesthetic."""
+    safe_sender = (str(sender_name or "手机").replace("\r", " ").replace("\n", " ").strip()[:32]) or "手机"
+    clean_files = [
+        str(item).replace("\r", " ").replace("\n", " ").strip()
+        for item in (files or [])
+        if str(item).strip()
+    ]
+    is_single = len(clean_files) == 1
+    if not clean_files:
+        preview = "已保存新文件"
+        sub_text = f"来自 {safe_sender} · 已保存"
+    elif is_single:
+        preview = clean_files[0]
+        sub_text = f"来自 {safe_sender} · 点击卡片打开位置"
+    elif len(clean_files) == 2:
+        preview = f"{clean_files[0]}、{clean_files[1]}"
+        sub_text = f"来自 {safe_sender} · 共 2 个文件"
+    else:
+        preview = f"{clean_files[0]}、{clean_files[1]} 等 {len(clean_files)} 个文件"
+        sub_text = f"来自 {safe_sender} · 共 {len(clean_files)} 个文件"
+    safe_dir = str(receive_dir or "").replace("\r", " ").replace("\n", " ").strip()
+    pal = _wpf_prompt_palette(dark_mode=dark_mode, warn_accent=False)
+
+    title_text = "已收到手机文件"
+    win_title = "工作相册 · 已收到手机文件"
+    timeout_ms = max(5, int(timeout_sec)) * 1000
+
+    def _wpf_btn_lines(name: str, col: int, label: str, fg: str, bg: str, hover: str, bold: bool, margin: str = "") -> List[str]:
+        weight = "SemiBold" if bold else "Medium"
+        margin_attr = f' Margin="{margin}"' if margin else ""
+        return [
+            f'          <Button x:Name="{name}" Grid.Column="{col}" Height="36"{margin_attr} Content="{label}" FontSize="13" FontWeight="{weight}"',
+            f'                  Foreground="{fg}" Background="{bg}" BorderThickness="0" Cursor="Hand">',
+            '            <Button.Template>',
+            '              <ControlTemplate TargetType="Button">',
+            '                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10">',
+            '                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+            '                </Border>',
+            '                <ControlTemplate.Triggers>',
+            '                  <Trigger Property="IsMouseOver" Value="True">',
+            f'                    <Setter TargetName="Bd" Property="Background" Value="{hover}"/>',
+            '                  </Trigger>',
+            '                </ControlTemplate.Triggers>',
+            '              </ControlTemplate>',
+            '            </Button.Template>',
+            '          </Button>',
+        ]
+
+    if is_single:
+        col_defs = [
+            '            <ColumnDefinition Width="1.25*"/>',
+            '            <ColumnDefinition Width="*"/>',
+            '            <ColumnDefinition Width="*"/>',
+        ]
+        action_btns = (
+            _wpf_btn_lines("OpenFileBtn", 0, "打开文件", pal["primary_fg"], pal["primary_bg"], pal["primary_hover"], True)
+            + _wpf_btn_lines("LocateBtn", 1, "打开位置", pal["neutral_fg"], pal["neutral_bg"], pal["neutral_hover"], False, "8,0,0,0")
+            + _wpf_btn_lines("DismissBtn", 2, "忽略", pal["neutral_fg"], pal["neutral_bg"], pal["neutral_hover"], False, "8,0,0,0")
+        )
+        wire_btns = [
+            "$openFileBtn = $win.FindName('OpenFileBtn')",
+            "$locateBtn = $win.FindName('LocateBtn')",
+            f"$openFileBtn.Add_Click({{ $script:resultCode = {_RECEIVE_EXIT_OPEN_FILE}; $win.Close() }})",
+            f"$locateBtn.Add_Click({{ $script:resultCode = {_RECEIVE_EXIT_LOCATE}; $win.Close() }})",
+        ]
+    else:
+        col_defs = [
+            '            <ColumnDefinition Width="1.5*"/>',
+            '            <ColumnDefinition Width="*"/>',
+        ]
+        action_btns = (
+            _wpf_btn_lines("LocateBtn", 0, "打开文件夹", pal["primary_fg"], pal["primary_bg"], pal["primary_hover"], True)
+            + _wpf_btn_lines("DismissBtn", 1, "忽略", pal["neutral_fg"], pal["neutral_bg"], pal["neutral_hover"], False, "8,0,0,0")
+        )
+        wire_btns = [
+            "$locateBtn = $win.FindName('LocateBtn')",
+            f"$locateBtn.Add_Click({{ $script:resultCode = {_RECEIVE_EXIT_LOCATE}; $win.Close() }})",
+        ]
+
+    xaml_lines = [
+        '<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"',
+        '        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"',
+        '        WindowStyle="None" AllowsTransparency="True" Background="Transparent"',
+        '        ResizeMode="NoResize" Topmost="True" ShowActivated="False" ShowInTaskbar="False"',
+        '        WindowStartupLocation="Manual" Left="-9999" Top="-9999"',
+        '        SizeToContent="Height" Width="408"',
+        '        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"',
+        '        UseLayoutRounding="True" SnapsToDevicePixels="True"',
+        '        TextOptions.TextFormattingMode="Display">',
+        '  <Grid Margin="14">',
+        f'    <Border x:Name="CardBorder" Background="{pal["card_bg"]}" BorderBrush="{pal["card_border"]}"',
+        '            BorderThickness="1" CornerRadius="16" Padding="16,14,16,14">',
+        '      <Border.Effect>',
+        f'        <DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Color="#0F172A" Opacity="{pal["shadow_opacity"]}"/>',
+        '      </Border.Effect>',
+        '      <Grid>',
+        '        <Grid.RowDefinitions>',
+        '          <RowDefinition Height="Auto"/>',
+        '          <RowDefinition Height="Auto"/>',
+        '          <RowDefinition Height="Auto"/>',
+        '          <RowDefinition Height="Auto"/>',
+        '        </Grid.RowDefinitions>',
+        '        <Grid Grid.Row="0">',
+        '          <Grid.ColumnDefinitions>',
+        '            <ColumnDefinition Width="Auto"/>',
+        '            <ColumnDefinition Width="*"/>',
+        '            <ColumnDefinition Width="Auto"/>',
+        '          </Grid.ColumnDefinitions>',
+        f'          <Border Grid.Column="0" Width="36" Height="36" CornerRadius="10" Background="{pal["icon_bg"]}" VerticalAlignment="Center">',
+        '            <Path Data="M3,7 A2,2 0 0 1 5,5 H9.2 L11,7 H19 A2,2 0 0 1 21,9 V18 A2,2 0 0 1 19,20 H5 A2,2 0 0 1 3,18 Z"',
+        f'                  Width="18" Height="18" Stretch="Uniform" Stroke="{pal["icon_fg"]}"',
+        '                  StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"',
+        '                  HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '          </Border>',
+        '          <StackPanel Grid.Column="1" Margin="11,0,8,0" VerticalAlignment="Center">',
+        f'            <TextBlock x:Name="TitleText" FontSize="14.5" FontWeight="SemiBold" Foreground="{pal["ink"]}"/>',
+        f'            <TextBlock x:Name="SubText" FontSize="11.5" Margin="0,1,0,0" Foreground="{pal["muted"]}" TextTrimming="CharacterEllipsis"/>',
+        '          </StackPanel>',
+        f'          <Button x:Name="CloseBtn" Grid.Column="2" Width="28" Height="28" Content="×" FontSize="15"',
+        f'                  Foreground="{pal["muted"]}" Background="Transparent" BorderThickness="0" Cursor="Hand" VerticalAlignment="Top">',
+        '            <Button.Template>',
+        '              <ControlTemplate TargetType="Button">',
+        '                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8">',
+        '                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>',
+        '                </Border>',
+        '                <ControlTemplate.Triggers>',
+        '                  <Trigger Property="IsMouseOver" Value="True">',
+        f'                    <Setter TargetName="Bd" Property="Background" Value="{pal["soft_bg"]}"/>',
+        '                  </Trigger>',
+        '                </ControlTemplate.Triggers>',
+        '              </ControlTemplate>',
+        '            </Button.Template>',
+        '          </Button>',
+        '        </Grid>',
+        f'        <Border x:Name="InfoCard" Grid.Row="1" Background="{pal["soft_bg"]}" BorderBrush="{pal["card_border"]}"',
+        '                BorderThickness="1" CornerRadius="12" Padding="12,10" Margin="0,12,0,12" Cursor="Hand">',
+        '          <StackPanel>',
+        f'            <TextBlock x:Name="PreviewText" FontSize="13.5" FontWeight="SemiBold" Foreground="{pal["ink"]}" TextTrimming="CharacterEllipsis"/>',
+        f'            <TextBlock x:Name="DirText" FontSize="11.5" Margin="0,3,0,0" Foreground="{pal["muted"]}" TextTrimming="CharacterEllipsis"/>',
+        '          </StackPanel>',
+        '        </Border>',
+        '        <Grid Grid.Row="2">',
+        '          <Grid.ColumnDefinitions>',
+        *col_defs,
+        '          </Grid.ColumnDefinitions>',
+        *action_btns,
+        '        </Grid>',
+        '        <Grid x:Name="ProgressTrack" Grid.Row="3" Height="3" Margin="0,12,0,0">',
+        f'          <Border Background="{pal["track_bg"]}" CornerRadius="2"/>',
+        f'          <Border x:Name="ProgressFill" Background="{pal["bar_fg"]}" HorizontalAlignment="Left" CornerRadius="2"/>',
+        '        </Grid>',
+        '      </Grid>',
+        '    </Border>',
+        '  </Grid>',
+        '</Window>',
+    ]
+    xaml_text = "\r\n".join(xaml_lines)
+
+    return "\r\n".join([
+        "$ProgressPreference = 'SilentlyContinue'",
+        "Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms",
+        "try {",
+        "  if (-not ('DshWin32' -as [type])) {",
+        '    Add-Type -TypeDefinition @"',
+        "using System;",
+        "using System.Runtime.InteropServices;",
+        "public static class DshWin32 {",
+        '  [DllImport("user32.dll", SetLastError = true)]',
+        "  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);",
+        "}",
+        '"@',
+        "  }",
+        "} catch {}",
+        "$script:resultCode = 0",
+        "$titleText = " + _ps_single_quote(title_text),
+        "$subText = " + _ps_single_quote(sub_text),
+        "$previewText = " + _ps_single_quote(preview),
+        "$dirText = " + _ps_single_quote(safe_dir),
+        "$winTitle = " + _ps_single_quote(win_title),
+        "$softBg = [System.Windows.Media.BrushConverter]::new().ConvertFromString('" + pal["soft_bg"] + "')",
+        "$softHover = [System.Windows.Media.BrushConverter]::new().ConvertFromString('" + pal["soft_hover"] + "')",
+        "$xaml = @'",
+        xaml_text,
+        "'@",
+        "$reader = [System.Xml.XmlNodeReader]::new([xml]$xaml)",
+        "$win = [Windows.Markup.XamlReader]::Load($reader)",
+        "$win.Title = $winTitle",
+        "$win.FindName('TitleText').Text = $titleText",
+        "$win.FindName('SubText').Text = $subText",
+        "$win.FindName('PreviewText').Text = $previewText",
+        "$win.FindName('DirText').Text = $dirText",
+        "$infoCard = $win.FindName('InfoCard')",
+        *wire_btns,
+        "$dismissBtn = $win.FindName('DismissBtn')",
+        "$closeBtn = $win.FindName('CloseBtn')",
+        "$progressTrack = $win.FindName('ProgressTrack')",
+        "$progressFill = $win.FindName('ProgressFill')",
+        "$infoCard.Add_MouseEnter({ $infoCard.Background = $softHover })",
+        "$infoCard.Add_MouseLeave({ $infoCard.Background = $softBg })",
+        f"$infoCard.Add_MouseLeftButtonUp({{ $script:resultCode = {_RECEIVE_EXIT_LOCATE}; $win.Close() }})",
+        "$dismissBtn.Add_Click({ $script:resultCode = 0; $win.Close() })",
+        "$closeBtn.Add_Click({ $script:resultCode = 0; $win.Close() })",
+        f"$totalMs = {timeout_ms}",
+        "$activeMs = 0.0",
+        "$lastTick = [System.Diagnostics.Stopwatch]::StartNew()",
+        "$timer = New-Object System.Windows.Threading.DispatcherTimer",
+        "$timer.Interval = [TimeSpan]::FromMilliseconds(100)",
+        "$timer.Add_Tick({",
+        "  $dt = $lastTick.Elapsed.TotalMilliseconds",
+        "  $lastTick.Restart()",
+        "  if (-not $win.IsMouseOver) { $activeMs += $dt }",
+        "  $remain = [Math]::Max(0.0, 1.0 - ($activeMs / $totalMs))",
+        "  $trackW = $progressTrack.ActualWidth",
+        "  if ($trackW -gt 0) { $progressFill.Width = $trackW * $remain }",
+        "  if ($activeMs -ge $totalMs) { $timer.Stop(); $win.Close() }",
+        "})",
+        "$placeBottomRight = {",
+        "  try {",
+        "    $scr = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position)",
+        "    if (-not $scr) { $scr = [System.Windows.Forms.Screen]::PrimaryScreen }",
+        "    $wa = $scr.WorkingArea",
+        "    $src = [System.Windows.PresentationSource]::FromVisual($win)",
+        "    $sx = 1.0; $sy = 1.0",
+        "    if ($src -and $src.CompositionTarget) {",
+        "      $m = $src.CompositionTarget.TransformToDevice",
+        "      if ($m.M11 -gt 0) { $sx = $m.M11 }",
+        "      if ($m.M22 -gt 0) { $sy = $m.M22 }",
+        "    }",
+        "    $w = if ($win.ActualWidth -gt 0) { $win.ActualWidth } else { 408 }",
+        "    $h = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { 220 }",
+        "    $win.Left = ($wa.Right / $sx) - $w - 4",
+        "    $win.Top = ($wa.Bottom / $sy) - $h - 4",
+        "  } catch {}",
+        "}",
+        "$win.Add_Loaded($placeBottomRight)",
+        "$win.Add_ContentRendered({",
+        "  & $placeBottomRight",
+        "  try { [System.Media.SystemSounds]::Asterisk.Play() } catch {}",
+        "  try {",
+        "    $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle",
+        "    if ($hwnd -ne [IntPtr]::Zero) {",
+        "      [void][DshWin32]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, 0x0013)",
+        "    }",
+        "  } catch {}",
+        "  $trackW = $progressTrack.ActualWidth",
+        "  if ($trackW -gt 0) { $progressFill.Width = $trackW }",
+        "  $lastTick.Restart()",
+        "  $timer.Start()",
+        "})",
+        "try {",
+        "  [void]$win.ShowDialog()",
+        "} finally {",
+        "  try { $timer.Stop() } catch {}",
+        "}",
+        "exit $script:resultCode",
+    ])
+
+
+def _handle_windows_receive_prompt_result(
+    exit_code: int,
+    receive_dir: str,
+    files: Optional[List[str]] = None,
+    open_folder_fn=None,
+    open_file_fn=None,
+) -> str:
+    """Process user click outcome from Windows received-files floating card."""
+    code = int(exit_code or 0)
+    if code == _RECEIVE_EXIT_OPEN_FILE:
+        opener = open_file_fn or _open_local_file_safely
+        opener(receive_dir, files)
+        return "opened_file"
+    if code == _RECEIVE_EXIT_LOCATE:
+        opener = open_folder_fn or _open_local_folder_or_select_file
+        opener(receive_dir, files)
+        return "opened_folder"
+    return "dismissed"
+
+
 def _notify_windows_files_received(sender_name: str, files: List[str], receive_dir: str) -> bool:
-    """收到手机反传文件后弹一条非阻塞系统气泡提醒。"""
+    """收到手机反传文件后弹出右下角悬浮卡片，点击卡片或「打开文件夹」直接打开接收目录。"""
     if sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST") or not files:
         return False
-    safe_sender = str(sender_name or "手机").replace("'", "").replace('"', "").replace("\r", " ").replace("\n", " ").strip()[:32]
-    preview = "、".join(files[:2]).replace("'", "").replace('"', "")
-    if len(files) > 2:
-        preview += f" 等 {len(files)} 个文件"
-    title = "工作相册 · 已接收手机文件"
-    body = f"收到来自「{safe_sender}」的 {preview}，已保存到 {receive_dir}"
+    ps_script = _build_windows_receive_prompt_ps(
+        sender_name=sender_name,
+        files=files,
+        receive_dir=receive_dir,
+        timeout_sec=15,
+    )
+    encoded_cmd = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
 
     def _run():
-        import subprocess
-        ps = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "Add-Type -AssemblyName System.Drawing; "
-            "$n = New-Object System.Windows.Forms.NotifyIcon; "
-            "$n.Icon = [System.Drawing.SystemIcons]::Information; "
-            "$n.Visible = $true; "
-            f"$n.ShowBalloonTip(5000, '{title}', '{body}', [System.Windows.Forms.ToolTipIcon]::Info); "
-            "Start-Sleep -Seconds 6; "
-            "$n.Dispose()"
-        )
         try:
-            subprocess.run(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_cmd],
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=45,
                 check=False,
             )
-        except Exception:
-            pass
+            rc = int(proc.returncode or 0)
+            outcome = _handle_windows_receive_prompt_result(
+                rc,
+                receive_dir=receive_dir,
+                files=files,
+            )
+            err_txt = (proc.stderr or b"").decode("utf-8", "replace").strip()
+            print(f"[receive-notify] done rc={rc} outcome={outcome} err={err_txt[:180]}", flush=True)
+        except Exception as exc:
+            print(f"[receive-notify] failed err={exc}", flush=True)
 
     threading.Thread(target=_run, daemon=True, name="ReceiveNotifyToast").start()
     return True

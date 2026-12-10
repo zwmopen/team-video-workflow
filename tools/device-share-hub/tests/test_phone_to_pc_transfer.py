@@ -231,3 +231,90 @@ def test_mobile_pc_first_and_parity_wiring():
     assert "applyLanAuthHeaders" in ios_svc
     assert "applyLanAuthHeaders" in ios_tc
     assert "💻" in ios_vc
+
+
+def test_windows_receive_prompt_card_and_actions(tmp_path: Path):
+    ps_single = svc._build_windows_receive_prompt_ps(
+        sender_name="Redmi'K60",
+        files=["示例文档（测试）.md"],
+        receive_dir=r"C:\Users\demo\Downloads\DeviceShareHub",
+        timeout_sec=15,
+        dark_mode=False,
+    )
+    assert 'Content="打开文件"' in ps_single
+    assert 'Content="打开位置"' in ps_single
+    assert 'Content="忽略"' in ps_single
+    assert 'ShowActivated="False"' in ps_single
+    assert "Redmi''K60" in ps_single
+    assert "ShowBalloonTip" not in ps_single
+    assert "NotifyIcon" not in ps_single
+    assert "$openFileBtn.Add_Click(" in ps_single
+    assert "$locateBtn.Add_Click(" in ps_single
+    assert "$infoCard.Add_MouseLeftButtonUp(" in ps_single
+
+    ps_multi = svc._build_windows_receive_prompt_ps(
+        sender_name="iPhone 15",
+        files=["a.jpg", "b.png", "c.md"],
+        receive_dir=r"C:\Users\demo\Downloads\DeviceShareHub",
+        timeout_sec=15,
+        dark_mode=True,
+    )
+    assert 'Content="打开文件夹"' in ps_multi
+    assert 'Content="忽略"' in ps_multi
+    assert 'Content="打开文件"' not in ps_multi
+    assert "#172338" in ps_multi
+    assert "ShowBalloonTip" not in ps_multi and "NotifyIcon" not in ps_multi
+
+    opened_files = []
+    opened_folders = []
+    assert svc._handle_windows_receive_prompt_result(
+        svc._RECEIVE_EXIT_OPEN_FILE,
+        str(tmp_path),
+        ["note.md"],
+        open_folder_fn=lambda d, f: opened_folders.append((d, f)),
+        open_file_fn=lambda d, f: opened_files.append((d, f)),
+    ) == "opened_file"
+    assert opened_files == [(str(tmp_path), ["note.md"])]
+    assert opened_folders == []
+
+    assert svc._handle_windows_receive_prompt_result(
+        svc._RECEIVE_EXIT_LOCATE,
+        str(tmp_path),
+        ["note.md"],
+        open_folder_fn=lambda d, f: opened_folders.append((d, f)),
+        open_file_fn=lambda d, f: opened_files.append((d, f)),
+    ) == "opened_folder"
+    assert opened_folders == [(str(tmp_path), ["note.md"])]
+
+    assert svc._handle_windows_receive_prompt_result(
+        0,
+        str(tmp_path),
+        ["note.md"],
+        open_folder_fn=lambda d, f: opened_folders.append((d, f)),
+        open_file_fn=lambda d, f: opened_files.append((d, f)),
+    ) == "dismissed"
+    assert len(opened_files) == 1 and len(opened_folders) == 1
+
+    # Executable files must NOT be launched directly; fall back to locating in folder.
+    exe_file = tmp_path / "payload.exe"
+    exe_file.write_bytes(b"MZ")
+    doc_file = tmp_path / "notes.md"
+    doc_file.write_text("hello", encoding="utf-8")
+    launched = []
+    located = []
+    assert svc._open_local_file_safely(
+        str(tmp_path),
+        ["payload.exe"],
+        open_file_path_fn=launched.append,
+        fallback_locate_fn=lambda d, f: located.append((d, f)),
+    ) == "opened_folder"
+    assert launched == []
+    assert located == [(str(tmp_path), ["payload.exe"])]
+
+    assert svc._open_local_file_safely(
+        str(tmp_path),
+        ["notes.md"],
+        open_file_path_fn=launched.append,
+        fallback_locate_fn=lambda d, f: located.append((d, f)),
+    ) == "opened_file"
+    assert launched == [os.path.normpath(str(doc_file))]
