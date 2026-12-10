@@ -83,6 +83,14 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
 .device strong{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
 .device.on{background:color-mix(in srgb,var(--green) 14%,var(--card));border-color:var(--green);color:var(--ink)}
 .devices.list .device{flex-direction:row;justify-content:flex-start;min-height:48px}
+.phone-box{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;flex:none;background:color-mix(in srgb,var(--soft) 82%,var(--card));border:1px solid var(--line);position:relative}
+.phone-ico{width:30px;height:38px;display:block;flex:none;filter:drop-shadow(0 2px 4px rgba(15,23,42,.18));transition:transform .16s ease,opacity .16s ease}
+.device .phone-ico{width:34px;height:42px}
+.devices.list .device .phone-ico{width:24px;height:30px}
+.phone-offline .phone-ico{opacity:.58;filter:grayscale(.42) drop-shadow(0 1px 2px rgba(15,23,42,.10))}
+.device:hover .phone-ico{transform:translateY(-1px) scale(1.03)}
+.dark .phone-ico{filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))}
+.dark .phone-offline .phone-ico{opacity:.52;filter:grayscale(.45) drop-shadow(0 1px 3px rgba(0,0,0,.35))}
 .dark .rw,.dark .device.on{background:rgba(16,185,129,0.16);color:#6ee7b7;border-color:rgba(16,185,129,0.35)}
 .dark .ban{background:rgba(239,68,68,0.16);color:#fca5a5}
 .pill{border-radius:999px}
@@ -108,6 +116,7 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
   .transfer{grid-template-columns:minmax(95px,1fr) minmax(0,2fr);gap:8px}
   .devices{grid-template-columns:repeat(auto-fill,minmax(94px,1fr))}
   .device{padding:6px}
+  .device .phone-ico{width:28px;height:35px}
   .perm{width:94px}
   .card{padding:9px}
   .row{gap:6px}
@@ -117,6 +126,115 @@ body.theme-glass .panel,body.theme-midnight-glass .panel,body.theme-glass .dialo
 <body>
 <div class="wrap"><main class="panel" id="app"></main></div>
 <div id="modal"></div>
+<svg id="phoneSprite" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true">
+  <defs>
+    <linearGradient id="ph-frame-ti" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2e8f0"/><stop offset=".5" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/></linearGradient>
+    <linearGradient id="ph-frame-dk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#64748b"/><stop offset="1" stop-color="#1e293b"/></linearGradient>
+    <linearGradient id="ph-apple-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#476c8a"/><stop offset=".55" stop-color="#2b4560"/><stop offset="1" stop-color="#162638"/></linearGradient>
+    <linearGradient id="ph-huawei-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset=".48" stop-color="#6366f1"/><stop offset="1" stop-color="#14b8a6"/></linearGradient>
+    <linearGradient id="ph-xiaomi-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#475569"/><stop offset=".55" stop-color="#1e293b"/><stop offset="1" stop-color="#0f172a"/></linearGradient>
+    <linearGradient id="ph-redmi-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#64748b"/><stop offset=".55" stop-color="#334155"/><stop offset="1" stop-color="#1e293b"/></linearGradient>
+    <linearGradient id="ph-vivo-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#bae6fd"/><stop offset=".55" stop-color="#38bdf8"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient>
+    <linearGradient id="ph-oppo-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6ee7b7"/><stop offset=".55" stop-color="#10b981"/><stop offset="1" stop-color="#0f766e"/></linearGradient>
+    <linearGradient id="ph-samsung-bk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#94a3b8"/><stop offset=".5" stop-color="#475569"/><stop offset="1" stop-color="#1e293b"/></linearGradient>
+    <linearGradient id="ph-android-scr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset=".5" stop-color="#3b82f6"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>
+    <linearGradient id="ph-shine" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".34"/><stop offset=".45" stop-color="#ffffff" stop-opacity=".04"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <symbol id="dev-phone-apple" viewBox="0 0 40 52">
+    <rect x="4.5" y="13" width="1.8" height="4.5" rx=".9" fill="#94a3b8"/><rect x="4.5" y="19" width="1.8" height="4.5" rx=".9" fill="#94a3b8"/><rect x="33.7" y="15" width="1.8" height="6" rx=".9" fill="#94a3b8"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-ti)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-apple-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-shine)"/>
+    <rect x="9.2" y="5.2" width="13.6" height="13.6" rx="3.4" fill="#1e293b" fill-opacity=".68" stroke="#cbd5e1" stroke-opacity=".35" stroke-width=".6"/>
+    <circle cx="12.7" cy="8.7" r="2.6" fill="#0b1120" stroke="#94a3b8" stroke-width=".7"/><circle cx="12.7" cy="8.7" r="1.2" fill="#1d4ed8"/><circle cx="12.2" cy="8.2" r=".45" fill="#bae6fd"/>
+    <circle cx="12.7" cy="15.1" r="2.6" fill="#0b1120" stroke="#94a3b8" stroke-width=".7"/><circle cx="12.7" cy="15.1" r="1.2" fill="#1d4ed8"/><circle cx="12.2" cy="14.6" r=".45" fill="#bae6fd"/>
+    <circle cx="19" cy="11.9" r="2.6" fill="#0b1120" stroke="#94a3b8" stroke-width=".7"/><circle cx="19" cy="11.9" r="1.2" fill="#1d4ed8"/><circle cx="18.5" cy="11.4" r=".45" fill="#bae6fd"/>
+    <circle cx="19" cy="7.5" r="1.1" fill="#fef3c7"/><circle cx="19" cy="16.2" r=".95" fill="#0f172a"/>
+    <path d="M20.3 25.1c.6-.8 1.5-1.2 1.5-1.2s.1.9-.5 1.6c-.5.6-1.3.7-1.3.7s-.1-.6.3-1.1zm-.3 1.7c.9 0 1.4-.5 2.1-.5.7 0 1.5.4 1.9 1-.9.5-1.3 1.5-.8 2.4.4.7 1.1 1 1.1 1s-.4 1.2-1 1.9c-.6.7-1.1 1.2-1.7 1.2-.6 0-.9-.4-1.6-.4-.7 0-1 .4-1.6.4-.6 0-1.2-.6-1.7-1.3-1-1.5-.9-3.6.2-4.6.6-.6 1.4-.6 2.1-.1.5.3.7 0 1 0z" fill="#e2e8f0" fill-opacity=".88"/>
+  </symbol>
+  <symbol id="dev-phone-huawei" viewBox="0 0 40 52">
+    <rect x="33.7" y="12" width="1.8" height="7" rx=".9" fill="#94a3b8"/><rect x="33.7" y="21" width="1.8" height="4.5" rx=".9" fill="#94a3b8"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-ti)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-huawei-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-shine)"/>
+    <rect x="9.5" y="5.4" width="6.2" height="17.5" rx="3.1" fill="#0f172a" stroke="#e2e8f0" stroke-opacity=".45" stroke-width=".6"/>
+    <circle cx="12.6" cy="8.7" r="1.9" fill="#020617" stroke="#64748b" stroke-width=".6"/><circle cx="12.1" cy="8.2" r=".45" fill="#7dd3fc"/>
+    <circle cx="12.6" cy="13.8" r="1.9" fill="#020617" stroke="#64748b" stroke-width=".6"/><circle cx="12.1" cy="13.3" r=".45" fill="#7dd3fc"/>
+    <rect x="10.9" y="17.5" width="3.4" height="3.2" rx=".8" fill="#020617" stroke="#94a3b8" stroke-width=".5"/>
+    <circle cx="17.8" cy="10.2" r="1.1" fill="#fef3c7"/><circle cx="17.8" cy="13.8" r=".8" fill="#ef4444"/>
+    <path d="M20 35.5c-.6-1.4-2.1-2-2.1-2s.4 1.6 1.5 2.4c-1.4-.2-2.4.7-2.4.7s1.3.9 2.6.6c-.9 1-.4 2.3-.4 2.3s.9-.8 1.2-2c.3 1.2 1.2 2 1.2 2s.5-1.3-.4-2.3c1.3.3 2.6-.6 2.6-.6s-1-.9-2.4-.7c1.1-.8 1.5-2.4 1.5-2.4s-1.5.6-2.1 2z" fill="#ffffff" fill-opacity=".86"/>
+  </symbol>
+  <symbol id="dev-phone-xiaomi" viewBox="0 0 40 52">
+    <rect x="33.7" y="13" width="1.8" height="6.5" rx=".9" fill="#64748b"/><rect x="33.7" y="21" width="1.8" height="4.5" rx=".9" fill="#64748b"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-dk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-xiaomi-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-shine)"/>
+    <rect x="9.3" y="5.3" width="13.4" height="13.4" rx="3.2" fill="#020617" stroke="#94a3b8" stroke-opacity=".45" stroke-width=".7"/>
+    <circle cx="13" cy="9" r="2.2" fill="#0f172a" stroke="#64748b" stroke-width=".6"/><circle cx="12.5" cy="8.5" r=".5" fill="#93c5fd"/>
+    <circle cx="19" cy="9" r="2.2" fill="#0f172a" stroke="#64748b" stroke-width=".6"/><circle cx="18.5" cy="8.5" r=".5" fill="#93c5fd"/>
+    <circle cx="13" cy="15" r="2.2" fill="#0f172a" stroke="#64748b" stroke-width=".6"/><circle cx="12.5" cy="14.5" r=".5" fill="#93c5fd"/>
+    <circle cx="19" cy="15" r="1.2" fill="#fef3c7"/>
+    <rect x="16.5" y="36.5" width="7" height="5" rx="1.6" fill="#ff6900"/><path d="M18 40v-2.1h1.3v2.1m1-2.1h.9V40" stroke="#fff" stroke-width=".75" fill="none"/>
+  </symbol>
+  <symbol id="dev-phone-redmi" viewBox="0 0 40 52">
+    <rect x="33.7" y="13" width="1.8" height="6.5" rx=".9" fill="#94a3b8"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-ti)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-redmi-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-shine)"/>
+    <rect x="9.4" y="5.4" width="10.8" height="15.2" rx="2.8" fill="#0f172a" stroke="#cbd5e1" stroke-opacity=".4" stroke-width=".6"/>
+    <circle cx="13" cy="9.1" r="2.3" fill="#020617" stroke="#94a3b8" stroke-width=".75"/><circle cx="12.4" cy="8.5" r=".5" fill="#7dd3fc"/>
+    <circle cx="13" cy="15.8" r="2.3" fill="#020617" stroke="#94a3b8" stroke-width=".75"/><circle cx="12.4" cy="15.2" r=".5" fill="#7dd3fc"/>
+    <circle cx="17.8" cy="12.4" r="1.15" fill="#fef3c7"/>
+    <rect x="15.5" y="38.5" width="9" height="2.4" rx="1.2" fill="#ef4444" fill-opacity=".92"/>
+  </symbol>
+  <symbol id="dev-phone-vivo" viewBox="0 0 40 52">
+    <rect x="33.7" y="14" width="1.8" height="6" rx=".9" fill="#94a3b8"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-ti)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-vivo-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-shine)"/>
+    <circle cx="20" cy="14.5" r="7.4" fill="#0f172a" stroke="#e2e8f0" stroke-width=".9"/>
+    <circle cx="17.4" cy="12.2" r="2.1" fill="#020617" stroke="#64748b" stroke-width=".6"/><circle cx="17" cy="11.8" r=".45" fill="#7dd3fc"/>
+    <circle cx="22.6" cy="12.2" r="2.1" fill="#020617" stroke="#64748b" stroke-width=".6"/><circle cx="22.2" cy="11.8" r=".45" fill="#7dd3fc"/>
+    <circle cx="20" cy="17.2" r="2.2" fill="#020617" stroke="#64748b" stroke-width=".6"/><circle cx="19.5" cy="16.7" r=".45" fill="#7dd3fc"/>
+    <circle cx="20" cy="13.4" r=".95" fill="#38bdf8"/><circle cx="28.6" cy="7.8" r="1.1" fill="#fef3c7"/>
+    <rect x="15" y="38.2" width="10" height="2.2" rx="1.1" fill="#ffffff" fill-opacity=".85"/>
+  </symbol>
+  <symbol id="dev-phone-oppo" viewBox="0 0 40 52">
+    <rect x="33.7" y="14" width="1.8" height="6" rx=".9" fill="#94a3b8"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-ti)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-oppo-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-shine)"/>
+    <circle cx="20" cy="14.5" r="7.2" fill="#064e3b" stroke="#a7f3d0" stroke-width=".85"/>
+    <circle cx="20" cy="14.5" r="5.5" fill="#020617"/>
+    <circle cx="17.8" cy="12.5" r="1.9" fill="#0f172a" stroke="#64748b" stroke-width=".55"/><circle cx="22.2" cy="12.5" r="1.9" fill="#0f172a" stroke="#64748b" stroke-width=".55"/>
+    <circle cx="17.8" cy="16.7" r="1.9" fill="#0f172a" stroke="#64748b" stroke-width=".55"/><circle cx="22.2" cy="16.7" r="1.1" fill="#fef3c7"/>
+    <rect x="15.5" y="38.2" width="9" height="2.2" rx="1.1" fill="#ffffff" fill-opacity=".82"/>
+  </symbol>
+  <symbol id="dev-phone-samsung" viewBox="0 0 40 52">
+    <rect x="33.7" y="13" width="1.8" height="6.5" rx=".9" fill="#94a3b8"/>
+    <rect x="6" y="2" width="28" height="48" rx="5.5" fill="url(#ph-frame-ti)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.3" fill="url(#ph-samsung-bk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.3" fill="url(#ph-shine)"/>
+    <circle cx="12.2" cy="7.6" r="2.3" fill="#020617" stroke="#e2e8f0" stroke-width=".8"/><circle cx="11.7" cy="7.1" r=".45" fill="#7dd3fc"/>
+    <circle cx="12.2" cy="13.4" r="2.3" fill="#020617" stroke="#e2e8f0" stroke-width=".8"/><circle cx="11.7" cy="12.9" r=".45" fill="#7dd3fc"/>
+    <circle cx="12.2" cy="19.2" r="2.3" fill="#020617" stroke="#e2e8f0" stroke-width=".8"/><circle cx="11.7" cy="18.7" r=".45" fill="#7dd3fc"/>
+    <circle cx="17" cy="10.5" r="1.1" fill="#fef3c7"/>
+    <rect x="15.5" y="38" width="9" height="2" rx="1" fill="#e2e8f0" fill-opacity=".8"/>
+  </symbol>
+  <symbol id="dev-phone-android" viewBox="0 0 40 52">
+    <rect x="33.7" y="13" width="1.8" height="6.5" rx=".9" fill="#64748b"/>
+    <rect x="6" y="2" width="28" height="48" rx="6" fill="url(#ph-frame-dk)"/>
+    <rect x="7.4" y="3.4" width="25.2" height="45.2" rx="4.8" fill="url(#ph-android-scr)"/>
+    <rect x="8.8" y="4.8" width="22.4" height="42.4" rx="3.8" fill="url(#ph-shine)"/>
+    <circle cx="20" cy="6.6" r="1" fill="#020617"/>
+    <rect x="11.5" y="12" width="17" height="6.5" rx="2" fill="#ffffff" fill-opacity=".22"/>
+    <rect x="11.5" y="21" width="7.5" height="7.5" rx="2" fill="#ffffff" fill-opacity=".25"/>
+    <rect x="21" y="21" width="7.5" height="7.5" rx="2" fill="#3ddc84" fill-opacity=".75"/>
+    <rect x="11.5" y="31" width="7.5" height="7.5" rx="2" fill="#ffffff" fill-opacity=".2"/>
+    <rect x="21" y="31" width="7.5" height="7.5" rx="2" fill="#ffffff" fill-opacity=".2"/>
+    <rect x="15" y="44" width="10" height="1.5" rx=".75" fill="#ffffff" fill-opacity=".7"/>
+  </symbol>
+</svg>
 <script>
 const CSRF_TOKEN = "__ADMIN_CSRF__";
 const $=id=>document.getElementById(id);
@@ -138,6 +256,33 @@ const paths={
   download:'M12 3v14 M7 12l5 5 5-5 M3 18v3h18v-3'
 };
 const ic=n=>'<svg class="ico" viewBox="0 0 24 24"><path d="'+paths[n]+'"/></svg>';
+const PHONE_BRAND_META={
+  apple:'Apple iPhone',
+  huawei:'华为手机',
+  xiaomi:'小米手机',
+  redmi:'Redmi 手机',
+  vivo:'vivo 手机',
+  oppo:'OPPO / 一加',
+  samsung:'三星手机',
+  android:'Android 手机'
+};
+function detectPhoneBrand(d){
+  const id=String(d?.deviceId||'').toLowerCase();
+  const text=[d?.originalName,d?.displayName,d?.alias,d?.deviceId].filter(Boolean).join(' ');
+  if(id.startsWith('ios-')||/\bios[-_]|iphone|ipad|apple|苹果/i.test(text))return 'apple';
+  if(/huawei|华为|荣耀|honor|harmony|mate\s?\d|pura|nova|\bele-|\bvog-|\bels-|\bnoa-|\babr-|\baln-/i.test(text))return 'huawei';
+  if(/redmi|红米/i.test(text))return 'redmi';
+  if(/xiaomi|小米|\bmi\s?\d|\bmix\b|poco|24129pn|23013rk/i.test(text))return 'xiaomi';
+  if(/vivo|iqoo|\bv\d{4}[a-z]\b/i.test(text))return 'vivo';
+  if(/oppo|oneplus|一加|realme|真我/i.test(text))return 'oppo';
+  if(/samsung|三星|galaxy|\bsm-[a-z]\d/i.test(text))return 'samsung';
+  return 'android';
+}
+function phoneIcon(d){
+  const brand=detectPhoneBrand(d);
+  const label=PHONE_BRAND_META[brand]||'手机设备';
+  return '<svg class="phone-ico" viewBox="0 0 40 52" role="img" aria-label="'+E(label)+'" title="'+E(label)+'"><use href="#dev-phone-'+brand+'"/></svg>';
+}
 
 const tabs=['权限管理','文件传送','日志','设置'];
 const PERM_LABELS={banned:'禁止',rw:'可读可写',ro:'只读',unconfirmed:'禁止'};
@@ -307,7 +452,7 @@ function auth(){
     const perm=(d.permission==='rw'||d.permission==='ro')?d.permission:'banned';
     const isOpen=openId===d.deviceId;
     const pCnt=Number(d.pendingCount)||0;
-    return '<div class="card'+(pCnt>0?' pending-pulse':'')+'"><div class="row"><span class="iconbox">'+ic('phone')+'</span><div class="spacer"><div class="row"><b>'+E(d.displayName||d.originalName)+'</b>'+(pCnt?'<span class="badge">'+pCnt+'</span>':'')+'</div><small><i class="dot '+(!d.online?'off':'')+'"></i>'+(d.online?'在线':'离线')+' · '+E(d.shortId)+(d.alias&&d.alias!==d.originalName?' · 原名 '+E(d.originalName):'')+'</small></div><button class="perm '+permClass(perm)+'" onclick="openId=openId==='+E(JSON.stringify(String(d.deviceId)))+'?\'\':'+E(JSON.stringify(String(d.deviceId)))+';render()">'+E(PERM_LABELS[perm])+ic('down')+'</button></div>'+(pCnt>0?'<div class="req-bar"><i class="dot" style="background:var(--accent)"></i><span class="spacer">正在申请访问「'+E(settings.device_name||'本机电脑')+'」的在线相册（第 '+pCnt+' 次）</span><button class="allow-now" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\'rw\')">一键允许</button></div>':'')+(isOpen?'<div class="menu">'+[['rw','edit'],['ro','eye'],['banned','ban']].map(([p,ico])=>'<button class="'+permClass(p)+' '+(perm===p?'selected':'')+'" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\''+p+'\')">'+ic(ico)+E(PERM_LABELS[p])+'<span class="spacer"></span>'+(perm===p?ic('check'):'')+'</button>').join('')+'</div>':'')+'</div>';
+    return '<div class="card'+(pCnt>0?' pending-pulse':'')+'"><div class="row"><span class="phone-box '+(d.online?'':'phone-offline')+'">'+phoneIcon(d)+'</span><div class="spacer"><div class="row"><b>'+E(d.displayName||d.originalName)+'</b>'+(pCnt?'<span class="badge">'+pCnt+'</span>':'')+'</div><small><i class="dot '+(!d.online?'off':'')+'"></i>'+(d.online?'在线':'离线')+' · '+E(d.shortId)+(d.alias&&d.alias!==d.originalName?' · 原名 '+E(d.originalName):'')+'</small></div><button class="perm '+permClass(perm)+'" onclick="openId=openId==='+E(JSON.stringify(String(d.deviceId)))+'?\'\':'+E(JSON.stringify(String(d.deviceId)))+';render()">'+E(PERM_LABELS[perm])+ic('down')+'</button></div>'+(pCnt>0?'<div class="req-bar"><i class="dot" style="background:var(--accent)"></i><span class="spacer">正在申请访问「'+E(settings.device_name||'本机电脑')+'」的在线相册（第 '+pCnt+' 次）</span><button class="allow-now" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\'rw\')">一键允许</button></div>':'')+(isOpen?'<div class="menu">'+[['rw','edit'],['ro','eye'],['banned','ban']].map(([p,ico])=>'<button class="'+permClass(p)+' '+(perm===p?'selected':'')+'" onclick="setPerm('+E(JSON.stringify(String(d.deviceId)))+',\''+p+'\')">'+ic(ico)+E(PERM_LABELS[p])+'<span class="spacer"></span>'+(perm===p?ic('check'):'')+'</button>').join('')+'</div>':'')+'</div>';
   }).join(''):'<div class="empty">暂未发现手机设备。请确认手机打开「工作相册」并连接同一局域网或 USB。</div>';
   return '<div class="row"><h2>设备列表</h2><span class="spacer"></span><small>'+onlineCount+' 台在线</small><button style="padding:5px 10px" onclick="loadState(true)">刷新</button></div>'+listHtml;
 }
@@ -472,7 +617,7 @@ function selectAll(){
 function deviceCardsHtml(){
   const vis=visibleDevices();
   if(!vis.length)return '<div class="empty" style="grid-column:1/-1">当前没有在线设备</div>';
-  return vis.map(d=>'<div class="device '+(selected.has(d.deviceId)?'on':'')+'" tabindex="0" title="'+E(d.displayName)+'（原名 '+E(d.originalName)+'）· 右键重命名" onclick="selectOne('+E(JSON.stringify(String(d.deviceId)))+')" onkeydown="if(event.key===\'Enter\')selectOne('+E(JSON.stringify(String(d.deviceId)))+')" oncontextmenu="contextDevice('+E(JSON.stringify(String(d.deviceId)))+',event)" ondragover="event.preventDefault();this.classList.add(\'dragover\')" ondragleave="this.classList.remove(\'dragover\')" ondrop="dropOnDevice(event,'+E(JSON.stringify(String(d.deviceId)))+')">'+ic('phone')+'<strong>'+E(d.displayName)+'</strong><small><i class="dot"></i>在线</small></div>').join('');
+  return vis.map(d=>'<div class="device '+(selected.has(d.deviceId)?'on':'')+'" tabindex="0" title="'+E(d.displayName)+'（原名 '+E(d.originalName)+'）· 右键重命名" onclick="selectOne('+E(JSON.stringify(String(d.deviceId)))+')" onkeydown="if(event.key===\'Enter\')selectOne('+E(JSON.stringify(String(d.deviceId)))+')" oncontextmenu="contextDevice('+E(JSON.stringify(String(d.deviceId)))+',event)" ondragover="event.preventDefault();this.classList.add(\'dragover\')" ondragleave="this.classList.remove(\'dragover\')" ondrop="dropOnDevice(event,'+E(JSON.stringify(String(d.deviceId)))+')">'+phoneIcon(d)+'<strong>'+E(d.displayName)+'</strong><small><i class="dot"></i>在线</small></div>').join('');
 }
 function updateTransferDOM(){
   if($('devices'))$('devices').innerHTML=deviceCardsHtml();
