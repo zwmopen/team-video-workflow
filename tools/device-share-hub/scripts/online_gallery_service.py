@@ -2752,6 +2752,7 @@ class WorkScanner:
         self._scan_state_lock = threading.RLock()
         self._scan_refreshing = False
         self._scan_pending_force: bool = False
+        self._mutation_seq: int = 0
         self._scan_revision = 0
         self._cached_scan_revision = 0
         self._cleanup_refreshing = False
@@ -3750,6 +3751,7 @@ class WorkScanner:
 
             self._cached_works = new_works
             self._works_by_id = {w["id"]: w for w in new_works if w.get("id")}
+            self._mutation_seq += 1
             self._scan_revision += 1
             self._cached_scan_revision = self._scan_revision
             self._wire_revision = -1
@@ -3979,6 +3981,8 @@ class WorkScanner:
         with self._lock:
             if not force and self._cached_scan_revision and time.time() - self._last_scan_time < SCAN_CACHE_TTL:
                 return self._cached_works
+            with self._scan_state_lock:
+                start_mutation_seq = self._mutation_seq
             categories = tuple(self._generic_dirs(self.root))
             works = []
             active_paths = set()
@@ -3999,6 +4003,9 @@ class WorkScanner:
                 key: value for key, value in self._inspect_cache.items() if key[0] in active_paths
             }
             with self._scan_state_lock:
+                if self._mutation_seq != start_mutation_seq:
+                    self._scan_pending_force = True
+                    return list(self._cached_works)
                 self._last_scan_time = time.time()
                 if self._cached_scan_revision and self._generic_categories == categories and self._cached_works == works:
                     return self._cached_works
@@ -4007,7 +4014,8 @@ class WorkScanner:
                 self._scan_revision += 1
                 self._cached_scan_revision = self._scan_revision
                 self._cached_works = works
-            self.update_wire_cache(works, self._cached_scan_revision)
+                rev = self._cached_scan_revision
+            self.update_wire_cache(works, rev)
             return works
 
     def scan(self, force: bool = False) -> List[Dict[str, Any]]:
@@ -4027,6 +4035,8 @@ class WorkScanner:
                     self._stage_counts_cache.clear()
             if not force and self._cached_works and (now - self._last_scan_time < SCAN_CACHE_TTL):
                 return self._cached_works
+            with self._scan_state_lock:
+                start_mutation_seq = self._mutation_seq
 
             # 自愈扫描：自动清理失效死链软链接 (DSH Junction Healer)，仅 force 或间隔 >300s 触发
             if force or (now - getattr(self, "_last_healer_time", 0) > 300):
@@ -4153,16 +4163,20 @@ class WorkScanner:
             # 按时间倒序（标题通常带时间戳）
             results.sort(key=lambda w: w.get("title", ""), reverse=True)
             with self._scan_state_lock:
+                if self._mutation_seq != start_mutation_seq:
+                    self._scan_pending_force = True
+                    return list(self._cached_works)
                 self._works_by_id = {w["id"]: w for w in results}
                 self._last_scan_time = time.time()
                 self._scan_revision += 1
                 self._cached_scan_revision = self._scan_revision
                 self._cached_works = results
+                rev = self._cached_scan_revision
             # DSH-128：_moved_works 只增不减，趁每轮**真的**全盘扫描顺手清一次。
             # 挂在这里而不是缓存命中的提前返回路径上：清理要 stat 每一条，
             # 没必要在「读缓存」这种高频短路径上反复跑。
             self.prune_moved_works()
-            self.update_wire_cache(results, self._cached_scan_revision)
+            self.update_wire_cache(results, rev)
             return results
 
     # ==================== DSH-110：文件系统轮询监听 ====================
