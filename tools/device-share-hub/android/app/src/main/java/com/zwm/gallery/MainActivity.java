@@ -1835,6 +1835,44 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Reuse existing theme and draft sets; no network calls during selection.
+    private void renderFilterGroup(LinearLayout group, String title, String[] options,
+                                   Map<String, Integer> counts, Set<String> selected) {
+        group.removeAllViews();
+        TextView heading = text(title + (selected.isEmpty() ? " · 全部" : " · 已选 " + selected.size()), 13, true);
+        heading.setPadding(0, dp(12), 0, dp(6));
+        group.addView(heading);
+        java.util.ArrayList<String> ordered = new java.util.ArrayList<>();
+        for (String option : options) if (selected.contains(option)) ordered.add(option);
+        for (String option : options) if (!selected.contains(option)) ordered.add(option);
+        ordered.add(0, "全部");
+        LinearLayout row = null;
+        for (int i = 0; i < ordered.size(); i++) {
+            final String option = ordered.get(i);
+            final boolean all = "全部".equals(option);
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                group.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            Button chip = new Button(this);
+            chip.setAllCaps(false);
+            chip.setTextSize(12);
+            chip.setMinHeight(0);
+            chip.setMinimumHeight(0);
+            chip.setPadding(dp(3), 0, dp(3), 0);
+            chip.setText(all ? option : option + " (" + (counts.containsKey(option) ? counts.get(option) : 0) + ")");
+            updatePillStyle(chip, all ? selected.isEmpty() : selected.contains(option));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(38), 1);
+            params.setMargins(dp(3), dp(3), dp(3), dp(3));
+            row.addView(chip, params);
+            chip.setOnClickListener(v -> {
+                if (all) selected.clear();
+                else if (!selected.remove(option)) selected.add(option);
+                renderFilterGroup(group, title, options, counts, selected);
+            });
+        }
+    }
+
     private void showOnlineFilterDialog() {
         if (isFinishing()) return;
 
@@ -1937,108 +1975,57 @@ public final class MainActivity extends Activity {
         divParams.setMargins(0, dp(10), 0, dp(12));
         cardView.addView(div1, divParams);
 
-        // 1. 季节标签标题 + 两行药丸按钮
-        TextView sec1 = new TextView(this);
-        sec1.setText("1. 季节标签（可多选，不选默认显示全部季节）");
-        sec1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec1.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec1.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec1);
+        // Scrollable filter groups; selected chips stay at the front.
+        android.widget.ScrollView filterScroll = new android.widget.ScrollView(this);
+        filterScroll.setFillViewport(false);
+        LinearLayout filterContent = new LinearLayout(this);
+        filterContent.setOrientation(LinearLayout.VERTICAL);
+        filterScroll.addView(filterContent, new android.widget.ScrollView.LayoutParams(-1, -2));
+        int maxFilterHeight = (int) (getResources().getDisplayMetrics().heightPixels * 0.55f);
+        cardView.addView(filterScroll, new LinearLayout.LayoutParams(-1, maxFilterHeight));
 
-        LinearLayout seasonRow1 = new LinearLayout(this);
-        seasonRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row1Params = new LinearLayout.LayoutParams(-1, -2);
-        row1Params.setMargins(0, dp(8), 0, dp(4));
-        cardView.addView(seasonRow1, row1Params);
+        TextView quickTitle = text("快捷筛选", 14, true);
+        filterContent.addView(quickTitle);
+        LinearLayout quickRow = new LinearLayout(this);
+        filterContent.addView(quickRow, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout seasonRow2 = new LinearLayout(this);
-        seasonRow2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row2Params = new LinearLayout.LayoutParams(-1, -2);
-        row2Params.setMargins(0, dp(4), 0, dp(12));
-        cardView.addView(seasonRow2, row2Params);
-
-        Map<String, Button> seasonButtonMap = new HashMap<>();
-        for (int i = 0; i < ALL_SEASON_OPTIONS.length; i++) {
-            String opt = ALL_SEASON_OPTIONS[i];
-            int count = seasonCounts.containsKey(opt) ? seasonCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            seasonButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempSeasons.contains(opt)) {
-                    tempSeasons.remove(opt);
+        LinearLayout seasonGroup = new LinearLayout(this);
+        seasonGroup.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout flowGroup = new LinearLayout(this);
+        flowGroup.setOrientation(LinearLayout.VERTICAL);
+        filterContent.addView(seasonGroup);
+        filterContent.addView(flowGroup);
+        Runnable renderSeasons = () -> renderFilterGroup(seasonGroup, "季节", ALL_SEASON_OPTIONS, seasonCounts, tempSeasons);
+        Runnable renderFlows = () -> renderFilterGroup(flowGroup, "流量类型", ALL_FLOW_OPTIONS, flowCounts, tempFlows);
+        String[] quickLabels = {"当季", "全部"};
+        for (String label : quickLabels) {
+            Button quick = new Button(this);
+            quick.setText(label);
+            quick.setAllCaps(false);
+            quick.setTextSize(12);
+            updatePillStyle(quick, false);
+            quickRow.addView(quick, new LinearLayout.LayoutParams(0, dp(38), 1));
+            quick.setOnClickListener(v -> {
+                tempSeasons.clear();
+                if ("当季".equals(label)) {
+                    int month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1;
+                    tempSeasons.add(month >= 3 && month <= 5 ? "春季" :
+                            month >= 6 && month <= 8 ? "夏季" :
+                            month >= 9 && month <= 11 ? "秋季" : "冬季");
                 } else {
-                    tempSeasons.add(opt);
+                    tempFlows.clear();
                 }
-                updatePillStyle(b, tempSeasons.contains(opt));
+                renderSeasons.run();
+                renderFlows.run();
             });
-            updatePillStyle(b, tempSeasons.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            if (i < 3) {
-                seasonRow1.addView(b, p);
-            } else {
-                seasonRow2.addView(b, p);
-            }
         }
-
-        // 2. 流量标签标题 + 一行药丸按钮
-        TextView sec2 = new TextView(this);
-        sec2.setText("2. 流量标签（可多选，不选默认显示全部类型）");
-        sec2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec2.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec2.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec2);
-
-        LinearLayout flowRow = new LinearLayout(this);
-        flowRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams flowParams = new LinearLayout.LayoutParams(-1, -2);
-        flowParams.setMargins(0, dp(8), 0, dp(16));
-        cardView.addView(flowRow, flowParams);
-
-        Map<String, Button> flowButtonMap = new HashMap<>();
-        for (String opt : ALL_FLOW_OPTIONS) {
-            int count = flowCounts.containsKey(opt) ? flowCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            flowButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempFlows.contains(opt)) {
-                    tempFlows.remove(opt);
-                } else {
-                    tempFlows.add(opt);
-                }
-                updatePillStyle(b, tempFlows.contains(opt));
-            });
-            updatePillStyle(b, tempFlows.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            flowRow.addView(b, p);
-        }
-
+        renderSeasons.run();
+        renderFlows.run();
         resetBtn.setOnClickListener(v -> {
             tempSeasons.clear();
             tempFlows.clear();
-            for (Map.Entry<String, Button> entry : seasonButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
-            }
-            for (Map.Entry<String, Button> entry : flowButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
-            }
+            renderSeasons.run();
+            renderFlows.run();
         });
 
         // 底部苹果同款全宽绿色确定按钮
