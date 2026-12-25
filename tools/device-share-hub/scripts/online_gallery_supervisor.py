@@ -361,16 +361,21 @@ def start_service() -> bool:
     if supervision_paused():
         return False
 
+    _python_exe = os.path.join(os.path.dirname(PYTHONW), "python.exe")
+    _runner_py = _python_exe if os.path.isfile(_python_exe) else PYTHONW
     if use_desktop:
-        cmd = [PYTHONW, DESKTOP_SCRIPT, "--serve"]
+        cmd = [_runner_py, DESKTOP_SCRIPT, "--serve"]
     else:
-        cmd = [PYTHONW, SERVICE_SCRIPT, str(PORT), LIBRARY_ROOT]
+        cmd = [_runner_py, SERVICE_SCRIPT, str(PORT), LIBRARY_ROOT]
     CREATE_NO_WINDOW = 0x08000000
     NORMAL_PRIORITY_CLASS = 0x00000020
     try:
         proc = subprocess.Popen(
             cmd,
             cwd=SCRIPT_DIR,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
             close_fds=True
         )

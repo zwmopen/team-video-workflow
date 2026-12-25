@@ -655,8 +655,8 @@ GZIP_MIN_BYTES = 1024
 # 干等 8~11 秒的根因就在这里（实测三次间隔 7 秒的请求，分别耗时 11.4 / 10.6 / 8.0 秒）。
 # 改成 30 秒后：命中即毫秒级返回。
 # 新鲜度由 DSH-110 的 watchdog 与毫秒级剪枝兜底 —— 发现增删改立即作废缓存
-# TTL 缩短为 15s，彻底杜绝已删除作品长期驻留服务端内存
-SCAN_CACHE_TTL = 15.0
+# TTL 设为 120s，避免扫描耗时(>16s)超过缓存时长导致无限重扫；新鲜度由 60s watchdog 与写操作即时失效兜底
+SCAN_CACHE_TTL = 120.0
 # DSH-117：refresh=1（强制全盘扫描）的最小间隔。
 # 手机端下拉刷新连点、或多部手机同一秒一起下拉，会在几秒内叠 N 次 5~10 秒的全盘
 # 扫描 —— 每次都要读完 473 套作品的文案文件，请求直接堆积成假死。
@@ -2375,6 +2375,8 @@ def is_shelf_folder(name: str) -> bool:
             return False
     if name.endswith(("成品", "作品", "合集", "制作")):
         return True
+    if re.match(r"^\d{2}[_-]", name):
+        return True
     if name in ("GPT API", "大合集素人号", "综合与其它城市", "已发送0次（抖音小红书可发）") or name.startswith("已发送0次"):
         return True
     extra = os.environ.get("DSH_EXTRA_SHELVES", "")
@@ -2602,7 +2604,12 @@ def sort_work_images(images: List[str], manifest_data: Optional[Dict[str, Any]] 
             if pm_order:
                 def _pm_key(path: str) -> Tuple[int, int, str]:
                     bn = os.path.basename(path.replace("\\", "/"))
-                    return (0 if bn in pm_order else 1, pm_order.get(bn, 9999), bn)
+                    if bn in pm_order:
+                        return (0, pm_order[bn], bn)
+                    low_bn = bn.lower()
+                    if (low_bn.startswith(("p00", "p01.", "p01_", "p1.", "p1_", "p1（")) or "封面" in bn or "cover" in low_bn) and "backcover" not in low_bn and "封底" not in bn:
+                        return (0, -2 if low_bn.startswith("p00") else -1, bn)
+                    return (1, 9999, bn)
                 return sorted(images, key=_pm_key)
 
         # 2. 尝试 pages
@@ -2619,7 +2626,12 @@ def sort_work_images(images: List[str], manifest_data: Optional[Dict[str, Any]] 
             if pg_order:
                 def _pg_key(path: str) -> Tuple[int, int, str]:
                     bn = os.path.basename(path.replace("\\", "/"))
-                    return (0 if bn in pg_order else 1, pg_order.get(bn, 9999), bn)
+                    if bn in pg_order:
+                        return (0, pg_order[bn], bn)
+                    low_bn = bn.lower()
+                    if (low_bn.startswith(("p00", "p01.", "p01_", "p1.", "p1_", "p1（")) or "封面" in bn or "cover" in low_bn) and "backcover" not in low_bn and "封底" not in bn:
+                        return (0, -2 if low_bn.startswith("p00") else -1, bn)
+                    return (1, 9999, bn)
                 return sorted(images, key=_pg_key)
 
     # 3. 语义与自然数字智能排序
@@ -3995,9 +4007,35 @@ class WorkScanner:
                         work = self._inspect_work_dir(path, name, "待首发", 0, default_category=category)
                     except (OSError, ValueError, TypeError, AttributeError) as exc:
                         _scan_error("generic-work", path, exc)
-                        continue
-                    if work is not None:
+                        work = None
+                    if work is not None and (work.get("imageCount", 0) > 0 or not work.get("copyMissing", True)):
                         works.append(work)
+                    else:
+                        # 兼容两级分类子目录（如 03_团建泛流量合集/杭州/<作品>），跳过纯空分类目录避免空壳错误
+                        child_cat = extract_category_from_folder_name(name) or category
+                        for child_name in self._generic_dirs(path):
+                            child_path = os.path.join(path, child_name)
+                            active_paths.add(child_path)
+                            try:
+                                c_work = self._inspect_work_dir(child_path, child_name, "待首发", 0, default_category=child_cat)
+                            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                                _scan_error("generic-child-work", child_path, exc)
+                                continue
+                            if c_work is not None and (c_work.get("imageCount", 0) > 0 or not c_work.get("copyMissing", True)):
+                                works.append(c_work)
+                            else:
+                                # 兼容三级分类子目录（如 01_精准团建/01月/桐庐/<作品>）
+                                grandchild_cat = extract_category_from_folder_name(child_name) or child_cat
+                                for grandchild_name in self._generic_dirs(child_path):
+                                    grandchild_path = os.path.join(child_path, grandchild_name)
+                                    active_paths.add(grandchild_path)
+                                    try:
+                                        gc_work = self._inspect_work_dir(grandchild_path, grandchild_name, "待首发", 0, default_category=grandchild_cat)
+                                    except (OSError, ValueError, TypeError, AttributeError) as exc:
+                                        _scan_error("generic-grandchild-work", grandchild_path, exc)
+                                        continue
+                                    if gc_work is not None and (gc_work.get("imageCount", 0) > 0 or not gc_work.get("copyMissing", True)):
+                                        works.append(gc_work)
 
             self._inspect_cache = {
                 key: value for key, value in self._inspect_cache.items() if key[0] in active_paths
@@ -4120,8 +4158,10 @@ class WorkScanner:
                             seen_ids.add(work["id"])
                             results.append(work)
                     else:
-                        # 兼容作品集子目录或嵌套目录（如 作品集_099 等）
-                        if sub.startswith("作品集") or sub in ("团建游戏", "游戏", "游戏类"):
+                        # 兼容两级分类子目录（如 01_精准团建/01月、03_团建泛流量合集/杭州、作品集_099 等）
+                        _skip_sub_kws = ("产线", "正在制作", "制作中", "暂存", "样本", "台账", "排产", "草稿", "工作区", "workspace", "pipeline", "draft", "backup", "cache")
+                        if not any(kw in sub for kw in _skip_sub_kws):
+                            child_default_cat = extract_category_from_folder_name(sub) or default_cat
                             try:
                                 child_entries = os.listdir(sub_path)
                                 for child in child_entries:
@@ -4131,13 +4171,34 @@ class WorkScanner:
                                     if not os.path.isdir(child_path):
                                         continue
                                     try:
-                                        c_work = self._inspect_work_dir(child_path, child, "待首发", 0, default_category=default_cat)
+                                        c_work = self._inspect_work_dir(child_path, child, "待首发", 0, default_category=child_default_cat)
                                     except Exception as _ce:
                                         _scan_error("child-entry", child_path, _ce)
                                         c_work = None
-                                    if c_work and c_work["id"] not in seen_ids:
-                                        seen_ids.add(c_work["id"])
-                                        results.append(c_work)
+                                    if c_work:
+                                        if c_work["id"] not in seen_ids:
+                                            seen_ids.add(c_work["id"])
+                                            results.append(c_work)
+                                    elif not any(kw in child for kw in _skip_sub_kws):
+                                        # 兼容三级分类子目录（如 01_精准团建/01月/桐庐/<作品>）
+                                        grandchild_default_cat = extract_category_from_folder_name(child) or child_default_cat
+                                        try:
+                                            for grandchild in os.listdir(child_path):
+                                                if grandchild.startswith(".") or grandchild.startswith("_"):
+                                                    continue
+                                                grandchild_path = os.path.join(child_path, grandchild)
+                                                if not os.path.isdir(grandchild_path):
+                                                    continue
+                                                try:
+                                                    gc_work = self._inspect_work_dir(grandchild_path, grandchild, "待首发", 0, default_category=grandchild_default_cat)
+                                                except Exception as _gce:
+                                                    _scan_error("grandchild-entry", grandchild_path, _gce)
+                                                    gc_work = None
+                                                if gc_work and gc_work["id"] not in seen_ids:
+                                                    seen_ids.add(gc_work["id"])
+                                                    results.append(gc_work)
+                                        except Exception:
+                                            pass
                             except Exception:
                                 pass
 
@@ -4215,6 +4276,13 @@ class WorkScanner:
                 for work in self._generic_dirs(category_path):
                     work_path = os.path.join(category_path, work)
                     out.add((work_path, _safe_mtime(work_path)))
+                    for sub in self._generic_dirs(work_path):
+                        sub_path = os.path.join(work_path, sub)
+                        out.add((sub_path, _safe_mtime(sub_path)))
+                        if re.match(r"^\d{2}月$|^四季通用$", work):
+                            for gc in self._generic_dirs(sub_path):
+                                gc_path = os.path.join(sub_path, gc)
+                                out.add((gc_path, _safe_mtime(gc_path)))
             return out
 
         # 1. 扫描所有非 . 非 _ 开头的目录及根目录直出作品
@@ -4234,17 +4302,26 @@ class WorkScanner:
                         sub_full = os.path.join(full, sub)
                         if os.path.isdir(sub_full):
                             out.add((sub_full, _safe_mtime(sub_full)))
-                            # 如果是中间层（作品集/游戏等）再下钻一层
-                            if sub.startswith("作品集") or sub in ("团建游戏", "游戏", "游戏类"):
-                                try:
-                                    for child in os.listdir(sub_full):
-                                        if child.startswith(".") or child.startswith("_"):
-                                            continue
-                                        child_full = os.path.join(sub_full, child)
-                                        if os.path.isdir(child_full):
-                                            out.add((child_full, _safe_mtime(child_full)))
-                                except (OSError, PermissionError):
-                                    pass
+                            # 兼容两级/三级分类中间层（如 01_精准团建/01月/桐庐、作品集_099、团建游戏 等）再下钻监听
+                            try:
+                                for child in os.listdir(sub_full):
+                                    if child.startswith(".") or child.startswith("_"):
+                                        continue
+                                    child_full = os.path.join(sub_full, child)
+                                    if os.path.isdir(child_full):
+                                        out.add((child_full, _safe_mtime(child_full)))
+                                        if re.match(r"^\d{2}月$|^四季通用$", sub):
+                                            try:
+                                                for gc in os.listdir(child_full):
+                                                    if gc.startswith(".") or gc.startswith("_"):
+                                                        continue
+                                                    gc_full = os.path.join(child_full, gc)
+                                                    if os.path.isdir(gc_full):
+                                                        out.add((gc_full, _safe_mtime(gc_full)))
+                                            except (OSError, PermissionError):
+                                                pass
+                            except (OSError, PermissionError):
+                                pass
                 except (OSError, PermissionError):
                     pass
         except (OSError, PermissionError):
@@ -7260,13 +7337,74 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.send_error(404, "Video not found")
                 return
             with stream:
-                self.send_response(200)
+                from email.utils import formatdate
+                st = os.fstat(stream.fileno())
+                total_size = st.st_size
+                mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
+                etag = f'"{mtime_ns}-{total_size}"'
+                last_mod = formatdate(st.st_mtime, usegmt=True)
+
+                range_hdr = (self.headers.get("Range") or "").strip()
+                inm = (self.headers.get("If-None-Match") or "").strip()
+                if inm and not range_hdr:
+                    tokens = [t.strip() for t in inm.split(",") if t.strip()]
+                    matched = any(t == "*" or t.removeprefix("W/").strip() == etag for t in tokens)
+                    if matched:
+                        self.send_response(304)
+                        self.send_header("ETag", etag)
+                        self.send_header("Last-Modified", last_mod)
+                        self.send_header("Cache-Control", "no-cache, must-revalidate")
+                        self.end_headers()
+                        return
+
+                if_range = (self.headers.get("If-Range") or "").strip()
+                allow_range = (not if_range) or (if_range == etag) or (if_range == last_mod)
+
+                start, end = 0, max(0, total_size - 1)
+                is_partial = False
+                if allow_range and range_hdr.startswith("bytes=") and total_size > 0:
+                    spec = range_hdr[6:].split(",", 1)[0].strip()
+                    if "-" in spec:
+                        s_part, e_part = spec.split("-", 1)
+                        try:
+                            if s_part.strip() == "" and e_part.strip() != "":
+                                suffix = int(e_part.strip())
+                                start = max(0, total_size - suffix)
+                                end = total_size - 1
+                            else:
+                                start = int(s_part.strip()) if s_part.strip() else 0
+                                end = int(e_part.strip()) if e_part.strip() else total_size - 1
+                            if 0 <= start <= end < total_size:
+                                is_partial = True
+                            else:
+                                self.send_response(416)
+                                self.send_header("Content-Range", f"bytes */{total_size}")
+                                self.send_header("ETag", etag)
+                                self.send_header("Last-Modified", last_mod)
+                                self.end_headers()
+                                return
+                        except ValueError:
+                            is_partial = False
+                length = (end - start + 1) if total_size > 0 else 0
+                self.send_response(206 if is_partial else 200)
                 self.send_header("Content-Type", "video/mp4")
-                self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("ETag", etag)
+                self.send_header("Last-Modified", last_mod)
+                if is_partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
+                self.send_header("Content-Length", str(length))
+                self.send_header("Cache-Control", "no-cache, must-revalidate")
                 self.end_headers()
                 try:
-                    shutil.copyfileobj(stream, self.wfile, 256 * 1024)
+                    stream.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = stream.read(min(256 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
             return
