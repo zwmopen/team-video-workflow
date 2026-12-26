@@ -68,6 +68,7 @@ final class UnifiedPreviewChrome {
     private final Button trashBtn;
     private final Button sidePrevBtn;
     private final Button sideNextBtn;
+    private final Button shareBtn;
     private ValueAnimator liveAnimator;
     private boolean liveOn = false;
 
@@ -196,7 +197,7 @@ final class UnifiedPreviewChrome {
         svLp.rightMargin = dp(12);
         bottomBar.addView(saveBtn, svLp);
 
-        Button shareBtn = pillButton("分享", 14, Color.WHITE, Color.rgb(38, 145, 94), 22);
+        shareBtn = pillButton("分享", 14, Color.WHITE, Color.rgb(38, 145, 94), 22);
         shareBtn.setContentDescription("分享图片");
         LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         bottomBar.addView(shareBtn, shLp);
@@ -255,6 +256,17 @@ final class UnifiedPreviewChrome {
         statusBadge.setVisibility(visible ? View.VISIBLE : View.GONE);
         badgeSpinner.setVisibility(spinning ? View.VISIBLE : View.GONE);
         if (text != null) badgeLabel.setText(text);
+    }
+
+    void setShareButtonLabel(String label) {
+        if (label != null && !label.isEmpty()) {
+            shareBtn.setText(label);
+            shareBtn.setContentDescription(label);
+        }
+    }
+
+    void setLiveControlsVisible(boolean visible) {
+        liveBtn.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     void setLiveState(boolean enabled) {

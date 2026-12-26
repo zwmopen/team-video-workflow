@@ -2428,7 +2428,20 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             }
         }
         if !entry.videoFilename.isEmpty {
-            openOrShareOnlineVideo(entry: entry, shareSource: source)
+            let embedCover = VideoSharePreferences.embedCoverOnFirstFrame
+            let firstCover = entry.images.first
+            if embedCover, let cov = firstCover, !cov.isEmpty {
+                openOrShareOnlineVideo(entry: entry, coverFilename: cov, shareSource: source)
+            } else {
+                if let cov = firstCover, !cov.isEmpty {
+                    OnlineGalleryClient.shared.downloadSingleOriginalFile(workId: entry.id, imagePath: cov) { res in
+                        if case .success(let url) = res {
+                            UnifiedPreviewChrome.saveFileToSystemAlbum(fileURL: url, asLive: false) { _, _ in }
+                        }
+                    }
+                }
+                openOrShareOnlineVideo(entry: entry, coverFilename: nil, shareSource: source)
+            }
             return
         }
         let autoLive = AutoLivePreferences.isEnabled
@@ -2761,9 +2774,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         }
     }
 
-    private func openOrShareOnlineVideo(entry: OnlineWorkEntry, shareSource: UIView? = nil) {
-        showToast("正在从电脑读取视频…")
-        OnlineGalleryClient.shared.downloadWorkVideo(entry: entry) { [weak self] result in
+    private func openOrShareOnlineVideo(entry: OnlineWorkEntry, coverFilename: String? = nil, shareSource: UIView? = nil) {
+        let hasCover = (coverFilename != nil && !(coverFilename ?? "").isEmpty)
+        showToast((shareSource != nil && hasCover) ? "正在合成封面并从电脑加载视频…" : "正在从电脑加载视频…")
+        OnlineGalleryClient.shared.downloadWorkVideo(entry: entry, coverFilename: coverFilename) { [weak self] result in
             guard let self = self else { return }
             switch result {
             case .success(let url):
@@ -2786,10 +2800,6 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     private func openOnlinePreview(entry: OnlineWorkEntry, initialIndex: Int, initialImage: UIImage? = nil) {
-        if initialIndex == 0 && !entry.videoFilename.isEmpty {
-            openOrShareOnlineVideo(entry: entry)
-            return
-        }
         guard !entry.images.isEmpty else { return }
         OnlineGalleryClient.shared.prewarmWorkImages(entry)   // 2026-10-22 预缓存原图，点分享秒开
         let vc = OnlineImagePreviewController(entry: entry, initialIndex: initialIndex, initialImage: initialImage)
@@ -2807,8 +2817,8 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     private func openOnlineComparePreview(entry: OnlineWorkEntry, initialIndex: Int) {
-        if initialIndex == 0 && !entry.videoFilename.isEmpty {
-            openOrShareOnlineVideo(entry: entry)
+        if !entry.videoFilename.isEmpty {
+            openOnlinePreview(entry: entry, initialIndex: initialIndex)
             return
         }
         guard !entry.images.isEmpty else { return }
@@ -3868,6 +3878,117 @@ private final class ComparePairThumbView: UIControl {
     }
 }
 
+/// 视频分享封面偏好（默认路线 C：将当前选定封面叠进视频第 1 帧，可一键切回「存相册 + 发原视频」）
+enum VideoSharePreferences {
+    private static let key = "video_share_embed_cover"
+
+    static var embedCoverOnFirstFrame: Bool {
+        get {
+            guard UserDefaults.standard.object(forKey: key) != nil else { return true }
+            return UserDefaults.standard.bool(forKey: key)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: key)
+        }
+    }
+}
+
+/// 视频作品专用的紧凑单封面横向卡片（去掉空白「未关联素材」占位框，仅显示清晰封面 + ▶ 角标）
+private final class VideoCoverThumbView: UIControl {
+    static var cardWidth: CGFloat { ComparePairThumbView.imageWidth + 16 }
+    static var cardHeight: CGFloat { ComparePairThumbView.cardHeight }
+
+    private let headerLabel = UILabel()
+    private let coverImageView = UIImageView()
+    private let playCircle = UILabel()
+    private let videoBadge = UILabel()
+
+    var currentWorkId: String?
+    var currentOutputPath: String?
+    var coverImage: UIImage? { coverImageView.image }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = AppColors.secondaryBackground
+        layer.cornerRadius = 10
+        clipsToBounds = true
+
+        headerLabel.font = .boldSystemFont(ofSize: 10.5)
+        headerLabel.textColor = AppColors.brandLightText
+        headerLabel.textAlignment = .center
+        headerLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(headerLabel)
+
+        coverImageView.contentMode = .scaleAspectFill
+        coverImageView.clipsToBounds = true
+        coverImageView.layer.cornerRadius = 6
+        coverImageView.backgroundColor = AppColors.sharedBackground
+        coverImageView.isUserInteractionEnabled = false
+        coverImageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(coverImageView)
+
+        playCircle.text = "▶"
+        playCircle.font = .boldSystemFont(ofSize: 13)
+        playCircle.textColor = .white
+        playCircle.textAlignment = .center
+        playCircle.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+        playCircle.layer.cornerRadius = 17
+        playCircle.clipsToBounds = true
+        playCircle.isUserInteractionEnabled = false
+        playCircle.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(playCircle)
+
+        videoBadge.text = "视频"
+        videoBadge.font = .systemFont(ofSize: 9.5, weight: .bold)
+        videoBadge.textColor = .white
+        videoBadge.backgroundColor = UIColor(red: 0.06, green: 0.52, blue: 0.34, alpha: 0.88)
+        videoBadge.textAlignment = .center
+        videoBadge.layer.cornerRadius = 4
+        videoBadge.clipsToBounds = true
+        videoBadge.isUserInteractionEnabled = false
+        videoBadge.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(videoBadge)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.cardWidth),
+            heightAnchor.constraint(equalToConstant: Self.cardHeight),
+
+            headerLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            headerLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            headerLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            headerLabel.heightAnchor.constraint(equalToConstant: 16),
+
+            coverImageView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 2),
+            coverImageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            coverImageView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            coverImageView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+
+            playCircle.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
+            playCircle.centerYAnchor.constraint(equalTo: coverImageView.centerYAnchor),
+            playCircle.widthAnchor.constraint(equalToConstant: 34),
+            playCircle.heightAnchor.constraint(equalToConstant: 34),
+
+            videoBadge.trailingAnchor.constraint(equalTo: coverImageView.trailingAnchor, constant: -6),
+            videoBadge.bottomAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: -6),
+            videoBadge.widthAnchor.constraint(equalToConstant: 34),
+            videoBadge.heightAnchor.constraint(equalToConstant: 18)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(pageIndex: Int, totalCount: Int, workId: String, outputPath: String) {
+        currentWorkId = workId
+        currentOutputPath = outputPath
+        coverImageView.image = nil
+        headerLabel.text = totalCount > 1 ? "封面 \(pageIndex + 1)" : "视频封面"
+        OnlineGalleryClient.shared.loadImage(path: outputPath, workId: workId, isThumbnail: true, maxPixel: 260) { [weak self] img in
+            guard let self = self, self.currentWorkId == workId, self.currentOutputPath == outputPath else { return }
+            self.coverImageView.image = img
+        }
+    }
+}
+
 private enum CopyParserCache {
     private static var cache: [URL: [AvailableCopyPlatform]] = [:]
     private static let lock = NSLock()
@@ -4332,6 +4453,7 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     /// 本卡片当前渲染的是「在线作品」还是「手机本地作品」——决定平台按钮走哪个回调。
     private var isOnlineCard = false
     private var isUsedCard = false
+    private var currentIsVideoCard = false
     private var currentViewMode: LibraryViewController.GalleryViewMode = .grid
     private var previewScrollHeightConstraint: NSLayoutConstraint?
 
@@ -4366,7 +4488,13 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     }()
 
     var firstThumbnailImage: UIImage? {
-        (previewStack.arrangedSubviews.first as? ThumbnailButton)?.imageViewWidget.image
+        if let tb = previewStack.arrangedSubviews.first as? ThumbnailButton {
+            return tb.imageViewWidget.image
+        }
+        if let vc = previewStack.arrangedSubviews.first as? VideoCoverThumbView {
+            return vc.coverImage
+        }
+        return nil
     }
 
     override init(frame: CGRect) {
@@ -4485,6 +4613,9 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
                 cp.currentWorkId = nil
                 cp.currentSourcePath = nil
                 cp.currentOutputPath = nil
+            } else if let vc = view as? VideoCoverThumbView {
+                vc.currentWorkId = nil
+                vc.currentOutputPath = nil
             }
         }
     }
@@ -4588,7 +4719,9 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         }
 
         if viewMode == .compare {
-            if entry.maxSimilarity > 0 {
+            if !entry.videoFilename.isEmpty {
+                onlineDetail += " · 视频 · \(entry.images.count) 张封面"
+            } else if entry.maxSimilarity > 0 {
                 let pct = Int(round(entry.maxSimilarity * 100))
                 let simBadge = entry.similarityTag.isEmpty ? "原图相似度 \(pct)%" : "\(entry.similarityTag)(\(pct)%)"
                 onlineDetail += " · \(simBadge.replacingOccurrences(of: "🛡️", with: "").replacingOccurrences(of: "🆚", with: "").trimmingCharacters(in: .whitespaces))"
@@ -4706,6 +4839,34 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
     }
 
     private func renderOnlineComparePreviews(_ entry: OnlineWorkEntry) {
+        currentIsVideoCard = !entry.videoFilename.isEmpty
+        if currentIsVideoCard {
+            for v in previewStack.arrangedSubviews where !(v is VideoCoverThumbView) {
+                previewStack.removeArrangedSubview(v)
+                v.removeFromSuperview()
+            }
+            let currentViews = previewStack.arrangedSubviews.compactMap { $0 as? VideoCoverThumbView }
+            let paths = entry.images
+            if currentViews.count > paths.count {
+                for v in currentViews[paths.count...] {
+                    previewStack.removeArrangedSubview(v)
+                    v.removeFromSuperview()
+                }
+            }
+            for (index, outputPath) in paths.enumerated() {
+                let covView: VideoCoverThumbView
+                if index < currentViews.count {
+                    covView = currentViews[index]
+                } else {
+                    covView = VideoCoverThumbView()
+                    covView.addTarget(self, action: #selector(onlineVideoCoverTapped(_:)), for: .touchUpInside)
+                    previewStack.addArrangedSubview(covView)
+                }
+                covView.tag = index
+                covView.configure(pageIndex: index, totalCount: paths.count, workId: entry.id, outputPath: outputPath)
+            }
+            return
+        }
         for v in previewStack.arrangedSubviews where !(v is ComparePairThumbView) {
             previewStack.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -4733,9 +4894,13 @@ private final class WorkCell: UICollectionViewCell, UIGestureRecognizerDelegate 
         }
     }
 
+    @objc private func onlineVideoCoverTapped(_ sender: VideoCoverThumbView) {
+        onOnlinePreview?(sender.tag, sender.coverImage)
+    }
+
     @objc private func cardHeaderTapped() {
         if isOnlineCard {
-            if currentViewMode == .compare {
+            if currentViewMode == .compare && !currentIsVideoCard {
                 onOnlineComparePreview?(0)
             } else {
                 onOnlinePreview?(0, firstThumbnailImage)
@@ -4994,6 +5159,9 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     private var entry: OnlineWorkEntry
     private let customImages: [String]?
     private let isSourceMode: Bool
+    private var isVideoCoverMode: Bool { !isSourceMode && !entry.videoFilename.isEmpty }
+    private var videoPlayButton: UIButton?
+    private var videoEmbedToggleButton: UIButton?
     private var activeImages: [String] { customImages ?? entry.images }
     private var currentIndex: Int
     private var initialImage: UIImage?
@@ -5106,6 +5274,20 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
             let imagesList = self.activeImages
             guard self.currentIndex >= 0, self.currentIndex < imagesList.count else { return }
             let path = imagesList[self.currentIndex]
+            if self.isVideoCoverMode {
+                let embedCover = VideoSharePreferences.embedCoverOnFirstFrame
+                if embedCover {
+                    self.playOrShareVideo(coverFilename: path, shareSource: self.chrome.shareBtn)
+                } else {
+                    OnlineGalleryClient.shared.downloadSingleOriginalFile(workId: self.entry.id, imagePath: path) { res in
+                        if case .success(let fileURL) = res {
+                            UnifiedPreviewChrome.saveFileToSystemAlbum(fileURL: fileURL, asLive: false) { _, _ in }
+                        }
+                    }
+                    self.playOrShareVideo(coverFilename: nil, shareSource: self.chrome.shareBtn)
+                }
+                return
+            }
             self.showToast(liveOn ? "正在准备实况分享…" : "正在准备高清原图分享…")
             OnlineGalleryClient.shared.downloadSingleOriginalFile(workId: self.entry.id, imagePath: path) { [weak self] result in
                 guard let self = self else { return }
@@ -5115,6 +5297,99 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
                 case .failure(let err):
                     self.showToast("原图下载失败：\(err.localizedDescription)")
                 }
+            }
+        }
+
+        if isVideoCoverMode {
+            chrome.setLiveControlsVisible(false)
+            chrome.setShareTitle("分享视频")
+
+            let playBtn = UIButton(type: .system)
+            playBtn.setTitle("▶ 播放视频", for: .normal)
+            playBtn.setTitleColor(.white, for: .normal)
+            playBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
+            playBtn.backgroundColor = UIColor(red: 16/255, green: 20/255, blue: 24/255, alpha: 0.78)
+            playBtn.layer.cornerRadius = 22
+            playBtn.layer.borderWidth = 1
+            playBtn.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
+            playBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 22, bottom: 0, right: 22)
+            playBtn.accessibilityLabel = "播放视频"
+            playBtn.accessibilityIdentifier = "video-play-button"
+            playBtn.translatesAutoresizingMaskIntoConstraints = false
+            playBtn.addTarget(self, action: #selector(playVideoTapped), for: .touchUpInside)
+            view.addSubview(playBtn)
+            self.videoPlayButton = playBtn
+
+            let toggleBtn = UIButton(type: .system)
+            toggleBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            toggleBtn.layer.cornerRadius = 16
+            toggleBtn.layer.borderWidth = 1
+            toggleBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+            toggleBtn.accessibilityIdentifier = "video-embed-cover-toggle"
+            toggleBtn.translatesAutoresizingMaskIntoConstraints = false
+            toggleBtn.addTarget(self, action: #selector(toggleEmbedCoverTapped), for: .touchUpInside)
+            view.addSubview(toggleBtn)
+            self.videoEmbedToggleButton = toggleBtn
+            syncEmbedCoverToggleStyle()
+
+            NSLayoutConstraint.activate([
+                playBtn.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                playBtn.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                playBtn.heightAnchor.constraint(equalToConstant: 44),
+
+                toggleBtn.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                toggleBtn.bottomAnchor.constraint(equalTo: chrome.shareBtn.topAnchor, constant: -12),
+                toggleBtn.heightAnchor.constraint(equalToConstant: 32)
+            ])
+        }
+    }
+
+    private func syncEmbedCoverToggleStyle() {
+        guard let btn = videoEmbedToggleButton else { return }
+        let on = VideoSharePreferences.embedCoverOnFirstFrame
+        btn.setTitle(on ? "✓ 分享时封面叠进第1帧" : "○ 分享时存封面到相册 + 发原视频", for: .normal)
+        btn.setTitleColor(on ? UIColor(red: 167/255, green: 243/255, blue: 208/255, alpha: 1.0)
+                             : UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 1.0), for: .normal)
+        btn.backgroundColor = on
+            ? UIColor(red: 6/255, green: 95/255, blue: 70/255, alpha: 0.80)
+            : UIColor(red: 30/255, green: 34/255, blue: 40/255, alpha: 0.72)
+        btn.layer.borderColor = (on
+            ? UIColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 0.6)
+            : UIColor.white.withAlphaComponent(0.35)).cgColor
+    }
+
+    @objc private func toggleEmbedCoverTapped() {
+        let next = !VideoSharePreferences.embedCoverOnFirstFrame
+        VideoSharePreferences.embedCoverOnFirstFrame = next
+        syncEmbedCoverToggleStyle()
+        showToast(next ? "已开启：分享时将当前封面叠进第1帧" : "已切换：分享时自动存封面到相册 + 发原视频")
+    }
+
+    @objc private func playVideoTapped() {
+        playOrShareVideo(coverFilename: nil, shareSource: nil)
+    }
+
+    private func playOrShareVideo(coverFilename: String?, shareSource: UIView?) {
+        let hasCover = (coverFilename != nil && !(coverFilename ?? "").isEmpty)
+        showToast((shareSource != nil && hasCover) ? "正在合成封面并从电脑加载视频…" : "正在从电脑加载视频…")
+        OnlineGalleryClient.shared.downloadWorkVideo(entry: entry, coverFilename: coverFilename) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let url):
+                if let source = shareSource {
+                    let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    activity.popoverPresentationController?.sourceView = source.window == nil ? self.view : source
+                    activity.completionWithItemsHandler = { _, _, _, _ in
+                        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                    }
+                    self.present(activity, animated: true)
+                } else {
+                    let player = AVPlayerViewController()
+                    player.player = AVPlayer(url: url)
+                    self.present(player, animated: true) { player.player?.play() }
+                }
+            case .failure(let error):
+                self.showToast("读取视频失败：\(error.localizedDescription)")
             }
         }
     }
@@ -5459,13 +5734,15 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
         let imagesList = activeImages
         guard currentIndex >= 0, currentIndex < imagesList.count else { return }
         scrollView.setZoomScale(1.0, animated: false)
-        let title = isSourceMode
-            ? "素材 P \(currentIndex + 1) / \(imagesList.count)"
-            : "P \(currentIndex + 1) / \(imagesList.count)"
+        let title = isVideoCoverMode
+            ? "封面 \(currentIndex + 1) / \(imagesList.count)"
+            : (isSourceMode
+                ? "素材 P \(currentIndex + 1) / \(imagesList.count)"
+                : "P \(currentIndex + 1) / \(imagesList.count)")
         chrome.updateCounter(title, hasPrev: currentIndex > 0, hasNext: currentIndex < imagesList.count - 1)
 
         let path = imagesList[currentIndex]
-        if !userToggledLive {
+        if !isVideoCoverMode && !userToggledLive {
             let hasLive = (entry.liveVideoFilename(for: path) != nil)
             chrome.setLiveState(hasLive)
         }

@@ -1463,6 +1463,33 @@ def main():
         c37_srv and c37_and and c37_ios,
         "srv=%s and=%s ios=%s" % (c37_srv, c37_and, c37_ios)))
 
+    # ── C38 视频多封面单卡横滑 + 全屏封面预览 + 路线 C 第 1 帧叠封面（三端对等） ──
+    c38_srv = (
+        "def _build_cover_prepended_video(" in svc_text
+        and "X-Video-Cover-Injected" in svc_text
+        and 'query.get("cover"' in svc_text
+    )
+    c38_and = (
+        "PREF_VIDEO_SHARE_EMBED_COVER" in and_main
+        and "正在从电脑加载视频…" in and_main
+        and "▶ 播放视频" in and_main
+        and "分享时封面叠进第1帧" in and_main
+        and "downloadWorkVideo(String workId, String filename, String coverFilename" in and_client_text
+        and "Intent.createChooser(" in and_main
+    )
+    c38_ios = (
+        "enum VideoSharePreferences" in cv
+        and "final class VideoCoverThumbView" in cv
+        and "正在从电脑加载视频…" in cv
+        and "▶ 播放视频" in cv
+        and "分享时封面叠进第1帧" in cv
+        and "coverFilename: String? = nil" in ios_client_text
+    )
+    results.append(check(
+        "C38 视频多封面横滑、全屏播放入口与路线 C 第1帧叠封面（三端对等）",
+        c38_srv and c38_and and c38_ios,
+        "srv=%s and=%s ios=%s" % (c38_srv, c38_and, c38_ios)))
+
     print()
     bad = results.count(False)
     if bad:

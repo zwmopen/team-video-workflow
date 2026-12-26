@@ -145,6 +145,8 @@ public final class MainActivity extends Activity {
     // 多选标签筛选（季节标签 + 流量标签）
     private static final String PREF_ONLINE_FILTER_SEASONS = "online_filter_seasons";
     private static final String PREF_ONLINE_FILTER_FLOWS = "online_filter_flows";
+    // 视频分享默认把当前封面叠进第 1 帧（路线 C：用户可随时切换回「存相册 + 发原视频」）
+    private static final String PREF_VIDEO_SHARE_EMBED_COVER = "video_share_embed_cover";
     private static final int REQUEST_TREE = 61;
     private static final int REQUEST_LEGACY_STORAGE = 62;
     public static volatile boolean isVisible;
@@ -6408,7 +6410,10 @@ public final class MainActivity extends Activity {
         detail.append(countText);
 
         if ("compare".equals(currentViewMode)) {
-            if (work.similarityTag != null && !work.similarityTag.isEmpty()) {
+            if (work.videoFilename != null && !work.videoFilename.isEmpty()) {
+                int coverCount = work.images != null ? work.images.size() : 0;
+                detail.append(" · 视频 · ").append(coverCount).append(" 张封面");
+            } else if (work.similarityTag != null && !work.similarityTag.isEmpty()) {
                 detail.append(" · ").append(work.similarityTag.replace("🛡️", "").replace("🆚", "").trim());
             } else if (work.maxSimilarity > 0) {
                 detail.append(" · 原图相似度 ").append((int) Math.round(work.maxSimilarity * 100)).append("%");
@@ -6956,6 +6961,76 @@ public final class MainActivity extends Activity {
         int imageWidthDp = (cardWidthDp - 26) / 2;
         int imageHeightDp = Math.round(imageWidthDp * 4f / 3f);
         int cardHeightDp = imageHeightDp + 27;
+        boolean isVideoWork = work.videoFilename != null && !work.videoFilename.isEmpty();
+        if (isVideoWork) {
+            int singleTileWidthDp = imageWidthDp + 10;
+            for (int i = 0; i < total; i++) {
+                final int pageIndex = i;
+                String outImg = work.images.get(i);
+                LinearLayout vCard = new LinearLayout(this);
+                vCard.setOrientation(LinearLayout.VERTICAL);
+                vCard.setBackground(round(ThemePalette.getCardBg(MainActivity.this), 10));
+                vCard.setPadding(dp(5), dp(3), dp(5), dp(5));
+                LinearLayout.LayoutParams vParams = new LinearLayout.LayoutParams(dp(singleTileWidthDp), dp(cardHeightDp));
+                vParams.setMargins(0, 0, dp(8), 0);
+
+                String covTitle = total > 1 ? ("封面 " + (i + 1)) : "视频封面";
+                TextView vHeader = text(covTitle, 10, true);
+                vHeader.setTextColor(ThemePalette.getBrandLightText(MainActivity.this));
+                vHeader.setGravity(Gravity.CENTER);
+                vCard.addView(vHeader, new LinearLayout.LayoutParams(-1, dp(18)));
+
+                FrameLayout covBox = new FrameLayout(this);
+                covBox.setBackground(round(ThemePalette.getPillBg(MainActivity.this), 6));
+                covBox.setClipToOutline(true);
+                ImageView covIv = new ImageView(this);
+                covIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                covBox.addView(covIv, new FrameLayout.LayoutParams(-1, -1));
+
+                TextView playCircle = text("▶", 14, true);
+                playCircle.setTextColor(Color.WHITE);
+                playCircle.setGravity(Gravity.CENTER);
+                playCircle.setPadding(dp(2), 0, 0, 0);
+                playCircle.setBackground(round(Color.argb(150, 0, 0, 0), 17));
+                covBox.addView(playCircle, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
+
+                TextView vidBadge = text("视频", 9, true);
+                vidBadge.setTextColor(Color.WHITE);
+                vidBadge.setGravity(Gravity.CENTER);
+                vidBadge.setBackground(round(Color.argb(220, 20, 115, 75), 4));
+                FrameLayout.LayoutParams vbLp = new FrameLayout.LayoutParams(dp(36), dp(18), Gravity.BOTTOM | Gravity.END);
+                vbLp.setMargins(0, 0, dp(6), dp(6));
+                covBox.addView(vidBadge, vbLp);
+
+                String outCacheKey = "online:" + work.id + ":" + outImg;
+                covIv.setTag(outCacheKey);
+                Bitmap outCached = THUMBNAIL_CACHE.get(outCacheKey);
+                if (outCached != null && !outCached.isRecycled()) {
+                    covIv.setImageBitmap(outCached);
+                } else {
+                    final String fOutKey = outCacheKey;
+                    scheduleOnlineThumb(() -> onlineClient.loadThumbnail(work.id, outImg, new OnlineGalleryClient.Callback<Bitmap>() {
+                        @Override public void onSuccess(Bitmap result) {
+                            if (result != null && !result.isRecycled()) {
+                                THUMBNAIL_CACHE.put(fOutKey, result);
+                                if (fOutKey.equals(covIv.getTag())) covIv.setImageBitmap(result);
+                            }
+                        }
+                        @Override public void onError(Exception e) {}
+                    }));
+                }
+
+                vCard.addView(covBox, new LinearLayout.LayoutParams(-1, dp(imageHeightDp)));
+                vCard.setOnClickListener(v -> {
+                    Bitmap curBm = (covIv.getDrawable() instanceof BitmapDrawable)
+                            ? ((BitmapDrawable) covIv.getDrawable()).getBitmap() : null;
+                    showOnlineImageDialog(work.id, work.title, work.images, pageIndex, curBm, false);
+                });
+                strip.addView(vCard, vParams);
+            }
+            scroll.addView(strip);
+            return scroll;
+        }
         for (int i = 0; i < total; i++) {
             final int pageIndex = i;
             String outImg = work.images.get(i);
@@ -7077,7 +7152,10 @@ public final class MainActivity extends Activity {
 
     /** 全屏同框对比弹窗：原素材 vs AI 成品同框核验预览 */
     private void showOnlineCompareDialog(OnlineWorkEntry work, int imageIndex) {
-        if (work != null && imageIndex == 0 && openOnlineVideoIfPresent(work.id)) return;
+        if (work != null && work.videoFilename != null && !work.videoFilename.isEmpty()) {
+            showOnlineImageDialog(work.id, work.title, work.images, imageIndex, null, false);
+            return;
+        }
         if (work == null || work.images == null || work.images.isEmpty()) return;
         final int total = work.images.size();
         final int[] currentIndex = new int[]{Math.max(0, Math.min(imageIndex, total - 1))};
@@ -7938,8 +8016,18 @@ public final class MainActivity extends Activity {
     }
 
     private void showOnlineImageDialog(String workId, String workTitle, List<String> images, int imageIndex, Bitmap initialBitmap, boolean isSourceMode) {
-        if (!isSourceMode && imageIndex <= 0 && openOnlineVideoIfPresent(workId)) return;
         if (images == null || images.isEmpty() || imageIndex < 0 || imageIndex >= images.size()) return;
+        OnlineWorkEntry foundVideoWork = null;
+        if (!isSourceMode) {
+            for (OnlineWorkEntry w : onlineWorks) {
+                if (w.id.equals(workId) && w.videoFilename != null && !w.videoFilename.isEmpty()) {
+                    foundVideoWork = w;
+                    break;
+                }
+            }
+        }
+        final OnlineWorkEntry videoWork = foundVideoWork;
+        final boolean isVideoCoverMode = videoWork != null;
 
         final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         final List<String> mutableImages = new ArrayList<>(images);
@@ -8096,6 +8184,22 @@ public final class MainActivity extends Activity {
                         int curr = currentIndex[0];
                         if (curr < 0 || curr >= mutableImages.size()) return;
                         String targetImg = mutableImages.get(curr);
+                        if (isVideoCoverMode) {
+                            boolean embedCover = getSharedPreferences(PREFS, MODE_PRIVATE)
+                                    .getBoolean(PREF_VIDEO_SHARE_EMBED_COVER, true);
+                            if (embedCover) {
+                                openOrShareOnlineVideo(videoWork, null, true, targetImg);
+                            } else {
+                                onlineClient.downloadSingleImageFile(workId, targetImg, false, false, null, new OnlineGalleryClient.Callback<java.io.File>() {
+                                    @Override public void onSuccess(java.io.File file) {
+                                        UnifiedPreviewChrome.saveImageFileToGallery(MainActivity.this, file, file.getName(), false);
+                                    }
+                                    @Override public void onError(Exception e) {}
+                                });
+                                openOrShareOnlineVideo(videoWork, null, true, null);
+                            }
+                            return;
+                        }
                         toast(liveOn ? "正在准备实况分享…" : "正在准备高清原图分享…");
                         onlineClient.downloadSingleImageFile(workId, targetImg, false, false, null, new OnlineGalleryClient.Callback<java.io.File>() {
                             @Override public void onSuccess(java.io.File file) {
@@ -8110,6 +8214,56 @@ public final class MainActivity extends Activity {
         );
         chromeHolder[0] = chrome;
 
+        if (isVideoCoverMode) {
+            chrome.setLiveControlsVisible(false);
+            chrome.setShareButtonLabel("分享视频");
+
+            Button playBtn = new Button(this);
+            playBtn.setStateListAnimator(null);
+            playBtn.setElevation(0);
+            playBtn.setAllCaps(false);
+            playBtn.setText("▶ 播放视频");
+            playBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            playBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            playBtn.setTextColor(Color.WHITE);
+            playBtn.setContentDescription("播放视频");
+            playBtn.setPadding(dp(22), 0, dp(22), 0);
+            playBtn.setBackground(roundWithStroke(Color.argb(190, 16, 20, 24), 22, Color.argb(120, 255, 255, 255)));
+            playBtn.setOnClickListener(v -> openOrShareOnlineVideo(videoWork, null, false, null));
+            root.addView(playBtn, new FrameLayout.LayoutParams(-2, dp(44), Gravity.CENTER));
+
+            Button embedToggle = new Button(this);
+            embedToggle.setStateListAnimator(null);
+            embedToggle.setElevation(0);
+            embedToggle.setAllCaps(false);
+            embedToggle.setIncludeFontPadding(false);
+            embedToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            embedToggle.setPadding(dp(14), 0, dp(14), 0);
+            final Runnable syncToggle = () -> {
+                boolean on = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getBoolean(PREF_VIDEO_SHARE_EMBED_COVER, true);
+                embedToggle.setText(on ? "✓ 分享时封面叠进第1帧" : "○ 分享时存封面到相册 + 发原视频");
+                embedToggle.setTextColor(on ? Color.rgb(167, 243, 208) : Color.rgb(226, 232, 240));
+                embedToggle.setBackground(roundWithStroke(
+                        on ? Color.argb(200, 6, 95, 70) : Color.argb(180, 30, 34, 40),
+                        16,
+                        on ? Color.argb(150, 52, 211, 153) : Color.argb(90, 255, 255, 255)));
+            };
+            syncToggle.run();
+            embedToggle.setOnClickListener(v -> {
+                boolean next = !getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getBoolean(PREF_VIDEO_SHARE_EMBED_COVER, true);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(PREF_VIDEO_SHARE_EMBED_COVER, next).apply();
+                syncToggle.run();
+                toast(next ? "已开启：分享时将当前封面叠进第1帧" : "已切换：分享时自动存封面到相册 + 发原视频");
+            });
+            int safeBot = Math.max(dp(22), ScreenInsets.getNavigationBarHeight(this) + dp(12));
+            FrameLayout.LayoutParams etLp = new FrameLayout.LayoutParams(-2, dp(32), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            etLp.bottomMargin = safeBot + dp(56);
+            root.addView(embedToggle, etLp);
+        }
+
         fullView.setOnSwipeListener(new ZoomableImageView.OnSwipeListener() {
             @Override public void onSwipeLeft() { stepNext.run(); }
             @Override public void onSwipeRight() { stepPrev.run(); }
@@ -8119,12 +8273,12 @@ public final class MainActivity extends Activity {
         renderHolder[0] = () -> {
             String imageName = mutableImages.get(currentIndex[0]);
             chrome.updateCounter(
-                    (isSourceMode ? "素材 P " : "P ") + (currentIndex[0] + 1) + " / " + mutableImages.size(),
+                    (isVideoCoverMode ? "封面 " : (isSourceMode ? "素材 P " : "P ")) + (currentIndex[0] + 1) + " / " + mutableImages.size(),
                     currentIndex[0] > 0,
                     currentIndex[0] < mutableImages.size() - 1
             );
 
-            if (!userToggledLive[0]) {
+            if (!isVideoCoverMode && !userToggledLive[0]) {
                 boolean hasLive = false;
                 for (OnlineWorkEntry w : onlineWorks) {
                     if (w.id.equals(workId) && w.livePhotos != null) {
@@ -9716,7 +9870,22 @@ public final class MainActivity extends Activity {
         });
 
         if (!work.videoFilename.isEmpty()) {
-            openOrShareOnlineVideo(work, copyText, true);
+            boolean embedCover = getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getBoolean(PREF_VIDEO_SHARE_EMBED_COVER, true);
+            String firstCover = (work.images != null && !work.images.isEmpty()) ? work.images.get(0) : null;
+            if (embedCover && firstCover != null && !firstCover.isEmpty()) {
+                openOrShareOnlineVideo(work, copyText, true, firstCover);
+            } else {
+                if (firstCover != null && !firstCover.isEmpty()) {
+                    onlineClient.downloadSingleImageFile(work.id, firstCover, false, false, null, new OnlineGalleryClient.Callback<java.io.File>() {
+                        @Override public void onSuccess(java.io.File file) {
+                            UnifiedPreviewChrome.saveImageFileToGallery(MainActivity.this, file, file.getName(), false);
+                        }
+                        @Override public void onError(Exception e) {}
+                    });
+                }
+                openOrShareOnlineVideo(work, copyText, true, null);
+            }
             return;
         }
         if (work.images == null || work.images.isEmpty()) {
@@ -9817,16 +9986,18 @@ public final class MainActivity extends Activity {
     private boolean openOnlineVideoIfPresent(String workId) {
         for (OnlineWorkEntry work : onlineWorks) {
             if (work.id.equals(workId) && !work.videoFilename.isEmpty()) {
-                openOrShareOnlineVideo(work, null, false);
+                openOrShareOnlineVideo(work, null, false, null);
                 return true;
             }
         }
         return false;
     }
 
-    private void openOrShareOnlineVideo(OnlineWorkEntry work, String copyText, boolean share) {
-        toast("正在从电脑读取视频…");
-        onlineClient.downloadWorkVideo(work.id, work.videoFilename, new OnlineGalleryClient.Callback<java.io.File>() {
+    private void openOrShareOnlineVideo(OnlineWorkEntry work, String copyText, boolean share, String coverFilename) {
+        toast((share && coverFilename != null && !coverFilename.isEmpty())
+                ? "正在合成封面并从电脑加载视频…"
+                : "正在从电脑加载视频…");
+        onlineClient.downloadWorkVideo(work.id, work.videoFilename, coverFilename, new OnlineGalleryClient.Callback<java.io.File>() {
             @Override public void onSuccess(java.io.File file) {
                 Uri uri = new Uri.Builder().scheme("content").authority(getPackageName() + ".files")
                         .appendPath("online").appendPath(work.id).appendPath(file.getName()).build();

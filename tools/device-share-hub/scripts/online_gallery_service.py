@@ -951,6 +951,200 @@ class _UrllibZhipuVideos:
         return type("Res", (), {"task_status": obj.get("task_status", ""), "video_result": vids})()
 
 
+_COVER_PREP_LOCKS_GUARD = threading.Lock()
+_COVER_PREP_LOCKS: Dict[str, threading.Lock] = {}
+_VIDEO_COVER_CACHE_DIR = os.path.join(tempfile.gettempdir(), "dsh-video-cover-cache")
+_VIDEO_COVER_CACHE_MAX_FILES = 20
+_VIDEO_COVER_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _find_ffmpeg_bin() -> Optional[str]:
+    """Locate ffmpeg without requiring PATH on Windows workstations."""
+    candidates = [
+        os.environ.get("FFMPEG_BIN", "").strip(),
+        motion_photo.find_ffmpeg() if motion_photo else None,
+        shutil.which("ffmpeg"),
+        r"D:\Program Files\江湖工具箱\JHlib\ffmpeg\ffmpeg.exe",
+        r"D:\Program Files\JYToolBox剪大神\ffmpeg.exe",
+        r"D:\Program Files\多多快剪\Tool\ffmpeg.exe",
+        r"D:\Program Files\CR综合处理-首选（视频批量，不要更新）\CR综合处理-1652\ffmpeg\ffmpeg.exe",
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _probe_video_params(ffmpeg_bin: str, video_path: str) -> Dict[str, Any]:
+    params: Dict[str, Any] = {
+        "width": 1080,
+        "height": 1440,
+        "fps": "30",
+        "tbn": "15360",
+        "profile": "high",
+        "has_audio": False,
+        "sample_rate": "44100",
+        "channels": 2,
+        "channel_layout": "stereo",
+    }
+    try:
+        res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-i", video_path],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        info = res.stderr or ""
+        vm = re.search(r"Stream #.*Video:\s*([^,\s]+)(?:\s*\(([^)]+)\))?.*?(\d{2,5})x(\d{2,5})", info)
+        if vm:
+            prof = (vm.group(2) or "").strip().lower()
+            if prof in ("baseline", "main", "high"):
+                params["profile"] = prof
+            w, h = int(vm.group(3)), int(vm.group(4))
+            if w > 0 and h > 0:
+                params["width"] = w - (w % 2)
+                params["height"] = h - (h % 2)
+            fps_m = re.search(r"(\d+(?:\.\d+)?)\s*fps", info)
+            if fps_m:
+                params["fps"] = fps_m.group(1)
+            tbn_m = re.search(r"(\d+)\s*tbn", info)
+            if tbn_m and int(tbn_m.group(1)) > 0:
+                params["tbn"] = tbn_m.group(1)
+        am = re.search(r"Stream #.*Audio:\s*.*?(\d{4,6})\s*Hz,\s*([^,\s]+)", info)
+        if am:
+            params["has_audio"] = True
+            params["sample_rate"] = am.group(1)
+            ch_txt = am.group(2).strip().lower()
+            if ch_txt == "mono":
+                params["channels"] = 1
+                params["channel_layout"] = "mono"
+            else:
+                params["channels"] = 2
+                params["channel_layout"] = "stereo"
+    except Exception:
+        pass
+    return params
+
+
+def _prune_video_cover_cache() -> None:
+    try:
+        if not os.path.isdir(_VIDEO_COVER_CACHE_DIR):
+            return
+        files = []
+        for entry in os.scandir(_VIDEO_COVER_CACHE_DIR):
+            if entry.is_file() and entry.name.lower().endswith(".mp4"):
+                try:
+                    files.append((entry.stat().st_mtime, entry.path))
+                except OSError:
+                    continue
+        if len(files) <= _VIDEO_COVER_CACHE_MAX_FILES:
+            return
+        files.sort(reverse=True)
+        for _, old_path in files[_VIDEO_COVER_CACHE_MAX_FILES:]:
+            try:
+                os.remove(old_path)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _build_cover_prepended_video(video_path: str, cover_path: str, work_id: str) -> Tuple[str, bool]:
+    """Prepend a 0.1s cover still as frame 1 without re-encoding the main video body.
+
+    Returns `(path_to_serve, injected_bool)`. Any failure falls back to raw `video_path`.
+    """
+    try:
+        v_st = os.stat(video_path)
+        c_st = os.stat(cover_path)
+        raw_key = f"{work_id}|{getattr(v_st, 'st_mtime_ns', int(v_st.st_mtime * 1e9))}|{v_st.st_size}|{os.path.basename(cover_path)}|{getattr(c_st, 'st_mtime_ns', int(c_st.st_mtime * 1e9))}|{c_st.st_size}|v1"
+        digest = hashlib.sha256(raw_key.encode("utf-8", errors="replace")).hexdigest()[:20]
+        os.makedirs(_VIDEO_COVER_CACHE_DIR, exist_ok=True)
+        cached_path = os.path.join(_VIDEO_COVER_CACHE_DIR, f"{digest}.mp4")
+        with _COVER_PREP_LOCKS_GUARD:
+            key_lock = _COVER_PREP_LOCKS.setdefault(digest, threading.Lock())
+        with key_lock:
+            if os.path.isfile(cached_path) and os.path.getsize(cached_path) > 0:
+                try:
+                    os.utime(cached_path, None)
+                except OSError:
+                    pass
+                return cached_path, True
+
+            ffmpeg_bin = _find_ffmpeg_bin()
+            if not ffmpeg_bin:
+                return video_path, False
+
+            meta = _probe_video_params(ffmpeg_bin, video_path)
+            w, h = meta["width"], meta["height"]
+            fps = meta["fps"]
+            tbn = meta["tbn"]
+            profile = meta["profile"]
+            with tempfile.TemporaryDirectory(prefix="dsh_cov_") as td:
+                head_mp4 = os.path.join(td, "head.mp4")
+                list_txt = os.path.join(td, "list.txt")
+                tmp_out = os.path.join(td, "out.mp4")
+                cmd_head = [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-loop", "1", "-framerate", str(fps), "-t", "0.1", "-i", cover_path,
+                ]
+                if meta["has_audio"]:
+                    cmd_head += [
+                        "-f", "lavfi", "-t", "0.1",
+                        "-i", f"anullsrc=channel_layout={meta['channel_layout']}:sample_rate={meta['sample_rate']}",
+                    ]
+                cmd_head += [
+                    "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-profile:v", profile, "-level:v", "4.0",
+                    "-video_track_timescale", str(tbn), "-pix_fmt", "yuv420p", "-r", str(fps),
+                ]
+                if meta["has_audio"]:
+                    cmd_head += [
+                        "-c:a", "aac", "-ar", str(meta["sample_rate"]),
+                        "-ac", str(meta["channels"]), "-b:a", "192k",
+                    ]
+                cmd_head += ["-shortest", head_mp4]
+
+                r1 = subprocess.run(cmd_head, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+                if r1.returncode != 0 or not os.path.isfile(head_mp4) or os.path.getsize(head_mp4) == 0:
+                    print(f"[video-cover] head encode failed: {r1.stderr.strip()[:240]}")
+                    return video_path, False
+
+                def _ff_escape(p: str) -> str:
+                    return p.replace("\\", "/").replace("'", "'\\''")
+
+                with open(list_txt, "w", encoding="utf-8") as lf:
+                    lf.write(f"file '{_ff_escape(head_mp4)}'\n")
+                    lf.write(f"file '{_ff_escape(video_path)}'\n")
+
+                r2 = subprocess.run(
+                    [
+                        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "concat", "-safe", "0", "-i", list_txt,
+                        "-c", "copy", "-movflags", "+faststart", tmp_out,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=25,
+                )
+                if r2.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) <= v_st.st_size * 0.5:
+                    print(f"[video-cover] concat failed: {r2.stderr.strip()[:240]}")
+                    return video_path, False
+
+                part_target = cached_path + f".part.{os.getpid()}.{threading.get_ident()}"
+                shutil.copyfile(tmp_out, part_target)
+                os.replace(part_target, cached_path)
+            _prune_video_cover_cache()
+            return cached_path, True
+    except Exception as exc:
+        print(f"[video-cover] fallback to raw video: {exc}")
+        return video_path, False
+
+
 def _normalize_ai_clip_mp4(raw_mp4: Path, out_mp4: Path, target_duration: float = 2.2) -> Path:
     ffmpeg_bin = motion_photo.find_ffmpeg() if motion_photo else shutil.which("ffmpeg")
     if not ffmpeg_bin:
@@ -7557,6 +7751,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
 
         if path == "/api/online/video":
             work_id = query.get("id", [""])[0]
+            cover_name = (query.get("cover", [""])[0] or "").strip()
             work = self.scanner.get_work(work_id) if work_id else None
             name = work.get("videoFilename") if work else None
             if not name:
@@ -7568,8 +7763,26 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     os.path.relpath(video_path, self.scanner.root), frozenset({".mp4"}))):
                 self.send_error(404, "Video not found")
                 return
+            cover_injected = False
+            serve_path = video_path
+            if cover_name:
+                valid_cover = (
+                    os.path.basename(cover_name) == cover_name
+                    and ".." not in cover_name
+                    and not any(ch in cover_name for ch in ("/", "\\", ":", "\0"))
+                    and cover_name.lower().endswith(_VIDEO_COVER_EXTS)
+                )
+                if valid_cover:
+                    cover_path = os.path.join(work["path"], cover_name)
+                    if (
+                        os.path.isfile(cover_path)
+                        and not os.path.islink(cover_path)
+                        and (not generic or self.scanner._generic_file_path(
+                            os.path.relpath(cover_path, self.scanner.root), frozenset(_VIDEO_COVER_EXTS)))
+                    ):
+                        serve_path, cover_injected = _build_cover_prepended_video(video_path, cover_path, work_id)
             try:
-                stream = open(video_path, "rb")
+                stream = open(serve_path, "rb")
             except OSError:
                 self.send_error(404, "Video not found")
                 return
@@ -7626,6 +7839,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.send_response(206 if is_partial else 200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-Video-Cover-Injected", "1" if cover_injected else "0")
                 self.send_header("ETag", etag)
                 self.send_header("Last-Modified", last_mod)
                 if is_partial:

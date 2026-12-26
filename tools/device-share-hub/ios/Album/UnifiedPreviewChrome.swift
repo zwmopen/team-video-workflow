@@ -270,6 +270,15 @@ final class UnifiedPreviewChrome: NSObject {
         onLiveStop?()
     }
 
+    func setShareTitle(_ title: String) {
+        shareBtn.setTitle(title, for: .normal)
+        shareBtn.accessibilityLabel = title
+    }
+
+    func setLiveControlsVisible(_ visible: Bool) {
+        liveBtn.isHidden = !visible
+    }
+
     @objc private func handleLiveTick() {
         let dur = max(1.0, AutoLivePreferences.motionDuration)
         let elapsed = CACurrentMediaTime() - liveAnimStart

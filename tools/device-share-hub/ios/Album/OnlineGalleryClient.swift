@@ -2420,10 +2420,18 @@ public final class OnlineGalleryClient {
         task.resumeGalleryDirect()
     }
 
-    public func downloadWorkVideo(entry: OnlineWorkEntry, completion: @escaping (Result<URL, Error>) -> Void) {
+    public func downloadWorkVideo(entry: OnlineWorkEntry, coverFilename: String? = nil, completion: @escaping (Result<URL, Error>) -> Void) {
         let filename = entry.videoFilename
         var components = URLComponents(string: "\(resolveBaseUrl())/api/online/video")
-        components?.queryItems = [URLQueryItem(name: "id", value: entry.id)]
+        var items = [URLQueryItem(name: "id", value: entry.id)]
+        if let rawCover = coverFilename?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCover.isEmpty {
+            let lc = rawCover.lowercased()
+            if !rawCover.contains(".."), !rawCover.contains("/"), !rawCover.contains("\\"), !rawCover.contains(":"),
+               (lc.hasSuffix(".png") || lc.hasSuffix(".jpg") || lc.hasSuffix(".jpeg") || lc.hasSuffix(".webp")) {
+                items.append(URLQueryItem(name: "cover", value: rawCover))
+            }
+        }
+        components?.queryItems = items
         guard let url = components?.url,
               filename.lowercased().hasSuffix(".mp4"),
               !filename.contains("/"), !filename.contains("\\") else {

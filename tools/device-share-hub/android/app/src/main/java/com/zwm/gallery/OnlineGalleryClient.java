@@ -2640,6 +2640,10 @@ public final class OnlineGalleryClient {
     }
 
     public void downloadWorkVideo(String workId, String filename, Callback<java.io.File> callback) {
+        downloadWorkVideo(workId, filename, null, callback);
+    }
+
+    public void downloadWorkVideo(String workId, String filename, String coverFilename, Callback<java.io.File> callback) {
         executor.execute(() -> {
             try {
                 if (workId.isEmpty() || workId.contains("..") || workId.contains("/") || workId.contains("\\")
@@ -2647,16 +2651,37 @@ public final class OnlineGalleryClient {
                         || !filename.toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) {
                     throw new java.io.IOException("视频文件名无效");
                 }
+                String safeCover = "";
+                if (coverFilename != null && !coverFilename.trim().isEmpty()) {
+                    String c = coverFilename.trim();
+                    String lc = c.toLowerCase(java.util.Locale.ROOT);
+                    if (!c.contains("..") && !c.contains("/") && !c.contains("\\") && !c.contains(":")
+                            && (lc.endsWith(".png") || lc.endsWith(".jpg") || lc.endsWith(".jpeg") || lc.endsWith(".webp"))) {
+                        safeCover = c;
+                    }
+                }
                 java.io.File dir = new java.io.File(context.getFilesDir(), "work-library/online/" + workId);
                 if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
                     throw new java.io.IOException("无法创建视频缓存目录");
                 }
-                URL url = new URL(resolveBaseUrl() + "/api/online/video?id=" + URLEncoder.encode(workId, "UTF-8"));
+                String urlStr = resolveBaseUrl() + "/api/online/video?id=" + URLEncoder.encode(workId, "UTF-8");
+                String localName = filename;
+                if (!safeCover.isEmpty()) {
+                    urlStr += "&cover=" + URLEncoder.encode(safeCover, "UTF-8");
+                    java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                    byte[] h = md.digest(safeCover.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    StringBuilder hex = new StringBuilder();
+                    for (int i = 0; i < 4 && i < h.length; i++) {
+                        hex.append(String.format(java.util.Locale.ROOT, "%02x", h[i] & 0xff));
+                    }
+                    localName = "cov_" + hex + "_" + filename;
+                }
+                URL url = new URL(urlStr);
                 HttpURLConnection conn = openGalleryRead(url);
                 conn.setConnectTimeout(TIMEOUT_MS);
-                conn.setReadTimeout(TIMEOUT_MS * 3);
+                conn.setReadTimeout(Math.max(TIMEOUT_MS * 3, 45000));
                 java.io.File temporary = null;
-                java.io.File file = new java.io.File(dir, filename);
+                java.io.File file = new java.io.File(dir, localName);
                 try {
                     if (conn.getResponseCode() != 200 || !"video/mp4".equals(conn.getContentType())) {
                         throw new java.io.IOException("电脑未返回视频");
