@@ -122,8 +122,15 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         return (saved?.isEmpty == false) ? saved! : LibraryViewController.defaultSortKey
     }()
 
-    // MARK: - 多选标签筛选（季节标签：春季/夏季/秋季/冬季/四季通用 + 流量标签：精准流量团建/泛流量游戏攻略）
+    // MARK: - 通用多维筛选 + 分一级目录独立记忆（对齐 Android OnlineFilterState.java）
     private let onlineFilterButton = UIButton(type: .system)
+    private var onlineFilterMemory = OnlineFilterMemoryStore.loadFromDefaults()
+    private var lastFilterOptions: OnlineFilterOptionsResult?
+    private let activeFilterChipsContainer = UIView()
+    private let activeFilterChipsScroll = UIScrollView()
+    private let activeFilterChipsStack = UIStackView()
+    private var activeFilterChipsTopConstraint: NSLayoutConstraint!
+    private var activeFilterChipsHeightConstraint: NSLayoutConstraint!
     private static let filterSeasonsDefaultsKey = "online_filter_seasons"
     private static let filterFlowTypesDefaultsKey = "online_filter_flow_types"
     static let allSeasonOptions = ["春季", "夏季", "秋季", "冬季", "四季通用"]
@@ -136,6 +143,34 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let arr = UserDefaults.standard.stringArray(forKey: LibraryViewController.filterFlowTypesDefaultsKey) ?? []
         return Set(arr)
     }()
+
+    private func currentOnlineFilterState() -> OnlineCategoryFilterState {
+        return onlineFilterMemory.state(for: selectedOnlineCategory)
+    }
+
+    private func migrateLegacyOnlineFiltersIfNeeded() {
+        guard UserDefaults.standard.data(forKey: OnlineFilterMemoryStore.defaultsKey) == nil else { return }
+        guard !selectedSeasons.isEmpty || !selectedFlowTypes.isEmpty else { return }
+        var slot = onlineFilterMemory.state(for: "全部")
+        slot.seasons = selectedSeasons
+        slot.flowTypes = selectedFlowTypes
+        onlineFilterMemory.setState(slot, for: "全部")
+        onlineFilterMemory.saveToDefaults()
+    }
+
+    private func saveCurrentOnlineFilterState(_ state: OnlineCategoryFilterState) {
+        onlineFilterMemory.setState(state, for: selectedOnlineCategory)
+        if state.autoMemory {
+            onlineFilterMemory.saveToDefaults()
+        } else {
+            let persisted = OnlineFilterMemoryStore.loadFromDefaults()
+            var clean = OnlineCategoryFilterState()
+            clean.autoMemory = false
+            clean.sortMode = state.sortMode
+            persisted.setState(clean, for: selectedOnlineCategory)
+            persisted.saveToDefaults()
+        }
+    }
 
     // MARK: - 视图模式切换与电脑端实时联动（图标 grid / 列表 list / 对比 compare）
     enum GalleryViewMode: String {
@@ -224,9 +259,11 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if cleanCat == "游戏" || cleanCat == "团建游戏" || catKey.contains("游戏") {
-            return work.destination.contains("游戏")
+            return work.destination.contains("游戏") || work.categoryRaw.contains("游戏")
         } else {
-            return catKey == work.destination || (!cleanCat.isEmpty && cleanCat == work.destination)
+            return catKey == work.destination
+                || catKey == work.categoryRaw
+                || (!cleanCat.isEmpty && (cleanCat == work.destination || cleanCat == work.categoryRaw))
         }
     }
 
@@ -235,23 +272,22 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         if selectedOnlineCategory != "全部" {
             base = base.filter { matchesOnlineCategory(work: $0, catKey: selectedOnlineCategory) }
         }
-        if !selectedSeasons.isEmpty {
-            base = base.filter { w in
-                selectedSeasons.contains(w.season) || selectedSeasons.contains(where: { w.season.contains($0) })
-            }
-        }
-        if !selectedFlowTypes.isEmpty {
-            base = base.filter { selectedFlowTypes.contains($0.flowType) }
+        let filterState = currentOnlineFilterState()
+        if filterState.activeCount > 0 {
+            base = base.filter { filterState.matches(work: $0) }
         }
         guard !searchQuery.isEmpty else { return base }
-        // ⚠️ OnlineWorkEntry 没有 `name` 成员（只有 title / destination）——
-        // 上一版写成 entry.name，CI 直接编译失败。destination 对应本地的「合集名」。
         return base.filter { entry in
             entry.title.localizedCaseInsensitiveContains(searchQuery)
                 || entry.destination.localizedCaseInsensitiveContains(searchQuery)
+                || entry.categoryRaw.localizedCaseInsensitiveContains(searchQuery)
+                || entry.subCategory.localizedCaseInsensitiveContains(searchQuery)
+                || entry.thirdCategory.localizedCaseInsensitiveContains(searchQuery)
+                || entry.month.localizedCaseInsensitiveContains(searchQuery)
                 || entry.season.localizedCaseInsensitiveContains(searchQuery)
                 || entry.flowType.localizedCaseInsensitiveContains(searchQuery)
                 || entry.tags.contains(where: { $0.localizedCaseInsensitiveContains(searchQuery) })
+                || entry.facets.values.contains(where: { vals in vals.contains(where: { $0.localizedCaseInsensitiveContains(searchQuery) }) })
         }
     }
 
@@ -303,10 +339,22 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             self.applyViewMode(remoteMode, syncToServer: false, remoteSource: state.updatedBy)
         }
 
+        migrateLegacyOnlineFiltersIfNeeded()
         if activeSourceTab == .phoneGallery {
             applyPhoneGallerySurface(true)
             phoneGalleryVC.onShown()
         } else if isOnlineMode {
+            var slot = currentOnlineFilterState()
+            if !slot.autoMemory {
+                slot.clearFilters()
+                onlineFilterMemory.setState(slot, for: selectedOnlineCategory)
+            }
+            if !slot.sortMode.isEmpty {
+                currentSortKey = slot.sortMode
+                updateSortButtonStyle()
+            }
+            updateFilterButtonStyle()
+            updateActiveFilterChipsBar()
             applyPhoneGallerySurface(false)
             // 【体感加速】先读本地快照进内存（几十毫秒级），再后台拉最新；
             // 最新列表请求统一由 viewWillAppear 发起，避免首屏重复请求。
@@ -612,11 +660,15 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         onlineFilterButton.isHidden = galleryActive
         onlineSortButton.isHidden = galleryActive
         if galleryActive {
+            activeFilterChipsContainer.isHidden = true
+            activeFilterChipsHeightConstraint?.constant = 0
+            activeFilterChipsTopConstraint?.constant = 0
             setWorkHeaderCollapsed(false, animated: false)
             collectionView.isHidden = true
             emptyStack.isHidden = true
             view.bringSubviewToFront(phoneGalleryVC.view)
         } else {
+            updateActiveFilterChipsBar()
             updateLiveStatusButton()
         }
     }
@@ -639,6 +691,16 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
         switch tab {
         case .online:
+            var slot = currentOnlineFilterState()
+            if !slot.autoMemory {
+                slot.clearFilters()
+                onlineFilterMemory.setState(slot, for: selectedOnlineCategory)
+            }
+            if !slot.sortMode.isEmpty {
+                currentSortKey = slot.sortMode
+            }
+            updateSortButtonStyle()
+            updateFilterButtonStyle()
             applyPhoneGallerySurface(false)
             primeOnlineDataFromSnapshot()
             onlineStatusOverride = "◌ 正在连接电脑"
@@ -868,6 +930,20 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             let denied = state == "○ 设备未授权" || state == "○ 设备已被禁用"
             onlineStatusLabel.isUserInteractionEnabled = denied
             onlineStatusLabel.accessibilityTraits = denied ? .button : .staticText
+            let hasFilter = currentOnlineFilterState().activeCount > 0
+                || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !denied && state.hasPrefix("●") && hasFilter {
+                let activeWorks = OnlineWorkLifecycle.filterActiveOnlineWorks(works: onlineWorks)
+                let catTotal = selectedOnlineCategory == "全部"
+                    ? activeWorks.count
+                    : activeWorks.filter { matchesOnlineCategory(work: $0, catKey: selectedOnlineCategory) }.count
+                if catTotal > 0 {
+                    let hitCount = filteredOnlineWorks.count
+                    onlineStatusLabel.text = "● 命中 \(hitCount) / \(catTotal) 套"
+                    onlineStatusLabel.textColor = AppColors.brandLightText
+                    return
+                }
+            }
             onlineStatusLabel.text = denied ? "\(state) · 查看" : state
             onlineStatusLabel.textColor = state.hasPrefix("●") ? AppColors.brandLightText : AppColors.secondaryText
         } else {
@@ -988,6 +1064,18 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             selectedOnlineCategory = sender.folderKey
             incrementOnlineCategoryUsage(key: sender.folderKey)
             resetOnlinePaging()
+            var slot = onlineFilterMemory.state(for: selectedOnlineCategory)
+            if !slot.autoMemory {
+                slot.clearFilters()
+                onlineFilterMemory.setState(slot, for: selectedOnlineCategory)
+            }
+            if !slot.sortMode.isEmpty && slot.sortMode != currentSortKey {
+                currentSortKey = slot.sortMode
+                sortOnlineWorksLocally(&onlineWorks, sortKey: currentSortKey)
+            }
+            updateFilterButtonStyle()
+            updateSortButtonStyle()
+            updateActiveFilterChipsBar()
             let pinnedList = getPinnedOnlineCategories()
             for (key, btn) in filterButtons {
                 let isPin = pinnedList.contains(key)
@@ -1067,7 +1155,26 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
         searchTopConstraint = searchRowContainer.topAnchor.constraint(equalTo: filterContainerView.bottomAnchor, constant: 2)
         searchHeightConstraint = searchRowContainer.heightAnchor.constraint(equalToConstant: 40)
-        collectionTopConstraint = collectionView.topAnchor.constraint(equalTo: searchRowContainer.bottomAnchor, constant: 4)
+
+        activeFilterChipsContainer.translatesAutoresizingMaskIntoConstraints = false
+        activeFilterChipsContainer.clipsToBounds = true
+        activeFilterChipsContainer.isHidden = true
+        view.addSubview(activeFilterChipsContainer)
+
+        activeFilterChipsScroll.translatesAutoresizingMaskIntoConstraints = false
+        activeFilterChipsScroll.showsHorizontalScrollIndicator = false
+        activeFilterChipsScroll.alwaysBounceHorizontal = false
+        activeFilterChipsContainer.addSubview(activeFilterChipsScroll)
+
+        activeFilterChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        activeFilterChipsStack.axis = .horizontal
+        activeFilterChipsStack.spacing = 6
+        activeFilterChipsStack.alignment = .center
+        activeFilterChipsScroll.addSubview(activeFilterChipsStack)
+
+        activeFilterChipsTopConstraint = activeFilterChipsContainer.topAnchor.constraint(equalTo: searchRowContainer.bottomAnchor, constant: 0)
+        activeFilterChipsHeightConstraint = activeFilterChipsContainer.heightAnchor.constraint(equalToConstant: 0)
+        collectionTopConstraint = collectionView.topAnchor.constraint(equalTo: activeFilterChipsContainer.bottomAnchor, constant: 4)
 
         NSLayoutConstraint.activate([
             searchRowContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -1096,6 +1203,22 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             onlineSortButton.widthAnchor.constraint(equalToConstant: 48),
             onlineSortButton.heightAnchor.constraint(equalToConstant: 30),
 
+            activeFilterChipsContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            activeFilterChipsContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            activeFilterChipsTopConstraint,
+            activeFilterChipsHeightConstraint,
+
+            activeFilterChipsScroll.leadingAnchor.constraint(equalTo: activeFilterChipsContainer.leadingAnchor),
+            activeFilterChipsScroll.trailingAnchor.constraint(equalTo: activeFilterChipsContainer.trailingAnchor),
+            activeFilterChipsScroll.topAnchor.constraint(equalTo: activeFilterChipsContainer.topAnchor),
+            activeFilterChipsScroll.bottomAnchor.constraint(equalTo: activeFilterChipsContainer.bottomAnchor),
+
+            activeFilterChipsStack.leadingAnchor.constraint(equalTo: activeFilterChipsScroll.leadingAnchor, constant: 12),
+            activeFilterChipsStack.trailingAnchor.constraint(equalTo: activeFilterChipsScroll.trailingAnchor, constant: -12),
+            activeFilterChipsStack.topAnchor.constraint(equalTo: activeFilterChipsScroll.topAnchor),
+            activeFilterChipsStack.bottomAnchor.constraint(equalTo: activeFilterChipsScroll.bottomAnchor),
+            activeFilterChipsStack.heightAnchor.constraint(equalTo: activeFilterChipsScroll.heightAnchor),
+
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionTopConstraint,
@@ -1110,18 +1233,23 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         }
         guard isWorkHeaderCollapsed != want else { return }
         isWorkHeaderCollapsed = want
+        let hasChips = isOnlineMode && !currentOnlineFilterState().activeChips().isEmpty
         filterTopConstraint.constant = want ? 0 : 6
         filterHeightConstraint.constant = want ? 0 : 36
         searchTopConstraint.constant = want ? 0 : 2
         searchHeightConstraint.constant = want ? 0 : 40
+        activeFilterChipsTopConstraint.constant = (want || !hasChips) ? 0 : 2
+        activeFilterChipsHeightConstraint.constant = (want || !hasChips) ? 0 : 34
         collectionTopConstraint.constant = want ? 2 : 4
 
         let applyAlpha = {
             let a: CGFloat = want ? 0 : 1
             self.filterContainerView.alpha = a
             self.searchRowContainer.alpha = a
+            self.activeFilterChipsContainer.alpha = hasChips ? a : 0
             self.filterContainerView.isUserInteractionEnabled = !want
             self.searchRowContainer.isUserInteractionEnabled = !want
+            self.activeFilterChipsContainer.isUserInteractionEnabled = hasChips && !want
         }
         if animated {
             isAnimatingWorkHeader = true
@@ -1244,10 +1372,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         }
     }
 
-    // MARK: - 多选标签筛选（季节标签 + 流量标签）
+    // MARK: - 通用多维筛选条 + 独立记忆面板
 
     private func updateFilterButtonStyle() {
-        let activeCount = selectedSeasons.count + selectedFlowTypes.count
+        let activeCount = isOnlineMode ? currentOnlineFilterState().activeCount : (selectedSeasons.count + selectedFlowTypes.count)
         let primaryGreen = AppColors.brandLightText
         let lightGreenBg = AppColors.brandLightBg
         if activeCount > 0 {
@@ -1259,6 +1387,84 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             onlineFilterButton.backgroundColor = lightGreenBg
             onlineFilterButton.setTitleColor(primaryGreen, for: .normal)
         }
+    }
+
+    private func updateActiveFilterChipsBar() {
+        guard isViewLoaded else { return }
+        for sub in activeFilterChipsStack.arrangedSubviews {
+            activeFilterChipsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        guard isOnlineMode, activeSourceTab != .phoneGallery else {
+            activeFilterChipsContainer.isHidden = true
+            activeFilterChipsTopConstraint?.constant = 0
+            activeFilterChipsHeightConstraint?.constant = 0
+            return
+        }
+        var facetLabels: [String: String] = [:]
+        for d in (lastFilterOptions?.facetDefs ?? []) {
+            facetLabels[d.key] = d.label
+        }
+        let chips = currentOnlineFilterState().activeChips(facetLabels: facetLabels)
+        if chips.isEmpty {
+            activeFilterChipsContainer.isHidden = true
+            activeFilterChipsTopConstraint?.constant = 0
+            activeFilterChipsHeightConstraint?.constant = 0
+            return
+        }
+        for chip in chips {
+            let btn = UIButton(type: .system)
+            btn.setTitle("\(chip.label) ×", for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+            btn.setTitleColor(AppColors.brandLightText, for: .normal)
+            btn.backgroundColor = AppColors.brandLightBg
+            btn.layer.cornerRadius = 12
+            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+            btn.accessibilityIdentifier = "\(chip.dim)|\(chip.value)"
+            btn.addTarget(self, action: #selector(removeActiveFilterChipTapped(_:)), for: .touchUpInside)
+            activeFilterChipsStack.addArrangedSubview(btn)
+        }
+        let clearBtn = UIButton(type: .system)
+        clearBtn.setTitle("清空", for: .normal)
+        clearBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        clearBtn.setTitleColor(AppColors.secondaryText, for: .normal)
+        clearBtn.backgroundColor = AppColors.neutralChipBg
+        clearBtn.layer.cornerRadius = 12
+        clearBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        clearBtn.addTarget(self, action: #selector(clearAllOnlineFiltersTapped), for: .touchUpInside)
+        activeFilterChipsStack.addArrangedSubview(clearBtn)
+
+        activeFilterChipsContainer.isHidden = false
+        let collapsed = isWorkHeaderCollapsed
+        activeFilterChipsTopConstraint?.constant = collapsed ? 0 : 2
+        activeFilterChipsHeightConstraint?.constant = collapsed ? 0 : 34
+        activeFilterChipsContainer.alpha = collapsed ? 0 : 1
+        activeFilterChipsContainer.isUserInteractionEnabled = !collapsed
+    }
+
+    @objc private func removeActiveFilterChipTapped(_ sender: UIButton) {
+        guard let raw = sender.accessibilityIdentifier,
+              let sep = raw.firstIndex(of: "|") else { return }
+        let dim = String(raw[..<sep])
+        let value = String(raw[raw.index(after: sep)...])
+        var state = currentOnlineFilterState()
+        state.toggle(dim: dim, value: value)
+        saveCurrentOnlineFilterState(state)
+        updateFilterButtonStyle()
+        updateActiveFilterChipsBar()
+        resetOnlinePaging()
+        renderOnlineUI()
+    }
+
+    @objc private func clearAllOnlineFiltersTapped() {
+        var state = currentOnlineFilterState()
+        state.clearFilters()
+        saveCurrentOnlineFilterState(state)
+        updateFilterButtonStyle()
+        updateActiveFilterChipsBar()
+        resetOnlinePaging()
+        renderOnlineUI()
+        showToast("已清空当前分类的筛选条件")
     }
 
     private func updateSortButtonStyle() {
@@ -1276,21 +1482,46 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func onlineTagFilterButtonTapped(_ sender: UIButton) {
-        let activeWorks = OnlineWorkLifecycle.filterActiveOnlineWorks(works: onlineWorks)
+        if isOnlineMode {
+            let activeWorks = OnlineWorkLifecycle.filterActiveOnlineWorks(works: onlineWorks)
+            let catWorks: [OnlineWorkEntry]
+            if selectedOnlineCategory == "全部" || selectedOnlineCategory.isEmpty {
+                catWorks = activeWorks
+            } else {
+                catWorks = activeWorks.filter { matchesOnlineCategory(work: $0, catKey: selectedOnlineCategory) }
+            }
+            let sheetVC = OnlineFilterSheetViewController(
+                categoryKey: selectedOnlineCategory,
+                categoryWorks: catWorks,
+                filterOptions: lastFilterOptions,
+                initialState: currentOnlineFilterState()
+            )
+            sheetVC.onApplyState = { [weak self] newState in
+                guard let self = self else { return }
+                self.saveCurrentOnlineFilterState(newState)
+                self.updateFilterButtonStyle()
+                self.updateActiveFilterChipsBar()
+                self.resetOnlinePaging()
+                self.renderOnlineUI()
+                if newState.activeCount == 0 {
+                    self.showToast("已清空当前分类筛选，显示全部作品")
+                } else {
+                    self.showToast("筛选已生效：匹配 \(self.filteredOnlineWorks.count) 套作品")
+                }
+            }
+            sheetVC.modalPresentationStyle = .overFullScreen
+            sheetVC.modalTransitionStyle = .crossDissolve
+            present(sheetVC, animated: true)
+            return
+        }
+
         var seasonCounts: [String: Int] = [:]
         var flowCounts: [String: Int] = [:]
-        if isOnlineMode {
-            for w in activeWorks {
-                seasonCounts[w.season, default: 0] += 1
-                flowCounts[w.flowType, default: 0] += 1
-            }
-        } else {
-            for w in library.works {
-                let s = Self.inferLocalWorkSeason("\(w.name) \(w.folderName)")
-                let f = Self.inferLocalWorkFlowType("\(w.name) \(w.folderName)")
-                seasonCounts[s, default: 0] += 1
-                flowCounts[f, default: 0] += 1
-            }
+        for w in library.works {
+            let s = Self.inferLocalWorkSeason("\(w.name) \(w.folderName)")
+            let f = Self.inferLocalWorkFlowType("\(w.name) \(w.folderName)")
+            seasonCounts[s, default: 0] += 1
+            flowCounts[f, default: 0] += 1
         }
 
         let sheetVC = OnlineFilterSheetViewController(
@@ -1309,17 +1540,12 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             UserDefaults.standard.set(Array(newFlows), forKey: Self.filterFlowTypesDefaultsKey)
             self.updateFilterButtonStyle()
             self.resetOnlinePaging()
-            if self.isOnlineMode {
-                self.renderOnlineUI()
-            } else {
-                self.render()
-            }
+            self.render()
             let totalSelected = newSeasons.count + newFlows.count
             if totalSelected == 0 {
                 self.showToast("已重置标签筛选，显示全部作品")
             } else {
-                let count = self.isOnlineMode ? self.filteredOnlineWorks.count : self.filteredWorks.count
-                self.showToast("筛选已生效：匹配 \(count) 套作品")
+                self.showToast("筛选已生效：匹配 \(self.filteredWorks.count) 套作品")
             }
         }
         sheetVC.modalPresentationStyle = .overFullScreen
@@ -1402,6 +1628,12 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     private func applySortKey(_ key: String) {
         currentSortKey = key
         UserDefaults.standard.set(key, forKey: LibraryViewController.sortDefaultsKey)
+        if isOnlineMode {
+            var slot = onlineFilterMemory.state(for: selectedOnlineCategory)
+            slot.sortMode = key
+            onlineFilterMemory.setState(slot, for: selectedOnlineCategory)
+            onlineFilterMemory.saveToDefaults()
+        }
         updateSortButtonStyle()
         if isOnlineMode {
             sortOnlineWorksLocally(&onlineWorks, sortKey: key)
@@ -1554,6 +1786,10 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 if !cats.isEmpty { self.onlineCategories = cats }
             }
         }
+        if let filterData = OnlineListCache.loadFilterOptions(),
+           let decodedOpts = try? JSONDecoder().decode(OnlineFilterOptionsResult.self, from: filterData) {
+            self.lastFilterOptions = decodedOpts
+        }
         self.renderOnlineUI()
     }
 
@@ -1582,6 +1818,15 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                 self.onlineCategories = categories.categories
                 self.onlineStages = categories.stages
                 self.renderOnlineUI()
+            }
+        }
+        OnlineGalleryClient.shared.fetchFilterOptions { [weak self] result in
+            guard let self = self,
+                  self.isOnlineMode,
+                  self.onlineLoadGeneration == requestGeneration else { return }
+            if case .success(let opts) = result {
+                self.lastFilterOptions = opts
+                self.updateActiveFilterChipsBar()
             }
         }
         OnlineGalleryClient.shared.fetchWorks(sortKey: currentSortKey, refresh: !silent) { [weak self] result in
@@ -1634,8 +1879,16 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
                         sourceImages: w.sourceImages, sourceNames: w.sourceNames,
                         hasSourceCompare: w.hasSourceCompare, maxSimilarity: w.maxSimilarity,
                         similarityTag: w.similarityTag,
+                        pipelineBadge: w.pipelineBadge,
+                        formattedDate: w.formattedDate,
+                        imageCountText: w.imageCountText,
                         videoFilename: w.videoFilename,
-                        livePhotos: w.livePhotos
+                        livePhotos: w.livePhotos,
+                        categoryRaw: w.categoryRaw,
+                        subCategory: w.subCategory,
+                        thirdCategory: w.thirdCategory,
+                        month: w.month,
+                        facets: w.facets
                     )
                     mergedWorks.append(updated)
                 }
@@ -1771,12 +2024,14 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         // after loadOnlineData clears its override and updates onlineWorks.
         updateOnlineStatusHint()
         updateOnlineFilterTitles()
+        updateFilterButtonStyle()
+        updateActiveFilterChipsBar()
         collectionView.reloadData()
         let items = filteredOnlineWorks
         emptyStack.isHidden = !items.isEmpty
         collectionView.isHidden = items.isEmpty
         if items.isEmpty {
-            let hasFilter = !selectedSeasons.isEmpty || !selectedFlowTypes.isEmpty || !searchQuery.isEmpty
+            let hasFilter = currentOnlineFilterState().activeCount > 0 || !searchQuery.isEmpty
             let activeWorks = OnlineWorkLifecycle.filterActiveOnlineWorks(works: onlineWorks)
             let catTotal: Int
             if selectedOnlineCategory == "全部" {
@@ -3060,15 +3315,15 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     @objc private func emptyAction() {
         if isOnlineMode {
-            let hasFilter = !selectedSeasons.isEmpty || !selectedFlowTypes.isEmpty || !searchQuery.isEmpty
+            var slot = currentOnlineFilterState()
+            let hasFilter = slot.activeCount > 0 || !searchQuery.isEmpty
             if hasFilter {
-                selectedSeasons.removeAll()
-                selectedFlowTypes.removeAll()
+                slot.clearFilters()
+                saveCurrentOnlineFilterState(slot)
                 searchQuery = ""
                 workSearchBar.text = ""
-                UserDefaults.standard.set([], forKey: Self.filterSeasonsDefaultsKey)
-                UserDefaults.standard.set([], forKey: Self.filterFlowTypesDefaultsKey)
                 updateFilterButtonStyle()
+                updateActiveFilterChipsBar()
                 resetOnlinePaging()
                 renderOnlineUI()
                 showToast("已清空筛选条件")
@@ -5275,25 +5530,60 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 }
 
-// MARK: - 多选标签筛选半屏面板（季节标签 + 流量标签，支持同时多选，iOS 12+ 全兼容）
+// MARK: - 通用多维筛选半屏面板（支持动态 facetDefs / 目录 / 月份 / 标签搜索 / 独立记忆，iOS 12+ 全兼容）
 
 final class OnlineFilterSheetViewController: UIViewController {
+    // 通用在线模式数据
+    private let isGenericMode: Bool
+    private let categoryKey: String
+    private let categoryWorks: [OnlineWorkEntry]
+    private let filterOptions: OnlineFilterOptionsResult?
+    private var draft: OnlineCategoryFilterState
+    var onApplyState: ((OnlineCategoryFilterState) -> Void)?
+
+    // 本地模式兼容数据
     private let seasonOptions: [String]
     private let flowTypeOptions: [String]
     private let seasonCounts: [String: Int]
     private let flowCounts: [String: Int]
     private var selectedSeasons: Set<String>
     private var selectedFlowTypes: Set<String>
-
     var onApply: ((Set<String>, Set<String>) -> Void)?
 
     private let cardView = UIView()
+    private let tagSearchField = UITextField()
+    private let sectionsScroll = UIScrollView()
+    private let sectionsStack = UIStackView()
+    private let autoMemorySwitch = UISwitch()
+    private let confirmButton = UIButton(type: .system)
+    private var tagSearchQuery: String = ""
+    private var singleSelectDims: Set<String> = []
+
     private var seasonButtons: [String: UIButton] = [:]
     private var flowButtons: [String: UIButton] = [:]
-    private let confirmButton = UIButton(type: .system)
 
     private var primaryGreen: UIColor { AppColors.brandLightText }
     private var lightGreenBg: UIColor { AppColors.brandLightBg }
+
+    init(
+        categoryKey: String,
+        categoryWorks: [OnlineWorkEntry],
+        filterOptions: OnlineFilterOptionsResult?,
+        initialState: OnlineCategoryFilterState
+    ) {
+        self.isGenericMode = true
+        self.categoryKey = categoryKey.isEmpty ? "全部" : categoryKey
+        self.categoryWorks = categoryWorks
+        self.filterOptions = filterOptions
+        self.draft = initialState
+        self.seasonOptions = []
+        self.flowTypeOptions = []
+        self.seasonCounts = [:]
+        self.flowCounts = [:]
+        self.selectedSeasons = []
+        self.selectedFlowTypes = []
+        super.init(nibName: nil, bundle: nil)
+    }
 
     init(
         seasonOptions: [String],
@@ -5303,6 +5593,11 @@ final class OnlineFilterSheetViewController: UIViewController {
         selectedSeasons: Set<String>,
         selectedFlowTypes: Set<String>
     ) {
+        self.isGenericMode = false
+        self.categoryKey = "本地作品"
+        self.categoryWorks = []
+        self.filterOptions = nil
+        self.draft = OnlineCategoryFilterState()
         self.seasonOptions = seasonOptions
         self.flowTypeOptions = flowTypeOptions
         self.seasonCounts = seasonCounts
@@ -5332,7 +5627,474 @@ final class OnlineFilterSheetViewController: UIViewController {
         }
         view.addSubview(cardView)
 
-        // 顶部栏：重置 | 标题 | 关闭
+        if isGenericMode {
+            buildGenericLayout(backdrop: backdrop)
+        } else {
+            buildLegacyLocalLayout(backdrop: backdrop)
+        }
+    }
+
+    private func buildGenericLayout(backdrop: UIView) {
+        let dragHandle = UIView()
+        dragHandle.translatesAutoresizingMaskIntoConstraints = false
+        dragHandle.backgroundColor = AppColors.secondaryText.withAlphaComponent(0.30)
+        dragHandle.layer.cornerRadius = 2
+        cardView.addSubview(dragHandle)
+
+        let resetBtn = UIButton(type: .system)
+        resetBtn.translatesAutoresizingMaskIntoConstraints = false
+        resetBtn.setTitle("重置", for: .normal)
+        resetBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        resetBtn.setTitleColor(.systemRed, for: .normal)
+        resetBtn.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = "筛选 · \(categoryKey)"
+        titleLabel.font = UIFont.boldSystemFont(ofSize: 16)
+        titleLabel.textColor = AppColors.text
+        titleLabel.textAlignment = .center
+
+        let closeBtn = UIButton(type: .system)
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+        closeBtn.setTitle("关闭", for: .normal)
+        closeBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14)
+        closeBtn.setTitleColor(AppColors.secondaryText, for: .normal)
+        closeBtn.addTarget(self, action: #selector(dismissCancel), for: .touchUpInside)
+
+        let headerRow = UIStackView(arrangedSubviews: [resetBtn, titleLabel, closeBtn])
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.distribution = .equalCentering
+        cardView.addSubview(headerRow)
+
+        tagSearchField.translatesAutoresizingMaskIntoConstraints = false
+        tagSearchField.placeholder = "搜索目录、月份或标签…"
+        tagSearchField.font = UIFont.systemFont(ofSize: 13.5)
+        tagSearchField.textColor = AppColors.text
+        tagSearchField.backgroundColor = AppColors.secondaryBackground
+        tagSearchField.layer.cornerRadius = 10
+        tagSearchField.clearButtonMode = .whileEditing
+        tagSearchField.returnKeyType = .done
+        let leftPad = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        tagSearchField.leftView = leftPad
+        tagSearchField.leftViewMode = .always
+        tagSearchField.addTarget(self, action: #selector(tagSearchChanged(_:)), for: .editingChanged)
+        tagSearchField.addTarget(self, action: #selector(dismissKeyboard), for: .editingDidEndOnExit)
+        cardView.addSubview(tagSearchField)
+
+        sectionsScroll.translatesAutoresizingMaskIntoConstraints = false
+        sectionsScroll.alwaysBounceVertical = true
+        sectionsScroll.keyboardDismissMode = .onDrag
+        cardView.addSubview(sectionsScroll)
+
+        sectionsStack.translatesAutoresizingMaskIntoConstraints = false
+        sectionsStack.axis = .vertical
+        sectionsStack.spacing = 14
+        sectionsScroll.addSubview(sectionsStack)
+
+        let footerContainer = UIView()
+        footerContainer.translatesAutoresizingMaskIntoConstraints = false
+        footerContainer.backgroundColor = AppColors.background
+        cardView.addSubview(footerContainer)
+
+        let divider = UIView()
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.backgroundColor = AppColors.secondaryText.withAlphaComponent(0.18)
+        footerContainer.addSubview(divider)
+
+        let memLabel = UILabel()
+        memLabel.translatesAutoresizingMaskIntoConstraints = false
+        memLabel.text = "自动记忆当前一级分类的筛选条件"
+        memLabel.font = UIFont.systemFont(ofSize: 12.5)
+        memLabel.textColor = AppColors.secondaryText
+
+        autoMemorySwitch.translatesAutoresizingMaskIntoConstraints = false
+        autoMemorySwitch.isOn = draft.autoMemory
+        autoMemorySwitch.onTintColor = AppColors.brandSolidBg
+        autoMemorySwitch.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+        autoMemorySwitch.addTarget(self, action: #selector(autoMemoryChanged(_:)), for: .valueChanged)
+
+        let memRow = UIStackView(arrangedSubviews: [memLabel, autoMemorySwitch])
+        memRow.translatesAutoresizingMaskIntoConstraints = false
+        memRow.axis = .horizontal
+        memRow.alignment = .center
+        memRow.distribution = .equalSpacing
+        footerContainer.addSubview(memRow)
+
+        let clearBtn = UIButton(type: .system)
+        clearBtn.translatesAutoresizingMaskIntoConstraints = false
+        clearBtn.setTitle("清空条件", for: .normal)
+        clearBtn.setTitleColor(UIColor.labelCompatible, for: .normal)
+        clearBtn.backgroundColor = AppColors.neutralChipBg
+        clearBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        clearBtn.layer.cornerRadius = 11
+        clearBtn.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+
+        confirmButton.translatesAutoresizingMaskIntoConstraints = false
+        confirmButton.backgroundColor = AppColors.brandSolidBg
+        confirmButton.setTitleColor(.white, for: .normal)
+        confirmButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 15)
+        confirmButton.layer.cornerRadius = 11
+        confirmButton.addTarget(self, action: #selector(confirmTapped), for: .touchUpInside)
+
+        let btnRow = UIStackView(arrangedSubviews: [clearBtn, confirmButton])
+        btnRow.translatesAutoresizingMaskIntoConstraints = false
+        btnRow.axis = .horizontal
+        btnRow.spacing = 10
+        footerContainer.addSubview(btnRow)
+
+        let maxSheetH = min(max(view.bounds.height * 0.82, 360), 660)
+        let cardHeightConstraint = cardView.heightAnchor.constraint(equalToConstant: maxSheetH)
+        cardHeightConstraint.priority = .defaultHigh
+
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: cardView.topAnchor),
+
+            cardView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cardView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            cardView.heightAnchor.constraint(greaterThanOrEqualToConstant: 360),
+            cardView.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.86),
+            cardHeightConstraint,
+
+            dragHandle.centerXAnchor.constraint(equalTo: cardView.centerXAnchor),
+            dragHandle.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
+            dragHandle.widthAnchor.constraint(equalToConstant: 38),
+            dragHandle.heightAnchor.constraint(equalToConstant: 4),
+
+            headerRow.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 18),
+            headerRow.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -18),
+            headerRow.topAnchor.constraint(equalTo: dragHandle.bottomAnchor, constant: 8),
+            headerRow.heightAnchor.constraint(equalToConstant: 32),
+
+            tagSearchField.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
+            tagSearchField.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
+            tagSearchField.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
+            tagSearchField.heightAnchor.constraint(equalToConstant: 36),
+
+            sectionsScroll.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            sectionsScroll.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            sectionsScroll.topAnchor.constraint(equalTo: tagSearchField.bottomAnchor, constant: 10),
+            sectionsScroll.bottomAnchor.constraint(equalTo: footerContainer.topAnchor),
+
+            sectionsStack.leadingAnchor.constraint(equalTo: sectionsScroll.leadingAnchor, constant: 16),
+            sectionsStack.trailingAnchor.constraint(equalTo: sectionsScroll.trailingAnchor, constant: -16),
+            sectionsStack.topAnchor.constraint(equalTo: sectionsScroll.topAnchor, constant: 2),
+            sectionsStack.bottomAnchor.constraint(equalTo: sectionsScroll.bottomAnchor, constant: -16),
+            sectionsStack.widthAnchor.constraint(equalTo: sectionsScroll.widthAnchor, constant: -32),
+
+            footerContainer.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            footerContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            footerContainer.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+
+            divider.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: footerContainer.topAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            memRow.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 16),
+            memRow.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -16),
+            memRow.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8),
+
+            btnRow.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 16),
+            btnRow.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -16),
+            btnRow.topAnchor.constraint(equalTo: memRow.bottomAnchor, constant: 8),
+            btnRow.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            btnRow.heightAnchor.constraint(equalToConstant: 44),
+            clearBtn.widthAnchor.constraint(equalToConstant: 92)
+        ])
+
+        rebuildGenericSections()
+    }
+
+    private func rebuildGenericSections() {
+        singleSelectDims.removeAll()
+        for sub in sectionsStack.arrangedSubviews {
+            sectionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        let q = tagSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // 1. 快捷筛选
+        let quickItems: [(String, String)] = [
+            ("this_month", "本月作品"),
+            ("recent_two_months", "近两个月"),
+            ("unpub", "未发布"),
+            ("clear", "清空全部")
+        ]
+        if q.isEmpty || quickItems.contains(where: { $0.1.lowercased().contains(q) }) {
+            let filteredQuick = q.isEmpty ? quickItems : quickItems.filter { $0.1.lowercased().contains(q) }
+            addSectionHeader(title: "快捷筛选", selectedCount: 0, showBadge: false)
+            let wrap = makeWrapContainer()
+            for item in filteredQuick {
+                let btn = makeFacetPill(title: item.1, isSelected: false)
+                if item.0 != "clear" {
+                    btn.backgroundColor = AppColors.brandLightBg
+                    btn.setTitleColor(AppColors.brandLightText, for: .normal)
+                    btn.layer.borderColor = UIColor.clear.cgColor
+                }
+                btn.accessibilityIdentifier = "quick|\(item.0)"
+                btn.addTarget(self, action: #selector(quickPresetTapped(_:)), for: .touchUpInside)
+                wrap.addSubview(btn)
+            }
+            sectionsStack.addArrangedSubview(wrap)
+        }
+
+        var renderedAny = !q.isEmpty && quickItems.contains(where: { $0.1.lowercased().contains(q) })
+
+        // 2. 二级目录
+        let subs = OnlineFilterHelper.distinctOptions(works: categoryWorks, dim: OnlineCategoryFilterState.dimSub)
+        if !subs.isEmpty {
+            if addFacetSection(title: "二级目录", dim: OnlineCategoryFilterState.dimSub, options: subs, includeAll: true, query: q) {
+                renderedAny = true
+            }
+        }
+
+        // 3. 三级目录
+        let thirds = OnlineFilterHelper.distinctOptions(works: categoryWorks, dim: OnlineCategoryFilterState.dimThird)
+        if !thirds.isEmpty {
+            if addFacetSection(title: "三级目录", dim: OnlineCategoryFilterState.dimThird, options: thirds, includeAll: true, query: q) {
+                renderedAny = true
+            }
+        }
+
+        // 4. 月份（01月–12月 + 未标注）
+        var monthOpts = OnlineCategoryFilterState.allMonths
+        let hasUnlabeledMonth = categoryWorks.contains { OnlineFilterHelper.resolveMonth($0).isEmpty }
+        if hasUnlabeledMonth {
+            monthOpts.append(OnlineCategoryFilterState.unlabeled)
+        }
+        if addFacetSection(title: "月份", dim: OnlineCategoryFilterState.dimMonth, options: monthOpts, includeAll: true, query: q) {
+            renderedAny = true
+        }
+
+        // 5. 动态 facetDefs（来自 _gallery_filter_rules.json）；无则回退季节/流量
+        let facetDefs = filterOptions?.facetDefs ?? []
+        if !facetDefs.isEmpty {
+            for def in facetDefs {
+                let dim = OnlineCategoryFilterState.dimFacetPrefix + def.key
+                if !def.multi { singleSelectDims.insert(dim) }
+                var merged: [String] = []
+                var seen = Set<String>()
+                for o in def.options {
+                    let n = o.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !n.isEmpty && seen.insert(n).inserted { merged.append(n) }
+                }
+                for o in OnlineFilterHelper.distinctOptions(works: categoryWorks, dim: dim) {
+                    if seen.insert(o).inserted { merged.append(o) }
+                }
+                if !merged.isEmpty {
+                    if addFacetSection(title: def.label, dim: dim, options: merged, includeAll: false, query: q) {
+                        renderedAny = true
+                    }
+                }
+            }
+        } else {
+            let seasons = Array(Set(categoryWorks.map { $0.season }.filter { !$0.isEmpty })).sorted()
+            if !seasons.isEmpty {
+                if addFacetSection(title: "季节", dim: OnlineCategoryFilterState.dimSeason, options: seasons, includeAll: false, query: q) {
+                    renderedAny = true
+                }
+            }
+            let flows = Array(Set(categoryWorks.map { $0.flowType }.filter { !$0.isEmpty })).sorted()
+            if !flows.isEmpty {
+                if addFacetSection(title: "流量", dim: OnlineCategoryFilterState.dimFlow, options: flows, includeAll: false, query: q) {
+                    renderedAny = true
+                }
+            }
+        }
+
+        // 6. 发布状态
+        let pubOpts = [OnlineCategoryFilterState.pubUnpublished, OnlineCategoryFilterState.pubPublished]
+        if addFacetSection(title: "发布状态", dim: OnlineCategoryFilterState.dimPub, options: pubOpts, includeAll: true, query: q) {
+            renderedAny = true
+        }
+
+        if !q.isEmpty && !renderedAny {
+            let empty = UILabel()
+            empty.text = "未找到匹配标签"
+            empty.font = UIFont.systemFont(ofSize: 13)
+            empty.textColor = AppColors.secondaryText
+            empty.textAlignment = .center
+            sectionsStack.addArrangedSubview(empty)
+        }
+
+        let hitCount = categoryWorks.filter { draft.matches(work: $0) }.count
+        confirmButton.setTitle("确认筛选（命中 \(hitCount) 套）", for: .normal)
+    }
+
+    private func addSectionHeader(title: String, selectedCount: Int, allowMulti: Bool = true, showBadge: Bool = true) {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.alignment = .center
+        row.distribution = .equalSpacing
+
+        let label = UILabel()
+        label.text = title
+        label.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = AppColors.text
+        row.addArrangedSubview(label)
+
+        if showBadge {
+            let badge = UILabel()
+            badge.text = selectedCount > 0 ? "已选 \(selectedCount) 项" : (allowMulti ? "可多选" : "单选")
+            badge.font = UIFont.systemFont(ofSize: 11.5)
+            badge.textColor = selectedCount > 0 ? AppColors.brandLightText : AppColors.secondaryText
+            row.addArrangedSubview(badge)
+        }
+        sectionsStack.addArrangedSubview(row)
+    }
+
+    @discardableResult
+    private func addFacetSection(title: String, dim: String, options: [String], includeAll: Bool, query: String) -> Bool {
+        let sel = draft.selectedSet(for: dim)
+        let titleMatches = !query.isEmpty && title.lowercased().contains(query)
+        let matchedOpts = (query.isEmpty || titleMatches)
+            ? options
+            : options.filter { $0.lowercased().contains(query) }
+        if !query.isEmpty && matchedOpts.isEmpty {
+            return false
+        }
+
+        // 保持原始稳定顺序（点击后不跳到首位），无搜索时自动隐藏 0 计数未选项，「未标注」置末
+        var countMap: [String: Int] = [:]
+        var visibleOpts: [String] = []
+        for opt in matchedOpts {
+            let cnt = OnlineFilterHelper.countFacet(works: categoryWorks, draft: draft, dim: dim, value: opt)
+            let isSel = sel.contains(opt)
+            countMap[opt] = cnt
+            if !query.isEmpty || cnt > 0 || isSel {
+                visibleOpts.append(opt)
+            }
+        }
+        if visibleOpts.isEmpty && sel.isEmpty {
+            return false
+        }
+        var ordered: [String] = []
+        var hasUnlabeled = false
+        for opt in visibleOpts {
+            if opt == OnlineCategoryFilterState.unlabeled {
+                hasUnlabeled = true
+            } else {
+                ordered.append(opt)
+            }
+        }
+        if hasUnlabeled { ordered.append(OnlineCategoryFilterState.unlabeled) }
+
+        addSectionHeader(title: title, selectedCount: sel.count, allowMulti: !singleSelectDims.contains(dim))
+        let wrap = makeWrapContainer()
+        if includeAll && query.isEmpty {
+            let allBtn = makeFacetPill(title: "全部", isSelected: sel.isEmpty)
+            allBtn.accessibilityIdentifier = "all|\(dim)"
+            allBtn.addTarget(self, action: #selector(facetAllTapped(_:)), for: .touchUpInside)
+            wrap.addSubview(allBtn)
+        }
+        for opt in ordered {
+            let cnt = countMap[opt] ?? 0
+            let isSel = sel.contains(opt)
+            let btn = makeFacetPill(title: opt, count: cnt, isSelected: isSel, isUnlabeled: opt == OnlineCategoryFilterState.unlabeled)
+            btn.accessibilityIdentifier = "opt|\(dim)|\(opt)"
+            btn.addTarget(self, action: #selector(facetOptionTapped(_:)), for: .touchUpInside)
+            if cnt == 0 && !isSel {
+                btn.alpha = 0.45
+            }
+            wrap.addSubview(btn)
+        }
+        sectionsStack.addArrangedSubview(wrap)
+        return true
+    }
+
+    private func makeWrapContainer() -> WrapChipView {
+        let v = WrapChipView()
+        v.translatesAutoresizingMaskIntoConstraints = false
+        return v
+    }
+
+    private func makeFacetPill(title: String, count: Int? = nil, isSelected: Bool, isUnlabeled: Bool = false) -> UIButton {
+        let btn = UIButton(type: .system)
+        if let count = count {
+            let full = "\(title)  \(count)"
+            let attr = NSMutableAttributedString(string: full)
+            let countRange = (full as NSString).range(of: "\(count)", options: .backwards)
+            let titleColor: UIColor = isSelected ? .white : (isUnlabeled ? AppColors.secondaryText : UIColor.labelCompatible)
+            let countColor: UIColor = isSelected ? UIColor.white.withAlphaComponent(0.84) : AppColors.secondaryText
+            attr.addAttributes([.font: UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .regular), .foregroundColor: titleColor], range: NSRange(location: 0, length: (full as NSString).length))
+            attr.addAttributes([.font: UIFont.systemFont(ofSize: 11, weight: .regular), .foregroundColor: countColor], range: countRange)
+            btn.setAttributedTitle(attr, for: .normal)
+        } else {
+            btn.setTitle(title, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .medium)
+            btn.setTitleColor(isSelected ? .white : UIColor.labelCompatible, for: .normal)
+        }
+        btn.layer.cornerRadius = 16
+        btn.layer.borderWidth = 1
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        if isSelected {
+            btn.backgroundColor = AppColors.brandSolidBg
+            if #available(iOS 13.0, *) {
+                btn.layer.borderColor = AppColors.brandSolidBg.resolvedColor(with: traitCollection).cgColor
+            } else {
+                btn.layer.borderColor = AppColors.brandSolidBg.cgColor
+            }
+        } else {
+            btn.backgroundColor = AppColors.secondaryBackground
+            let border = AppColors.secondaryText.withAlphaComponent(isUnlabeled ? 0.18 : 0.24)
+            if #available(iOS 13.0, *) {
+                btn.layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+            } else {
+                btn.layer.borderColor = border.cgColor
+            }
+        }
+        return btn
+    }
+
+    @objc private func tagSearchChanged(_ sender: UITextField) {
+        tagSearchQuery = sender.text ?? ""
+        rebuildGenericSections()
+    }
+
+    @objc private func dismissKeyboard() {
+        tagSearchField.resignFirstResponder()
+    }
+
+    @objc private func autoMemoryChanged(_ sender: UISwitch) {
+        draft.autoMemory = sender.isOn
+    }
+
+    @objc private func quickPresetTapped(_ sender: UIButton) {
+        guard let raw = sender.accessibilityIdentifier, raw.hasPrefix("quick|") else { return }
+        let presetId = String(raw.dropFirst(6))
+        let month = Calendar.current.component(.month, from: Date())
+        draft.applyQuickPreset(presetId, currentMonth: month)
+        rebuildGenericSections()
+    }
+
+    @objc private func facetAllTapped(_ sender: UIButton) {
+        guard let raw = sender.accessibilityIdentifier, raw.hasPrefix("all|") else { return }
+        let dim = String(raw.dropFirst(4))
+        draft.clear(dim: dim)
+        rebuildGenericSections()
+    }
+
+    @objc private func facetOptionTapped(_ sender: UIButton) {
+        guard let raw = sender.accessibilityIdentifier, raw.hasPrefix("opt|") else { return }
+        let rest = raw.dropFirst(4)
+        guard let sep = rest.firstIndex(of: "|") else { return }
+        let dim = String(rest[..<sep])
+        let opt = String(rest[rest.index(after: sep)...])
+        if singleSelectDims.contains(dim) && !draft.selectedSet(for: dim).contains(opt) {
+            draft.clear(dim: dim)
+        }
+        draft.toggle(dim: dim, value: opt)
+        rebuildGenericSections()
+    }
+
+    private func buildLegacyLocalLayout(backdrop: UIView) {
         let resetBtn = UIButton(type: .system)
         resetBtn.translatesAutoresizingMaskIntoConstraints = false
         resetBtn.setTitle("重置清空", for: .normal)
@@ -5361,14 +6123,12 @@ final class OnlineFilterSheetViewController: UIViewController {
         headerRow.distribution = .equalCentering
         cardView.addSubview(headerRow)
 
-        // 季节分栏标题
         let seasonTitle = UILabel()
         seasonTitle.translatesAutoresizingMaskIntoConstraints = false
         seasonTitle.text = "1. 季节标签（可多选，不选默认显示全部季节）"
         seasonTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         seasonTitle.textColor = AppColors.secondaryText
 
-        // 季节按钮两行网格
         let seasonRow1 = UIStackView()
         seasonRow1.axis = .horizontal
         seasonRow1.spacing = 8
@@ -5390,7 +6150,6 @@ final class OnlineFilterSheetViewController: UIViewController {
             }
         }
 
-        // 流量分栏标题
         let flowTitle = UILabel()
         flowTitle.translatesAutoresizingMaskIntoConstraints = false
         flowTitle.text = "2. 流量标签（可多选，不选默认显示全部类型）"
@@ -5492,7 +6251,11 @@ final class OnlineFilterSheetViewController: UIViewController {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if #available(iOS 13.0, *), traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
-            refreshAllPillStyles()
+            if isGenericMode {
+                rebuildGenericSections()
+            } else {
+                refreshAllPillStyles()
+            }
         }
     }
 
@@ -5520,40 +6283,98 @@ final class OnlineFilterSheetViewController: UIViewController {
 
     @objc private func seasonOptionTapped(_ sender: UIButton) {
         guard let key = sender.accessibilityIdentifier else { return }
-        if selectedSeasons.contains(key) {
-            selectedSeasons.remove(key)
-        } else {
-            selectedSeasons.insert(key)
-        }
+        if selectedSeasons.contains(key) { selectedSeasons.remove(key) } else { selectedSeasons.insert(key) }
         refreshAllPillStyles()
     }
 
     @objc private func flowOptionTapped(_ sender: UIButton) {
         guard let key = sender.accessibilityIdentifier else { return }
-        if selectedFlowTypes.contains(key) {
-            selectedFlowTypes.remove(key)
-        } else {
-            selectedFlowTypes.insert(key)
-        }
+        if selectedFlowTypes.contains(key) { selectedFlowTypes.remove(key) } else { selectedFlowTypes.insert(key) }
         refreshAllPillStyles()
     }
 
     @objc private func resetTapped() {
-        selectedSeasons.removeAll()
-        selectedFlowTypes.removeAll()
-        refreshAllPillStyles()
+        if isGenericMode {
+            draft.clearFilters()
+            rebuildGenericSections()
+        } else {
+            selectedSeasons.removeAll()
+            selectedFlowTypes.removeAll()
+            refreshAllPillStyles()
+        }
     }
 
     @objc private func confirmTapped() {
-        let s = selectedSeasons
-        let f = selectedFlowTypes
-        dismiss(animated: true) { [weak self] in
-            self?.onApply?(s, f)
+        if isGenericMode {
+            let finalState = draft
+            dismiss(animated: true) { [weak self] in
+                self?.onApplyState?(finalState)
+            }
+        } else {
+            let s = selectedSeasons
+            let f = selectedFlowTypes
+            dismiss(animated: true) { [weak self] in
+                self?.onApply?(s, f)
+            }
         }
     }
 
     @objc private func dismissCancel() {
         dismiss(animated: true)
+    }
+}
+
+/// 简单自动换行胶囊容器（iOS 12+ UIKit，支持 Auto Layout intrinsicContentSize）。
+private final class WrapChipView: UIView {
+    private let hSpacing: CGFloat = 8
+    private let vSpacing: CGFloat = 8
+    private var lastLayoutWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        guard w > 0 else { return }
+        if abs(w - lastLayoutWidth) > 0.5 {
+            lastLayoutWidth = w
+            invalidateIntrinsicContentSize()
+        }
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let fit = sub.sizeThatFits(CGSize(width: w, height: 40))
+            let cw = min(fit.width, w)
+            let ch = max(fit.height, 30)
+            if x > 0 && x + cw > w {
+                x = 0
+                y += rowH + vSpacing
+                rowH = 0
+            }
+            sub.frame = CGRect(x: x, y: y, width: cw, height: ch)
+            x += cw + hSpacing
+            rowH = max(rowH, ch)
+        }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let w = bounds.width > 0 ? bounds.width : (superview?.bounds.width ?? 320)
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let fit = sub.sizeThatFits(CGSize(width: w, height: 40))
+            let cw = min(fit.width, w)
+            let ch = max(fit.height, 30)
+            if x > 0 && x + cw > w {
+                x = 0
+                y += rowH + vSpacing
+                rowH = 0
+            }
+            x += cw + hSpacing
+            rowH = max(rowH, ch)
+        }
+        let totalH = subviews.isEmpty ? 0 : (y + rowH)
+        return CGSize(width: UIView.noIntrinsicMetric, height: totalH)
     }
 }
 

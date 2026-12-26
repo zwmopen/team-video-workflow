@@ -53,6 +53,12 @@ public final class OnlineWorkEntry {
     public final String season;
     public final String flowType;
     public final List<String> tags;
+    /** Generic multi-level hierarchy & dynamic facet metadata (zero hardcoded business rules). */
+    public String categoryRaw = "";
+    public String subCategory = "";
+    public String thirdCategory = "";
+    public String month = "";
+    public Map<String, List<String>> facets = Collections.emptyMap();
     AlbumWorkLabels workLabels = AlbumWorkLabels.EMPTY;
     public final List<String> sourceImages;
     public final List<String> sourceNames;
@@ -337,6 +343,28 @@ public final class OnlineWorkEntry {
                 pipelineBadge, formattedDate, imageCountText);
         entry.workLabels = new AlbumWorkLabels(json.optJSONObject("workLabels"));
         entry.videoFilename = json.optString("videoFilename", "");
+        entry.categoryRaw = json.optString("categoryRaw", "").trim();
+        entry.subCategory = json.optString("subCategory", "").trim();
+        entry.thirdCategory = json.optString("thirdCategory", "").trim();
+        entry.month = json.optString("month", "").trim();
+        JSONObject facetsObj = json.optJSONObject("facets");
+        if (facetsObj != null && facetsObj.length() > 0) {
+            Map<String, List<String>> facetMap = new LinkedHashMap<>();
+            Iterator<String> fKeys = facetsObj.keys();
+            while (fKeys.hasNext()) {
+                String fk = fKeys.next();
+                JSONArray farr = facetsObj.optJSONArray(fk);
+                List<String> fvals = new ArrayList<>();
+                if (farr != null) {
+                    for (int i = 0; i < farr.length(); i++) {
+                        String fv = farr.optString(i, "").trim();
+                        if (!fv.isEmpty()) fvals.add(fv);
+                    }
+                }
+                facetMap.put(fk, Collections.unmodifiableList(fvals));
+            }
+            entry.facets = Collections.unmodifiableMap(facetMap);
+        }
         JSONObject liveObj = json.optJSONObject("livePhotos");
         if (liveObj != null && liveObj.length() > 0) {
             Map<String, String> liveMap = new LinkedHashMap<>();

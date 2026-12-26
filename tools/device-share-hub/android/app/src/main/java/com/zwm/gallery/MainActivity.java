@@ -245,10 +245,15 @@ public final class MainActivity extends Activity {
     // 视图切换（图标 / 列表 / 对比）
     private Button viewModeButton;
     private String currentViewMode = DEFAULT_ONLINE_VIEW_MODE;
-    // 多选标签筛选（春夏秋冬季节 + 流量场景多选）
+    // 多选标签筛选（通用多维联动 + 分一级目录独立记忆）
     private Button filterButton;
     private final Set<String> selectedSeasons = new HashSet<>();
     private final Set<String> selectedFlowTypes = new HashSet<>();
+    private OnlineFilterState.MemoryStore onlineFilterMemory = new OnlineFilterState.MemoryStore();
+    private OnlineGalleryClient.FilterOptionsResult lastFilterOptions = null;
+    private int lastRenderedOnlineCategoryTotal = 0;
+    private LinearLayout activeFilterBarContainer;
+    private LinearLayout activeFilterChipsRow;
     private int lastThemeMode = -1;
     private int lastThemeStyle = -1;
     private long lastRemoteViewStateUpdatedAt = 0L;
@@ -770,13 +775,31 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams sClearParams = new LinearLayout.LayoutParams(dp(32), dp(32));
         searchBar.addView(clearSearchButton, sClearParams);
 
-        // ---- 恢复保存的多选标签筛选条件（季节 + 场景） ----
+        // ---- 恢复保存的多选标签筛选条件（季节 + 场景 + 分一级目录多维独立记忆） ----
         Set<String> savedSeasons = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getStringSet(PREF_ONLINE_FILTER_SEASONS, null);
         if (savedSeasons != null) selectedSeasons.addAll(savedSeasons);
         Set<String> savedFlows = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getStringSet(PREF_ONLINE_FILTER_FLOWS, null);
         if (savedFlows != null) selectedFlowTypes.addAll(savedFlows);
+        String savedMultiMem = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(OnlineFilterState.PREF_MEMORY_KEY, "");
+        onlineFilterMemory = OnlineFilterState.MemoryStore.fromJson(savedMultiMem);
+        if ((savedMultiMem == null || savedMultiMem.trim().isEmpty())
+                && (!selectedSeasons.isEmpty() || !selectedFlowTypes.isEmpty())) {
+            OnlineFilterState.CategoryFilterState allSlot = onlineFilterMemory.getOrCreate(WorkCategory.ALL);
+            allSlot.seasons.addAll(selectedSeasons);
+            allSlot.flowTypes.addAll(selectedFlowTypes);
+            persistOnlineFilterMemory();
+            selectedSeasons.clear();
+            selectedFlowTypes.clear();
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .remove(PREF_ONLINE_FILTER_SEASONS)
+                    .remove(PREF_ONLINE_FILTER_FLOWS)
+                    .apply();
+        }
+        OnlineFilterState.CategoryFilterState initSlot = onlineFilterMemory.getOrCreate(selectedOnlineCategory);
+        if (!initSlot.autoMemory) initSlot.clearFilters();
 
         // ---- 1. 视图切换按钮（紧凑嵌入式，支持点击与长按滑选） ----
         currentViewMode = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -1019,6 +1042,23 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(36));
         searchParams.setMargins(dp(12), 0, dp(12), dp(6));
         collapsibleHeader.addView(searchBar, searchParams);
+
+        // 主界面已选条件胶囊条（无生效条件时自动隐藏，零占位）
+        activeFilterBarContainer = new LinearLayout(this);
+        activeFilterBarContainer.setOrientation(LinearLayout.HORIZONTAL);
+        activeFilterBarContainer.setGravity(Gravity.CENTER_VERTICAL);
+        activeFilterBarContainer.setVisibility(View.GONE);
+        HorizontalScrollView activeChipsScroll = new HorizontalScrollView(this);
+        activeChipsScroll.setHorizontalScrollBarEnabled(false);
+        activeChipsScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        activeFilterChipsRow = new LinearLayout(this);
+        activeFilterChipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        activeFilterChipsRow.setGravity(Gravity.CENTER_VERTICAL);
+        activeChipsScroll.addView(activeFilterChipsRow, new FrameLayout.LayoutParams(-2, -2));
+        activeFilterBarContainer.addView(activeChipsScroll, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams chipBarParams = new LinearLayout.LayoutParams(-1, -2);
+        chipBarParams.setMargins(dp(12), 0, dp(12), dp(6));
+        collapsibleHeader.addView(activeFilterBarContainer, chipBarParams);
         frozenLayout.addView(collapsibleHeader, new LinearLayout.LayoutParams(-1, -2));
         frozenLayout.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout frame = new FrameLayout(this);
@@ -1689,6 +1729,11 @@ public final class MainActivity extends Activity {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putString(PREF_ONLINE_SORT_KEY, newSortKey)
                 .apply();
+        if (isOnlineMode) {
+            OnlineFilterState.CategoryFilterState slot = onlineFilterMemory.getOrCreate(selectedOnlineCategory);
+            slot.sortMode = newSortKey;
+            persistOnlineFilterMemory();
+        }
         if (sortKeyButton != null) updateSortKeyButtonStyle();
         if (isOnlineMode) {
             sortOnlineWorks(onlineWorks, currentSortKey);
@@ -1775,101 +1820,228 @@ public final class MainActivity extends Activity {
     }
 
     private void styleCompactSearchPill(Button btn, boolean active) {
+        styleCompactSearchPill(btn, active, false);
+    }
+
+    private void styleCompactSearchPill(Button btn, boolean active, boolean primarySolid) {
         btn.setStateListAnimator(null);
         btn.setAllCaps(false);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         btn.setIncludeFontPadding(false);
         btn.setMinHeight(0);
         btn.setMinimumHeight(0);
         btn.setMinWidth(0);
         btn.setMinimumWidth(0);
         btn.setGravity(Gravity.CENTER);
-        btn.setPadding(dp(4), 0, dp(4), 0);
+        btn.setPadding(dp(6), 0, dp(6), 0);
         btn.setElevation(0);
         btn.setSingleLine(true);
-        if (active) {
+        boolean dark = ThemePalette.isDarkMode(this);
+        if (active && primarySolid) {
             btn.setTextColor(Color.WHITE);
             btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             btn.setBackground(round(ThemePalette.getPillSelectedBg(), 8));
+        } else if (active) {
+            btn.setTextColor(ThemePalette.getBrandLightText(this));
+            btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            btn.setBackground(roundWithStroke(
+                    ThemePalette.getBrandLightBg(this), 8,
+                    dark ? Color.argb(95, 62, 207, 142) : Color.argb(75, 15, 135, 88)));
         } else {
-            boolean dark = ThemePalette.isDarkMode(this);
             btn.setTextColor(dark ? Color.rgb(184, 190, 200) : Color.rgb(72, 80, 76));
             btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
             btn.setBackground(roundWithStroke(
-                    dark ? Color.rgb(42, 44, 50) : Color.rgb(240, 243, 241), 8,
-                    dark ? Color.rgb(60, 64, 72) : Color.rgb(220, 224, 222)));
+                    dark ? Color.rgb(42, 44, 50) : Color.rgb(244, 246, 245), 8,
+                    dark ? Color.rgb(60, 64, 72) : Color.rgb(226, 230, 228)));
         }
     }
 
     private void updateViewModeButtonStyle() {
         if (viewModeButton == null) return;
         viewModeButton.setText("视图▾");
-        styleCompactSearchPill(viewModeButton, !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode));
+        styleCompactSearchPill(viewModeButton, !DEFAULT_ONLINE_VIEW_MODE.equals(currentViewMode), false);
     }
 
     private void updateSortKeyButtonStyle() {
         if (sortKeyButton == null) return;
         sortKeyButton.setText("排序▾");
-        styleCompactSearchPill(sortKeyButton, !DEFAULT_ONLINE_SORT.equals(currentSortKey));
+        styleCompactSearchPill(sortKeyButton, !DEFAULT_ONLINE_SORT.equals(currentSortKey), false);
+    }
+
+    private void persistOnlineFilterMemory() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(OnlineFilterState.PREF_MEMORY_KEY, onlineFilterMemory.toJson())
+                .apply();
+    }
+
+    private Map<String, String> buildFacetLabelMap() {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (lastFilterOptions != null && lastFilterOptions.facetDefs != null) {
+            for (OnlineGalleryClient.FacetDefinition def : lastFilterOptions.facetDefs) {
+                map.put(def.key, def.label);
+            }
+        }
+        return map;
+    }
+
+    private OnlineFilterState.CategoryFilterState currentOnlineFilterSlot() {
+        return onlineFilterMemory.getOrCreate(selectedOnlineCategory);
+    }
+
+    private int activeOnlineFilterCount() {
+        return currentOnlineFilterSlot().activeCount();
+    }
+
+    private void updateActiveFilterChipsBar() {
+        if (activeFilterBarContainer == null || activeFilterChipsRow == null) return;
+        if (!isOnlineMode || showingTrash || showingOnlineRecycle) {
+            activeFilterBarContainer.setVisibility(View.GONE);
+            return;
+        }
+        OnlineFilterState.CategoryFilterState slot = currentOnlineFilterSlot();
+        List<OnlineFilterState.ChipItem> chips = slot.toActiveChips(buildFacetLabelMap());
+
+        activeFilterChipsRow.removeAllViews();
+        if (chips.isEmpty()) {
+            activeFilterBarContainer.setVisibility(View.GONE);
+            return;
+        }
+        activeFilterBarContainer.setVisibility(View.VISIBLE);
+        boolean dark = ThemePalette.isDarkMode(this);
+        for (OnlineFilterState.ChipItem ch : chips) {
+            Button pill = new Button(this);
+            pill.setStateListAnimator(null);
+            pill.setElevation(0);
+            pill.setAllCaps(false);
+            pill.setIncludeFontPadding(false);
+            pill.setText(ch.label + " ×");
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            pill.setMinHeight(0);
+            pill.setMinimumHeight(0);
+            pill.setMinWidth(0);
+            pill.setMinimumWidth(0);
+            pill.setPadding(dp(11), 0, dp(10), 0);
+            pill.setGravity(Gravity.CENTER);
+            pill.setTextColor(ThemePalette.getBrandLightText(this));
+            pill.setBackground(roundWithStroke(ThemePalette.getBrandLightBg(this), 15,
+                    dark ? Color.argb(90, 62, 207, 142) : Color.argb(65, 15, 135, 88)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(28));
+            lp.setMargins(0, 0, dp(7), 0);
+            pill.setOnClickListener(v -> {
+                if (OnlineFilterState.DIM_SEASON.equals(ch.dim) && selectedSeasons.contains(ch.value)) {
+                    selectedSeasons.remove(ch.value);
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putStringSet(PREF_ONLINE_FILTER_SEASONS, new HashSet<>(selectedSeasons)).apply();
+                } else if (OnlineFilterState.DIM_FLOW.equals(ch.dim) && selectedFlowTypes.contains(ch.value)) {
+                    selectedFlowTypes.remove(ch.value);
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes)).apply();
+                } else {
+                    slot.selectedSetForDim(ch.dim).remove(ch.value);
+                    persistOnlineFilterMemory();
+                }
+                updateFilterButtonStyle();
+                applyOnlineCategoryFilter(selectedOnlineCategory);
+            });
+            activeFilterChipsRow.addView(pill, lp);
+        }
+        Button clearBtn = new Button(this);
+        clearBtn.setStateListAnimator(null);
+        clearBtn.setElevation(0);
+        clearBtn.setAllCaps(false);
+        clearBtn.setIncludeFontPadding(false);
+        clearBtn.setText("清空");
+        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        clearBtn.setMinHeight(0);
+        clearBtn.setMinimumHeight(0);
+        clearBtn.setMinWidth(0);
+        clearBtn.setMinimumWidth(0);
+        clearBtn.setPadding(dp(11), 0, dp(11), 0);
+        clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setTextColor(ThemePalette.getDangerColor(this));
+        clearBtn.setBackground(round(dark ? Color.argb(40, 239, 68, 68) : Color.argb(22, 220, 38, 38), 15));
+        clearBtn.setOnClickListener(v -> {
+            slot.clearFilters();
+            selectedSeasons.clear();
+            selectedFlowTypes.clear();
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .remove(PREF_ONLINE_FILTER_SEASONS)
+                    .remove(PREF_ONLINE_FILTER_FLOWS)
+                    .apply();
+            persistOnlineFilterMemory();
+            updateFilterButtonStyle();
+            applyOnlineCategoryFilter(selectedOnlineCategory);
+            toast("已清空当前分类筛选条件");
+        });
+        activeFilterChipsRow.addView(clearBtn, new LinearLayout.LayoutParams(-2, dp(28)));
     }
 
     private void updateFilterButtonStyle() {
         if (filterButton == null) return;
-        int activeCount = selectedSeasons.size() + selectedFlowTypes.size();
+        int activeCount = isOnlineMode ? activeOnlineFilterCount() : (selectedSeasons.size() + selectedFlowTypes.size());
         filterButton.setText(activeCount > 0 ? "筛选(" + activeCount + ")" : "筛选▾");
-        styleCompactSearchPill(filterButton, activeCount > 0);
+        styleCompactSearchPill(filterButton, activeCount > 0, true);
     }
 
     private void updatePillStyle(Button btn, boolean selected) {
+        btn.setStateListAnimator(null);
+        btn.setElevation(0);
+        btn.setIncludeFontPadding(false);
         boolean dark = ThemePalette.isDarkMode(this);
         if (selected) {
             btn.setTextColor(Color.WHITE);
             btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 10));
+            btn.setBackground(round(ThemePalette.getPillSelectedBg(), 16));
         } else {
-            btn.setTextColor(dark ? Color.rgb(174, 174, 178) : Color.rgb(50, 55, 53));
+            btn.setTextColor(dark ? Color.rgb(210, 214, 220) : Color.rgb(44, 52, 48));
             btn.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
             btn.setBackground(roundWithStroke(
-                    dark ? Color.rgb(44, 44, 46) : Color.rgb(243, 246, 244), 10,
-                    dark ? Color.rgb(58, 58, 60) : Color.rgb(218, 224, 220)));
+                    dark ? Color.rgb(42, 44, 48) : Color.rgb(245, 247, 246), 16,
+                    dark ? Color.rgb(62, 66, 72) : Color.rgb(225, 230, 227)));
         }
+    }
+
+    private List<OnlineWorkEntry> worksInCurrentOnlineCategory() {
+        List<OnlineWorkEntry> out = new ArrayList<>();
+        long nowMs = System.currentTimeMillis();
+        CleanupSettings.Values cleanup = CleanupSettings.read(this);
+        Set<String> trashedIds = OnlineWorkLifecycle.getTrashedIds(this, nowMs, cleanup.moveAfterMs());
+        for (OnlineWorkEntry w : onlineWorks) {
+            if (trashedIds.contains(w.id)) continue;
+            if (matchesOnlineCategory(w, selectedOnlineCategory)) out.add(w);
+        }
+        return out;
+    }
+
+    private boolean matchesOnlineCategory(OnlineWorkEntry work, String catKey) {
+        if (WorkCategory.ALL.equals(catKey) || "全部".equals(catKey)) return true;
+        if ("待首发".equals(catKey)) return work.useCount == 0;
+        if ("已发1次".equals(catKey) || "已发1".equals(catKey)) return work.useCount == 1;
+        if ("已发2次".equals(catKey) || "已发2".equals(catKey) || "已用满".equals(catKey)) return work.useCount >= 2;
+        String cleanCat = catKey.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").trim();
+        if ("游戏".equals(cleanCat) || "团建游戏".equals(cleanCat) || catKey.contains("游戏")) {
+            return (work.destination != null && work.destination.contains("游戏"))
+                    || (work.categoryRaw != null && work.categoryRaw.contains("游戏"));
+        }
+        if (catKey.equals(work.destination) || cleanCat.equals(work.destination)) return true;
+        return work.categoryRaw != null && !work.categoryRaw.isEmpty()
+                && (catKey.equals(work.categoryRaw) || cleanCat.equals(work.categoryRaw));
     }
 
     private void showOnlineFilterDialog() {
         if (isFinishing()) return;
 
-        Map<String, Integer> seasonCounts = new HashMap<>();
-        Map<String, Integer> flowCounts = new HashMap<>();
-        for (String s : ALL_SEASON_OPTIONS) seasonCounts.put(s, 0);
-        for (String f : ALL_FLOW_OPTIONS) flowCounts.put(f, 0);
-
-        if (isOnlineMode) {
-            long nowMs = System.currentTimeMillis();
-            CleanupSettings.Values cleanup = CleanupSettings.read(this);
-            long moveAfterMs = cleanup.moveAfterMs();
-            Set<String> trashedIds = OnlineWorkLifecycle.getTrashedIds(this, nowMs, moveAfterMs);
-
-            for (OnlineWorkEntry work : onlineWorks) {
-                if (trashedIds.contains(work.id)) continue;
-                String s = normalizeSeasonLabel(work.season, work.title + " " + work.destination);
-                String f = (work.flowType != null && !work.flowType.isEmpty()) ? work.flowType : inferWorkFlowType(work.title + " " + work.destination);
-                seasonCounts.put(s, seasonCounts.containsKey(s) ? seasonCounts.get(s) + 1 : 1);
-                flowCounts.put(f, flowCounts.containsKey(f) ? flowCounts.get(f) + 1 : 1);
-            }
-        } else {
-            if (renderedWorks != null) {
-                for (WorkLibrary.WorkEntry work : renderedWorks) {
-                    if (pendingTrashIds.contains(work.id)) continue;
-                    String s = normalizeSeasonLabel(null, work.name + " " + work.getFolderName());
-                    String f = inferWorkFlowType(work.name + " " + work.getFolderName());
-                    seasonCounts.put(s, seasonCounts.containsKey(s) ? seasonCounts.get(s) + 1 : 1);
-                    flowCounts.put(f, flowCounts.containsKey(f) ? flowCounts.get(f) + 1 : 1);
-                }
-            }
+        // 本地模式保留简洁季节/流量弹窗
+        if (!isOnlineMode) {
+            showSimpleLegacyFilterDialog();
+            return;
         }
 
-        final Set<String> tempSeasons = new HashSet<>(selectedSeasons);
-        final Set<String> tempFlows = new HashSet<>(selectedFlowTypes);
+        final List<OnlineWorkEntry> baseWorks = worksInCurrentOnlineCategory();
+        final OnlineFilterState.CategoryFilterState slot = currentOnlineFilterSlot();
+        final OnlineFilterState.CategoryFilterState draft = slot.copy();
+        final boolean[] autoMemFlag = new boolean[]{slot.autoMemory};
+        final String[] tagSearchRef = new String[]{""};
 
         Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         dialog.setCancelable(true);
@@ -1881,23 +2053,34 @@ public final class MainActivity extends Activity {
 
         LinearLayout cardView = new LinearLayout(this);
         cardView.setOrientation(LinearLayout.VERTICAL);
-        int sheetBottomPad = Math.max(dp(24), ScreenInsets.getNavigationBarHeight(this) + dp(16));
-        cardView.setPadding(dp(18), dp(16), dp(18), sheetBottomPad);
-        cardView.setBackground(ThemePalette.roundTop(ThemePalette.getCardBg(this), 18, getResources().getDisplayMetrics().density));
+        int sheetBottomPad = Math.max(dp(18), ScreenInsets.getNavigationBarHeight(this) + dp(12));
+        cardView.setPadding(dp(18), dp(8), dp(18), sheetBottomPad);
+        cardView.setBackground(ThemePalette.roundTop(ThemePalette.getCardBg(this), 22, getResources().getDisplayMetrics().density));
         cardView.setClickable(true);
         cardView.setFocusable(true);
-        cardView.setOnClickListener(v -> {}); // 阻止点击穿透到背景遮罩
+        cardView.setOnClickListener(v -> {});
 
-        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        View dragHandle = new View(this);
+        boolean handleDark = ThemePalette.isDarkMode(this);
+        dragHandle.setBackground(round(handleDark ? Color.rgb(82, 86, 94) : Color.rgb(214, 220, 217), 3));
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(38), dp(4));
+        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
+        handleLp.setMargins(0, dp(2), 0, dp(10));
+        cardView.addView(dragHandle, handleLp);
+
+        int sheetHeight = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(-1, sheetHeight, Gravity.BOTTOM);
         rootLayout.addView(cardView, cardParams);
 
-        // 顶部栏：重置清空 | 标题 | 取消（100% 对齐 iOS 顶部栏）
+        // ---- 顶部固定区：重置 | 标题 | 关闭 + 实时标签搜索框 ----
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
         Button resetBtn = new Button(this);
-        resetBtn.setText("重置清空");
+        resetBtn.setStateListAnimator(null);
+        resetBtn.setElevation(0);
+        resetBtn.setText("重置");
         resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         resetBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         resetBtn.setTextColor(ThemePalette.getDangerColor(MainActivity.this));
@@ -1908,17 +2091,20 @@ public final class MainActivity extends Activity {
         resetBtn.setAllCaps(false);
         topBar.addView(resetBtn);
 
+        String l1Display = onlineCategoryLabels.get(selectedOnlineCategory);
+        if (l1Display == null || l1Display.isEmpty()) l1Display = WorkCategory.ALL.equals(selectedOnlineCategory) ? "全部" : selectedOnlineCategory;
         TextView title = new TextView(this);
-        title.setText("作品标签筛选（支持多选）");
+        title.setText("筛选 · " + l1Display);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setTextColor(ThemePalette.getTextPrimary(this));
         title.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
-        topBar.addView(title, titleParams);
+        topBar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
 
         Button cancelBtn = new Button(this);
-        cancelBtn.setText("取消");
+        cancelBtn.setStateListAnimator(null);
+        cancelBtn.setElevation(0);
+        cancelBtn.setText("关闭");
         cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         cancelBtn.setTextColor(ThemePalette.getTextSecondary(this));
         cancelBtn.setBackground(null);
@@ -1928,158 +2114,442 @@ public final class MainActivity extends Activity {
         cancelBtn.setAllCaps(false);
         cancelBtn.setOnClickListener(v -> dialog.dismiss());
         topBar.addView(cancelBtn);
-
         cardView.addView(topBar, new LinearLayout.LayoutParams(-1, dp(36)));
 
-        View div1 = new View(this);
-        div1.setBackgroundColor(ThemePalette.getDividerColor(this));
-        LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, dp(1));
-        divParams.setMargins(0, dp(10), 0, dp(12));
-        cardView.addView(div1, divParams);
+        EditText tagSearch = new EditText(this);
+        tagSearch.setSingleLine(true);
+        tagSearch.setHint("搜索标签 / 月份 / 子目录（如 01月、安吉、滑雪）");
+        tagSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tagSearch.setTextColor(ThemePalette.getTextPrimary(this));
+        tagSearch.setHintTextColor(ThemePalette.getTextMuted(this));
+        boolean dark = ThemePalette.isDarkMode(this);
+        tagSearch.setBackground(roundWithStroke(
+                dark ? Color.rgb(34, 34, 36) : Color.rgb(245, 247, 246), 10,
+                ThemePalette.getDividerColor(this)));
+        tagSearch.setPadding(dp(12), dp(6), dp(12), dp(6));
+        LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(-1, dp(36));
+        tsLp.setMargins(0, dp(8), 0, dp(10));
+        cardView.addView(tagSearch, tsLp);
 
-        // 1. 季节标签标题 + 两行药丸按钮
-        TextView sec1 = new TextView(this);
-        sec1.setText("1. 季节标签（可多选，不选默认显示全部季节）");
-        sec1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec1.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec1.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec1);
+        // ---- 中间独立滚动区 ----
+        ScrollView filterScroll = new ScrollView(this);
+        filterScroll.setFillViewport(false);
+        filterScroll.setVerticalScrollBarEnabled(false);
+        LinearLayout filterContent = new LinearLayout(this);
+        filterContent.setOrientation(LinearLayout.VERTICAL);
+        filterContent.setPadding(0, 0, dp(2), dp(12));
+        filterScroll.addView(filterContent, new ScrollView.LayoutParams(-1, -2));
+        cardView.addView(filterScroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout seasonRow1 = new LinearLayout(this);
-        seasonRow1.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row1Params = new LinearLayout.LayoutParams(-1, -2);
-        row1Params.setMargins(0, dp(8), 0, dp(4));
-        cardView.addView(seasonRow1, row1Params);
+        // ---- 底部固定区：自动记忆开关 + 清空条件 + 确认筛选 ----
+        View divBottom = new View(this);
+        divBottom.setBackgroundColor(ThemePalette.getDividerColor(this));
+        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(-1, dp(1));
+        dbLp.setMargins(0, dp(8), 0, dp(6));
+        cardView.addView(divBottom, dbLp);
 
-        LinearLayout seasonRow2 = new LinearLayout(this);
-        seasonRow2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row2Params = new LinearLayout.LayoutParams(-1, -2);
-        row2Params.setMargins(0, dp(4), 0, dp(12));
-        cardView.addView(seasonRow2, row2Params);
+        android.widget.CheckBox autoMemCheck = new android.widget.CheckBox(this);
+        autoMemCheck.setChecked(autoMemFlag[0]);
+        autoMemCheck.setText("自动记忆「" + l1Display + "」的筛选条件");
+        autoMemCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        autoMemCheck.setTextColor(ThemePalette.getTextSecondary(this));
+        autoMemCheck.setOnCheckedChangeListener((bw, checked) -> autoMemFlag[0] = checked);
+        cardView.addView(autoMemCheck, new LinearLayout.LayoutParams(-1, -2));
 
-        Map<String, Button> seasonButtonMap = new HashMap<>();
-        for (int i = 0; i < ALL_SEASON_OPTIONS.length; i++) {
-            String opt = ALL_SEASON_OPTIONS[i];
-            int count = seasonCounts.containsKey(opt) ? seasonCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            seasonButtonMap.put(opt, b);
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(-1, dp(44));
+        brLp.setMargins(0, dp(6), 0, 0);
 
-            b.setOnClickListener(v -> {
-                if (tempSeasons.contains(opt)) {
-                    tempSeasons.remove(opt);
-                } else {
-                    tempSeasons.add(opt);
+        Button clearBtn = new Button(this);
+        clearBtn.setStateListAnimator(null);
+        clearBtn.setElevation(0);
+        clearBtn.setText("清空条件");
+        clearBtn.setAllCaps(false);
+        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        clearBtn.setTextColor(ThemePalette.getTextPrimary(this));
+        clearBtn.setBackground(roundWithStroke(
+                dark ? Color.rgb(44, 44, 46) : Color.rgb(244, 246, 245), 14,
+                dark ? Color.rgb(62, 66, 72) : Color.rgb(225, 230, 227)));
+        LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(0, -1, 1);
+        clrLp.setMargins(0, 0, dp(10), 0);
+        bottomRow.addView(clearBtn, clrLp);
+
+        Button confirmBtn = new Button(this);
+        confirmBtn.setStateListAnimator(null);
+        confirmBtn.setElevation(0);
+        confirmBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        confirmBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        confirmBtn.setTextColor(Color.WHITE);
+        confirmBtn.setBackground(ThemePalette.round(ThemePalette.getPillSelectedBg(), 14, getResources().getDisplayMetrics().density));
+        confirmBtn.setAllCaps(false);
+        bottomRow.addView(confirmBtn, new LinearLayout.LayoutParams(0, -1, 2));
+        cardView.addView(bottomRow, brLp);
+
+        final List<String> subOptions = OnlineFilterState.distinctOptions(baseWorks, OnlineFilterState.DIM_SUB);
+        final List<String> thirdOptions = OnlineFilterState.distinctOptions(baseWorks, OnlineFilterState.DIM_THIRD);
+        final List<OnlineGalleryClient.FacetDefinition> facetDefs =
+                (lastFilterOptions != null && lastFilterOptions.facetDefs != null)
+                        ? lastFilterOptions.facetDefs : Collections.emptyList();
+
+        // 若当前根目录未下发动态规则 JSON，自动退化显示作品自带的季节/流量标签（通用零配置）
+        final Set<String> availSeasons = new LinkedHashSet<>();
+        final Set<String> availFlows = new LinkedHashSet<>();
+        for (OnlineWorkEntry w : baseWorks) {
+            if (w.season != null && !w.season.trim().isEmpty()) availSeasons.add(w.season.trim());
+            if (w.flowType != null && !w.flowType.trim().isEmpty()) availFlows.add(w.flowType.trim());
+        }
+
+        final Runnable[] renderHolder = new Runnable[1];
+        renderHolder[0] = () -> {
+            filterContent.removeAllViews();
+            String q = tagSearchRef[0] == null ? "" : tagSearchRef[0].trim().toLowerCase(Locale.ROOT);
+
+            int hitCount = 0;
+            for (OnlineWorkEntry w : baseWorks) {
+                if (draft.matches(w)) hitCount++;
+            }
+            confirmBtn.setText("确认筛选（命中 " + hitCount + " 套）");
+
+            // 1. 快捷筛选（无搜索词时展示）
+            if (q.isEmpty()) {
+                TextView qh = text("快捷筛选", 13, true);
+                qh.setTextColor(ThemePalette.getTextPrimary(this));
+                qh.setPadding(0, dp(4), 0, dp(8));
+                filterContent.addView(qh);
+                FlowLayout qFlow = new FlowLayout(this);
+                qFlow.setHorizontalSpacing(dp(8));
+                qFlow.setVerticalSpacing(dp(8));
+                String[][] presets = {
+                        {"本月作品", "this_month"},
+                        {"近两个月", "recent_two_months"},
+                        {"未发布", "unpub"},
+                        {"清空全部", "clear"}
+                };
+                int curMonth = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1;
+                for (String[] p : presets) {
+                    Button qb = new Button(this);
+                    qb.setStateListAnimator(null);
+                    qb.setElevation(0);
+                    qb.setAllCaps(false);
+                    qb.setIncludeFontPadding(false);
+                    qb.setText(p[0]);
+                    qb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    qb.setMinHeight(0);
+                    qb.setMinimumHeight(0);
+                    qb.setMinWidth(0);
+                    qb.setMinimumWidth(0);
+                    qb.setPadding(dp(13), 0, dp(13), 0);
+                    if ("clear".equals(p[1])) {
+                        qb.setTextColor(ThemePalette.getTextSecondary(this));
+                        qb.setBackground(roundWithStroke(
+                                dark ? Color.rgb(38, 40, 44) : Color.rgb(248, 249, 249), 16,
+                                dark ? Color.rgb(58, 62, 68) : Color.rgb(228, 232, 230)));
+                    } else {
+                        qb.setTextColor(ThemePalette.getBrandLightText(this));
+                        qb.setBackground(round(ThemePalette.getBrandLightBg(this), 16));
+                    }
+                    qb.setOnClickListener(v -> {
+                        draft.applyQuickPreset(p[1], curMonth);
+                        renderHolder[0].run();
+                    });
+                    qFlow.addView(qb, new ViewGroup.LayoutParams(-2, dp(32)));
                 }
-                updatePillStyle(b, tempSeasons.contains(opt));
-            });
-            updatePillStyle(b, tempSeasons.contains(opt));
+                filterContent.addView(qFlow, new LinearLayout.LayoutParams(-1, -2));
+            }
 
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            if (i < 3) {
-                seasonRow1.addView(b, p);
+            // 2. 二级目录（仅当当前一级目录下存在子目录时显示）
+            if (!subOptions.isEmpty()) {
+                appendFacetGroup(filterContent, "二级目录", OnlineFilterState.DIM_SUB, subOptions, baseWorks, draft, q, renderHolder[0]);
+            }
+            // 3. 三级目录
+            if (!thirdOptions.isEmpty()) {
+                appendFacetGroup(filterContent, "三级目录", OnlineFilterState.DIM_THIRD, thirdOptions, baseWorks, draft, q, renderHolder[0]);
+            }
+            // 4. 月份（01月-12月 + 未标注）
+            List<String> monthOpts = new ArrayList<>(OnlineFilterState.ALL_MONTHS);
+            boolean hasEmptyMonth = false;
+            for (OnlineWorkEntry w : baseWorks) {
+                if (OnlineFilterState.resolveMonth(w).isEmpty()) {
+                    hasEmptyMonth = true;
+                    break;
+                }
+            }
+            if (hasEmptyMonth) monthOpts.add(OnlineFilterState.UNLABELED);
+            appendFacetGroup(filterContent, "月份", OnlineFilterState.DIM_MONTH, monthOpts, baseWorks, draft, q, renderHolder[0]);
+
+            // 5. 动态业务维度（来自可选 _gallery_filter_rules.json，零硬编码）
+            if (!facetDefs.isEmpty()) {
+                for (OnlineGalleryClient.FacetDefinition def : facetDefs) {
+                    String dimKey = OnlineFilterState.DIM_FACET_PREFIX + def.key;
+                    List<String> opts = OnlineFilterState.distinctOptions(baseWorks, dimKey);
+                    if (!opts.isEmpty()) {
+                        appendFacetGroup(filterContent, def.label, dimKey, opts, baseWorks, draft, q, def.multi, renderHolder[0]);
+                    }
+                }
             } else {
-                seasonRow2.addView(b, p);
-            }
-        }
-
-        // 2. 流量标签标题 + 一行药丸按钮
-        TextView sec2 = new TextView(this);
-        sec2.setText("2. 流量标签（可多选，不选默认显示全部类型）");
-        sec2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sec2.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        sec2.setTextColor(ThemePalette.getTextSecondary(this));
-        cardView.addView(sec2);
-
-        LinearLayout flowRow = new LinearLayout(this);
-        flowRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams flowParams = new LinearLayout.LayoutParams(-1, -2);
-        flowParams.setMargins(0, dp(8), 0, dp(16));
-        cardView.addView(flowRow, flowParams);
-
-        Map<String, Button> flowButtonMap = new HashMap<>();
-        for (String opt : ALL_FLOW_OPTIONS) {
-            int count = flowCounts.containsKey(opt) ? flowCounts.get(opt) : 0;
-            Button b = new Button(this);
-            b.setText(opt + " (" + count + ")");
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
-            b.setPadding(dp(4), dp(8), dp(4), dp(8));
-            b.setAllCaps(false);
-            flowButtonMap.put(opt, b);
-
-            b.setOnClickListener(v -> {
-                if (tempFlows.contains(opt)) {
-                    tempFlows.remove(opt);
-                } else {
-                    tempFlows.add(opt);
+                if (!availSeasons.isEmpty()) {
+                    appendFacetGroup(filterContent, "季节", OnlineFilterState.DIM_SEASON, new ArrayList<>(availSeasons), baseWorks, draft, q, renderHolder[0]);
                 }
-                updatePillStyle(b, tempFlows.contains(opt));
-            });
-            updatePillStyle(b, tempFlows.contains(opt));
-
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(38), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            flowRow.addView(b, p);
-        }
-
-        resetBtn.setOnClickListener(v -> {
-            tempSeasons.clear();
-            tempFlows.clear();
-            for (Map.Entry<String, Button> entry : seasonButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
+                if (!availFlows.isEmpty()) {
+                    appendFacetGroup(filterContent, "流量类型", OnlineFilterState.DIM_FLOW, new ArrayList<>(availFlows), baseWorks, draft, q, renderHolder[0]);
+                }
             }
-            for (Map.Entry<String, Button> entry : flowButtonMap.entrySet()) {
-                updatePillStyle(entry.getValue(), false);
+
+            // 6. 发布状态
+            appendFacetGroup(filterContent, "发布状态", OnlineFilterState.DIM_PUB,
+                    java.util.Arrays.asList(OnlineFilterState.PUB_UNPUBLISHED, OnlineFilterState.PUB_PUBLISHED),
+                    baseWorks, draft, q, renderHolder[0]);
+
+            if (filterContent.getChildCount() == 0) {
+                TextView none = text("没有找到包含「" + q + "」的标签", 13, false);
+                none.setTextColor(ThemePalette.getTextMuted(this));
+                none.setGravity(Gravity.CENTER);
+                none.setPadding(0, dp(28), 0, dp(28));
+                filterContent.addView(none, new LinearLayout.LayoutParams(-1, -2));
+            }
+        };
+
+        tagSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                tagSearchRef[0] = s == null ? "" : s.toString();
+                renderHolder[0].run();
             }
         });
 
-        // 底部苹果同款全宽绿色确定按钮
+        resetBtn.setOnClickListener(v -> {
+            draft.clearFilters();
+            tagSearch.setText("");
+            renderHolder[0].run();
+        });
+        clearBtn.setOnClickListener(v -> {
+            draft.clearFilters();
+            renderHolder[0].run();
+        });
+        confirmBtn.setOnClickListener(v -> {
+            draft.autoMemory = autoMemFlag[0];
+            onlineFilterMemory.put(selectedOnlineCategory, draft);
+            // 同步清空旧全局季节/流量过滤，避免双轨叠加导致误筛
+            selectedSeasons.clear();
+            selectedFlowTypes.clear();
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .remove(PREF_ONLINE_FILTER_SEASONS)
+                    .remove(PREF_ONLINE_FILTER_FLOWS)
+                    .apply();
+            persistOnlineFilterMemory();
+            updateFilterButtonStyle();
+            applyOnlineCategoryFilter(selectedOnlineCategory);
+            int totalActive = draft.activeCount();
+            if (totalActive == 0) {
+                toast("已清空当前分类筛选条件");
+            } else {
+                toast("已应用 " + totalActive + " 项筛选，命中 " + currentOnlineFilteredEntries.size() + " 套");
+            }
+            dialog.dismiss();
+        });
+
+        renderHolder[0].run();
+        dialog.setContentView(rootLayout);
+        android.view.Window win = dialog.getWindow();
+        if (win != null) {
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+        dialog.show();
+    }
+
+    private void appendFacetGroup(LinearLayout container, String title, String dim,
+                                  List<String> options, List<OnlineWorkEntry> baseWorks,
+                                  OnlineFilterState.CategoryFilterState draft, String tagQuery,
+                                  Runnable rerender) {
+        appendFacetGroup(container, title, dim, options, baseWorks, draft, tagQuery, true, rerender);
+    }
+
+    private void appendFacetGroup(LinearLayout container, String title, String dim,
+                                  List<String> options, List<OnlineWorkEntry> baseWorks,
+                                  OnlineFilterState.CategoryFilterState draft, String tagQuery,
+                                  boolean allowMulti, Runnable rerender) {
+        Set<String> selected = draft.selectedSetForDim(dim);
+        boolean hasQuery = tagQuery != null && !tagQuery.isEmpty();
+        boolean dark = ThemePalette.isDarkMode(this);
+
+        // 保持原始稳定顺序（点击后不强行跳到首位，杜绝指下列表跳动）；无搜索时自动隐藏 0 计数未选项
+        List<String> visibleOpts = new ArrayList<>();
+        Map<String, Integer> countMap = new java.util.HashMap<>();
+        int hiddenZero = 0;
+        for (String o : options) {
+            int cnt = OnlineFilterState.countFacet(baseWorks, draft, dim, o);
+            boolean isSel = selected.contains(o);
+            countMap.put(o, cnt);
+            if (hasQuery) {
+                if (isSel || o.toLowerCase(Locale.ROOT).contains(tagQuery)) {
+                    visibleOpts.add(o);
+                }
+            } else if (cnt > 0 || isSel) {
+                visibleOpts.add(o);
+            } else {
+                hiddenZero++;
+            }
+        }
+        if (hasQuery && visibleOpts.isEmpty()) return;
+        if (!hasQuery && visibleOpts.isEmpty() && selected.isEmpty()) return;
+
+        // 将「未标注」稳定置于本组末尾
+        List<String> ordered = new ArrayList<>();
+        boolean hasUnlabeled = false;
+        for (String o : visibleOpts) {
+            if (OnlineFilterState.UNLABELED.equals(o)) {
+                hasUnlabeled = true;
+            } else {
+                ordered.add(o);
+            }
+        }
+        if (hasUnlabeled) ordered.add(OnlineFilterState.UNLABELED);
+        if (!hasQuery) {
+            ordered.add(0, "全部");
+        }
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(16), 0, dp(8));
+        TextView heading = text(title, 13, true);
+        heading.setTextColor(ThemePalette.getTextPrimary(this));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        String badgeText = !selected.isEmpty()
+                ? ("已选 " + selected.size() + " 项")
+                : (allowMulti ? "可多选" : "单选");
+        TextView badge = text(badgeText, 12, !selected.isEmpty());
+        badge.setTextColor(selected.isEmpty() ? ThemePalette.getTextMuted(this) : ThemePalette.getBrandLightText(this));
+        header.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        container.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        FlowLayout flow = new FlowLayout(this);
+        flow.setHorizontalSpacing(dp(8));
+        flow.setVerticalSpacing(dp(8));
+        for (String opt : ordered) {
+            final boolean isAll = "全部".equals(opt);
+            int cnt = isAll ? 0 : (countMap.containsKey(opt) ? countMap.get(opt) : 0);
+            boolean isSel = isAll ? selected.isEmpty() : selected.contains(opt);
+            boolean isUnlabeled = OnlineFilterState.UNLABELED.equals(opt);
+
+            Button chip = new Button(this);
+            chip.setAllCaps(false);
+            chip.setSingleLine(true);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            chip.setMinHeight(0);
+            chip.setMinimumHeight(0);
+            chip.setMinWidth(0);
+            chip.setMinimumWidth(0);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(12), 0, dp(12), 0);
+            if (isAll) {
+                chip.setText("全部");
+            } else {
+                String labelStr = opt + "  " + cnt;
+                android.text.SpannableString ss = new android.text.SpannableString(labelStr);
+                int cStart = labelStr.length() - String.valueOf(cnt).length();
+                ss.setSpan(new android.text.style.RelativeSizeSpan(0.86f), cStart, labelStr.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new android.text.style.ForegroundColorSpan(
+                        isSel ? Color.argb(215, 255, 255, 255)
+                              : (dark ? Color.rgb(138, 144, 154) : Color.rgb(122, 134, 128))),
+                        cStart, labelStr.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                chip.setText(ss);
+            }
+            updatePillStyle(chip, isSel);
+            if (!isSel && isUnlabeled) {
+                chip.setBackground(roundWithStroke(
+                        dark ? Color.rgb(34, 36, 40) : Color.rgb(250, 251, 250), 16,
+                        dark ? Color.rgb(66, 70, 76) : Color.rgb(218, 222, 220)));
+                chip.setTextColor(dark ? Color.rgb(160, 165, 174) : Color.rgb(108, 118, 112));
+            }
+            if (!isAll && !isSel && cnt == 0) {
+                chip.setAlpha(0.45f);
+            }
+            chip.setOnClickListener(v -> {
+                if (isAll) {
+                    draft.clearDim(dim);
+                } else {
+                    Set<String> target = draft.selectedSetForDim(dim);
+                    if (!target.remove(opt)) {
+                        if (!allowMulti) target.clear();
+                        target.add(opt);
+                    }
+                }
+                rerender.run();
+            });
+            flow.addView(chip, new ViewGroup.LayoutParams(-2, dp(33)));
+        }
+        container.addView(flow, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void showSimpleLegacyFilterDialog() {
+        Map<String, Integer> seasonCounts = new HashMap<>();
+        Map<String, Integer> flowCounts = new HashMap<>();
+        for (String s : ALL_SEASON_OPTIONS) seasonCounts.put(s, 0);
+        for (String f : ALL_FLOW_OPTIONS) flowCounts.put(f, 0);
+        if (renderedWorks != null) {
+            for (WorkLibrary.WorkEntry work : renderedWorks) {
+                if (pendingTrashIds.contains(work.id)) continue;
+                String s = normalizeSeasonLabel(null, work.name + " " + work.getFolderName());
+                String f = inferWorkFlowType(work.name + " " + work.getFolderName());
+                seasonCounts.put(s, seasonCounts.getOrDefault(s, 0) + 1);
+                flowCounts.put(f, flowCounts.getOrDefault(f, 0) + 1);
+            }
+        }
+        final Set<String> tempSeasons = new HashSet<>(selectedSeasons);
+        final Set<String> tempFlows = new HashSet<>(selectedFlowTypes);
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        FrameLayout rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(ThemePalette.getBackdropColor());
+        rootLayout.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout cardView = new LinearLayout(this);
+        cardView.setOrientation(LinearLayout.VERTICAL);
+        cardView.setPadding(dp(18), dp(16), dp(18), Math.max(dp(24), ScreenInsets.getNavigationBarHeight(this) + dp(16)));
+        cardView.setBackground(ThemePalette.roundTop(ThemePalette.getCardBg(this), 18, getResources().getDisplayMetrics().density));
+        cardView.setClickable(true);
+        rootLayout.addView(cardView, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        TextView title = text("本地作品标签筛选", 16, true);
+        title.setGravity(Gravity.CENTER);
+        cardView.addView(title, new LinearLayout.LayoutParams(-1, dp(32)));
+        LinearLayout seasonRow = new LinearLayout(this);
+        seasonRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (String opt : ALL_SEASON_OPTIONS) {
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            b.setText(opt + "(" + seasonCounts.getOrDefault(opt, 0) + ")");
+            b.setTextSize(11);
+            updatePillStyle(b, tempSeasons.contains(opt));
+            b.setOnClickListener(v -> {
+                if (!tempSeasons.remove(opt)) tempSeasons.add(opt);
+                updatePillStyle(b, tempSeasons.contains(opt));
+            });
+            seasonRow.addView(b, new LinearLayout.LayoutParams(0, dp(36), 1));
+        }
+        cardView.addView(seasonRow, margins(0, dp(10), 0, dp(10)));
         Button confirmBtn = new Button(this);
         confirmBtn.setText("确认筛选");
-        confirmBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        confirmBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         confirmBtn.setTextColor(Color.WHITE);
         confirmBtn.setBackground(ThemePalette.round(ThemePalette.getPillSelectedBg(), 12, getResources().getDisplayMetrics().density));
-        confirmBtn.setAllCaps(false);
         confirmBtn.setOnClickListener(v -> {
             selectedSeasons.clear();
             selectedSeasons.addAll(tempSeasons);
             selectedFlowTypes.clear();
             selectedFlowTypes.addAll(tempFlows);
-
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putStringSet(PREF_ONLINE_FILTER_SEASONS, new HashSet<>(selectedSeasons))
-                    .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes))
-                    .apply();
-
+                    .putStringSet(PREF_ONLINE_FILTER_FLOWS, new HashSet<>(selectedFlowTypes)).apply();
             updateFilterButtonStyle();
-            if (isOnlineMode) {
-                applyOnlineCategoryFilter(selectedOnlineCategory);
-            } else {
-                applyCategoryFilter(selectedCategory);
-            }
-
-            int totalActive = selectedSeasons.size() + selectedFlowTypes.size();
-            if (totalActive == 0) {
-                toast("已重置标签筛选，显示全部作品");
-            } else {
-                int matchedCount = isOnlineMode ? currentOnlineFilteredEntries.size() : worksContainer.getChildCount();
-                toast("筛选已生效：匹配 " + matchedCount + " 套作品");
-            }
+            applyCategoryFilter(selectedCategory);
             dialog.dismiss();
         });
-        LinearLayout.LayoutParams confirmParams = new LinearLayout.LayoutParams(-1, dp(46));
-        confirmParams.setMargins(0, dp(14), 0, 0);
-        cardView.addView(confirmBtn, confirmParams);
-
+        cardView.addView(confirmBtn, new LinearLayout.LayoutParams(-1, dp(44)));
         dialog.setContentView(rootLayout);
         android.view.Window win = dialog.getWindow();
         if (win != null) {
@@ -4145,13 +4615,16 @@ public final class MainActivity extends Activity {
         submitToWorker(() -> {
             final String cachedWorks = OnlineListCache.loadWorks(this);
             final String cachedCats = OnlineListCache.loadCategories(this);
+            final String cachedFilterOpts = OnlineListCache.loadFilterOptions(this);
             final long snapAt = OnlineListCache.snapshotAtMs(this);
             if (cachedWorks == null) return;
             List<OnlineWorkEntry> parsed;
             OnlineGalleryClient.CategoriesResult cats = null;
+            OnlineGalleryClient.FilterOptionsResult foParsed = null;
             try {
                 parsed = OnlineGalleryClient.parseWorks(cachedWorks);
                 if (cachedCats != null) cats = OnlineGalleryClient.parseCategories(cachedCats);
+                if (cachedFilterOpts != null) foParsed = OnlineGalleryClient.parseFilterOptions(cachedFilterOpts);
             } catch (Exception e) {
                 // 快照损坏：直接丢掉，下次成功请求会重写。
                 // 注意这里不能只 log 不清理，否则每个冷启动都要白解析一次坏文件。
@@ -4162,12 +4635,14 @@ public final class MainActivity extends Activity {
             if (parsed == null || parsed.isEmpty()) return;
             final List<OnlineWorkEntry> list = parsed;
             final OnlineGalleryClient.CategoriesResult catsFinal = cats;
+            final OnlineGalleryClient.FilterOptionsResult foFinal = foParsed;
             uiHandler.post(() -> {
                 // 已有更新的数据就别用旧快照盖掉（例如 onStart 里刚刷完）
                 if (!onlineWorks.isEmpty()) return;
                 onlineWorks.addAll(list);
                 mergeLocalSentWorks();
                 if (catsFinal != null) lastCategoriesResult = catsFinal;
+                if (foFinal != null) lastFilterOptions = foFinal;
                 onlineListFromSnapshot = true;
                 onlineSnapshotAtMs = snapAt;
                 if (isOnlineMode) {
@@ -4515,6 +4990,11 @@ public final class MainActivity extends Activity {
                             mergedEntry.videoFilename = w.videoFilename;
                             mergedEntry.livePhotos = w.livePhotos;
                             mergedEntry.workLabels = w.workLabels;
+                            mergedEntry.categoryRaw = w.categoryRaw;
+                            mergedEntry.subCategory = w.subCategory;
+                            mergedEntry.thirdCategory = w.thirdCategory;
+                            mergedEntry.month = w.month;
+                            mergedEntry.facets = w.facets;
                             onlineWorks.add(mergedEntry);
                         } else {
                             onlineWorks.add(w);
@@ -4532,11 +5012,16 @@ public final class MainActivity extends Activity {
                 applyOnlineCategoryFilter(selectedOnlineCategory);
                 String modeBanner = onlineClient.isRemoteCatalogActive()
                         ? "● 远程已连接" : "● 局域网已连接";
-                android.text.SpannableString coloredBanner = new android.text.SpannableString(modeBanner);
-                coloredBanner.setSpan(
-                        new android.text.style.ForegroundColorSpan(ThemePalette.getBrandLightText(MainActivity.this)),
-                        0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                statusText.setText(coloredBanner);
+                boolean hasActiveFilter = activeOnlineFilterCount() > 0
+                        || (searchQuery != null && !searchQuery.trim().isEmpty());
+                boolean hitLineShown = hasActiveFilter && !onlineWorks.isEmpty() && lastRenderedOnlineCategoryTotal > 0;
+                if (!hitLineShown) {
+                    android.text.SpannableString coloredBanner = new android.text.SpannableString(modeBanner);
+                    coloredBanner.setSpan(
+                            new android.text.style.ForegroundColorSpan(ThemePalette.getBrandLightText(MainActivity.this)),
+                            0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    statusText.setText(coloredBanner);
+                }
                 statusText.setContentDescription(null);
                 statusText.setClickable(false);
                 finishVisibleRefresh(modeBanner);
@@ -4605,6 +5090,19 @@ public final class MainActivity extends Activity {
             public void onError(Exception error) {
                 // 分类失败不致命：列表照样能看，只有分类数字会缺
                 Log.i("MainActivity", "在线分类刷新失败: " + error.getMessage());
+            }
+        });
+        onlineClient.fetchFilterOptions(new OnlineGalleryClient.Callback<OnlineGalleryClient.FilterOptionsResult>() {
+            @Override
+            public void onSuccess(OnlineGalleryClient.FilterOptionsResult result) {
+                lastFilterOptions = result;
+                if (isOnlineMode && !showingTrash && !showingOnlineRecycle) {
+                    updateActiveFilterChipsBar();
+                }
+            }
+            @Override
+            public void onError(Exception error) {
+                Log.i("MainActivity", "在线筛选维度刷新失败: " + error.getMessage());
             }
         });
     }
@@ -4800,7 +5298,20 @@ public final class MainActivity extends Activity {
         onlineCategoryButtons.clear();
         onlineCategoryLabels.clear();
 
-        int totalCount = catResult != null ? catResult.total : entries.size();
+        boolean hasLiveEntries = entries != null && !entries.isEmpty();
+        java.util.Map<String, Integer> liveCounts = new java.util.LinkedHashMap<>();
+        if (hasLiveEntries) {
+            for (OnlineWorkEntry w : entries) {
+                String dest = w.destination;
+                if (dest == null || dest.trim().isEmpty()) {
+                    dest = w.categoryRaw;
+                }
+                if (dest == null || dest.trim().isEmpty()) continue;
+                dest = dest.trim();
+                liveCounts.put(dest, liveCounts.getOrDefault(dest, 0) + 1);
+            }
+        }
+        int totalCount = hasLiveEntries ? entries.size() : (catResult != null ? catResult.total : 0);
         String allLabel = "全部 " + totalCount;
         Button allBtn = createOnlineCategoryButton(WorkCategory.ALL, "全部", allLabel,
                 WorkCategory.ALL.equals(selectedOnlineCategory), false);
@@ -4813,31 +5324,25 @@ public final class MainActivity extends Activity {
 
         if (catResult != null && catResult.categories != null) {
             for (OnlineGalleryClient.CategoryItem cat : catResult.categories) {
-                if (cat.count <= 0) continue;
                 if ("全部".equals(cat.name) || WorkCategory.ALL.equals(cat.name) || rawItems.containsKey(cat.name)) continue;
                 if ("待首发".equals(cat.name) || "已发1次".equals(cat.name) || "已发2次".equals(cat.name)) continue;
+                int cnt = hasLiveEntries ? liveCounts.getOrDefault(cat.name, 0) : cat.count;
+                if (cnt <= 0 && !cat.name.equals(selectedOnlineCategory)) continue;
                 String displayBase = formatFolderLabel(cat.name);
                 boolean isPinned = pinnedList.contains(cat.name);
                 int score = getOnlineCategoryUsageCount(cat.name);
-                rawItems.put(cat.name, new CategoryDisplayItem(cat.name, displayBase, cat.count, isPinned, score));
+                rawItems.put(cat.name, new CategoryDisplayItem(cat.name, displayBase, cnt, isPinned, score));
             }
         } else {
-            java.util.Map<String, Integer> destCounts = new java.util.LinkedHashMap<>();
-            for (OnlineWorkEntry w : entries) {
-                String dest = w.destination;
-                if (dest == null || dest.trim().isEmpty()) continue;
-                dest = dest.trim();
-                if (WorkCategory.ALL.equals(dest) || "全部".equals(dest)) continue;
-                if ("待首发".equals(dest) || "已发1次".equals(dest) || "已发2次".equals(dest)) continue;
-                destCounts.put(dest, destCounts.getOrDefault(dest, 0) + 1);
-            }
-            for (java.util.Map.Entry<String, Integer> item : destCounts.entrySet()) {
-                if (item.getValue() <= 0) continue;
-                if (rawItems.containsKey(item.getKey())) continue;
-                String displayBase = formatFolderLabel(item.getKey());
-                boolean isPinned = pinnedList.contains(item.getKey());
-                int score = getOnlineCategoryUsageCount(item.getKey());
-                rawItems.put(item.getKey(), new CategoryDisplayItem(item.getKey(), displayBase, item.getValue(), isPinned, score));
+            for (java.util.Map.Entry<String, Integer> item : liveCounts.entrySet()) {
+                String k = item.getKey();
+                if (WorkCategory.ALL.equals(k) || "全部".equals(k)) continue;
+                if ("待首发".equals(k) || "已发1次".equals(k) || "已发2次".equals(k)) continue;
+                if (item.getValue() <= 0 || rawItems.containsKey(k)) continue;
+                String displayBase = formatFolderLabel(k);
+                boolean isPinned = pinnedList.contains(k);
+                int score = getOnlineCategoryUsageCount(k);
+                rawItems.put(k, new CategoryDisplayItem(k, displayBase, item.getValue(), isPinned, score));
             }
         }
 
@@ -4927,11 +5432,23 @@ public final class MainActivity extends Activity {
     private void selectOnlineCategory(String catKey, boolean showToast) {
         if (catKey == null || !onlineCategoryButtons.containsKey(catKey)) return;
         selectedOnlineCategory = catKey;
+        OnlineFilterState.CategoryFilterState slot = currentOnlineFilterSlot();
+        if (!slot.autoMemory) {
+            slot.clearFilters();
+        }
+        String targetSort = (slot.sortMode == null || slot.sortMode.isEmpty() || "default".equals(slot.sortMode))
+                ? DEFAULT_ONLINE_SORT : slot.sortMode;
+        if (!targetSort.equals(currentSortKey)) {
+            currentSortKey = targetSort;
+            if (sortKeyButton != null) updateSortKeyButtonStyle();
+            sortOnlineWorks(onlineWorks, currentSortKey);
+        }
         List<String> pinnedList = getOnlinePinnedCategories();
         for (Map.Entry<String, Button> item : onlineCategoryButtons.entrySet()) {
             boolean isPinned = pinnedList.contains(item.getKey());
             applyOnlineCategoryButtonStyle(item.getValue(), item.getKey().equals(selectedOnlineCategory), isPinned);
         }
+        updateFilterButtonStyle();
         applyOnlineCategoryFilter(selectedOnlineCategory);
         Button activeBtn = onlineCategoryButtons.get(catKey);
         if (activeBtn != null && categoryScrollView != null) {
@@ -4941,7 +5458,12 @@ public final class MainActivity extends Activity {
         if (showToast) {
             String displayBase = onlineCategoryLabels.get(catKey);
             if (displayBase == null) displayBase = catKey;
-            toast("已显示 " + displayBase);
+            int fc = slot.activeCount();
+            if (slot.autoMemory && fc > 0) {
+                toast("已恢复「" + displayBase + "」上次保存的 " + fc + " 项筛选");
+            } else {
+                toast("已显示 " + displayBase);
+            }
         }
     }
 
@@ -5332,9 +5854,10 @@ public final class MainActivity extends Activity {
         renderOnlineRecycleCards();
     }
 
-    /** DSH-188：筛选指纹 = 分类 + 季节 + 流量 + 搜索词（顺序无关）。 */
+    /** DSH-188：筛选指纹 = 分类 + 多维筛选槽位 + 季节 + 流量 + 搜索词（顺序无关）。 */
     private String onlineFilterSignature() {
         return String.valueOf(selectedOnlineCategory) + "|"
+                + currentOnlineFilterSlot().signature() + "|"
                 + new java.util.TreeSet<>(selectedSeasons) + "|"
                 + new java.util.TreeSet<>(selectedFlowTypes) + "|"
                 + (searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT));
@@ -5342,8 +5865,8 @@ public final class MainActivity extends Activity {
 
     private void applyOnlineCategoryFilter(String catKey) {
         if (!isOnlineMode || showingTrash || showingOnlineRecycle) return;
-        // DSH-188：只有筛选条件真的变了才重置分页。之前无条件重置，导致 30s 自动刷新
-        // 一回来就把用户点出来的「加载更多」打回 30 套（加载更多永远无效的元凶）。
+        updateFilterButtonStyle();
+        updateActiveFilterChipsBar();
         final String filterSig = onlineFilterSignature();
         final boolean filterChanged = !filterSig.equals(lastOnlineFilterSignature);
         lastOnlineFilterSignature = filterSig;
@@ -5357,73 +5880,29 @@ public final class MainActivity extends Activity {
         CleanupSettings.Values cleanup = CleanupSettings.read(this);
         long moveAfterMs = cleanup.moveAfterMs();
 
-        // DSH-133: 批处理 O(1) 集合过滤，彻底消除每切换一次分类阻塞 3.6 秒的卡顿
         java.util.Set<String> trashedIds = OnlineWorkLifecycle.getTrashedIds(this, nowMs, moveAfterMs);
+        OnlineFilterState.CategoryFilterState slot = currentOnlineFilterSlot();
 
         currentOnlineFilteredEntries.clear();
-        for (OnlineWorkEntry work : onlineWorks) {
-            if (trashedIds.contains(work.id)) {
-                continue;
-            }
-            if (!WorkCategory.ALL.equals(catKey) && !"全部".equals(catKey)) {
-                boolean matchesCategory;
-                if ("待首发".equals(catKey)) {
-                    matchesCategory = (work.useCount == 0);
-                } else if ("已发1次".equals(catKey) || "已发1".equals(catKey)) {
-                    matchesCategory = (work.useCount == 1);
-                } else if ("已发2次".equals(catKey) || "已发2".equals(catKey) || "已用满".equals(catKey)) {
-                    matchesCategory = (work.useCount >= 2);
-                } else {
-                    String cleanCat = catKey.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").trim();
-                    if ("游戏".equals(cleanCat) || "团建游戏".equals(cleanCat) || cleanCat.contains("游戏")) {
-                        matchesCategory = "游戏".equals(work.destination)
-                                || "团建游戏".equals(work.destination)
-                                || "团建游戏成品".equals(work.destination)
-                                || (work.destination != null && work.destination.contains("游戏"));
-                    } else {
-                        matchesCategory = catKey.equals(work.destination) || cleanCat.equals(work.destination);
-                    }
-                }
-                if (!matchesCategory) continue;
-            }
-            if (!selectedSeasons.isEmpty()) {
-                String s = normalizeSeasonLabel(work.season, work.title + " " + work.destination);
-                if (!selectedSeasons.contains(s)) continue;
-            }
-            if (!selectedFlowTypes.isEmpty()) {
-                String f = (work.flowType != null && !work.flowType.isEmpty()) ? work.flowType : inferWorkFlowType(work.title + " " + work.destination);
-                if (!selectedFlowTypes.contains(f)) continue;
-            }
-            if (tokens.length > 0 && !matchesSearchTokens(work.title, work.destination, tokens)) {
-                continue;
-            }
-            currentOnlineFilteredEntries.add(work);
-        }
         int categoryTotal = 0;
         for (OnlineWorkEntry work : onlineWorks) {
             if (trashedIds.contains(work.id)) continue;
-            if (!WorkCategory.ALL.equals(catKey) && !"全部".equals(catKey)) {
-                boolean matchesCategory;
-                if ("待首发".equals(catKey)) {
-                    matchesCategory = (work.useCount == 0);
-                } else if ("已发1次".equals(catKey) || "已发1".equals(catKey)) {
-                    matchesCategory = (work.useCount == 1);
-                } else if ("已发2次".equals(catKey) || "已发2".equals(catKey) || "已用满".equals(catKey)) {
-                    matchesCategory = (work.useCount >= 2);
-                } else {
-                    String cleanCat = catKey.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").trim();
-                    if ("游戏".equals(cleanCat) || "团建游戏".equals(cleanCat) || cleanCat.contains("游戏")) {
-                        matchesCategory = "游戏".equals(work.destination)
-                                || "团建游戏".equals(work.destination)
-                                || "团建游戏成品".equals(work.destination)
-                                || (work.destination != null && work.destination.contains("游戏"));
-                    } else {
-                        matchesCategory = catKey.equals(work.destination) || cleanCat.equals(work.destination);
+            if (!matchesOnlineCategory(work, catKey)) continue;
+            categoryTotal++;
+            if (!slot.matches(work)) continue;
+            if (tokens.length > 0) {
+                StringBuilder extra = new StringBuilder();
+                extra.append(work.destination).append(' ').append(work.categoryRaw).append(' ')
+                     .append(work.subCategory).append(' ').append(work.thirdCategory).append(' ')
+                     .append(OnlineFilterState.resolveMonth(work)).append(' ');
+                if (work.facets != null) {
+                    for (List<String> fvals : work.facets.values()) {
+                        for (String fv : fvals) extra.append(fv).append(' ');
                     }
                 }
-                if (!matchesCategory) continue;
+                if (!matchesSearchTokens(work.title, extra.toString(), tokens)) continue;
             }
-            categoryTotal++;
+            currentOnlineFilteredEntries.add(work);
         }
         final int keepScrollY = (contentScroll != null && !filterChanged) ? contentScroll.getScrollY() : 0;
         renderOnlineWorksCards(currentOnlineFilteredEntries, false, categoryTotal);
@@ -5467,14 +5946,27 @@ public final class MainActivity extends Activity {
         onlineCardThumbIndex.clear();   // DSH-194：旧卡片的缩略图索引一并作废
         onlineRenderGeneration++;   // 作废一切在途分帧链
         onlineAutoLoadingMore = false;
-        boolean hasFilter = !selectedSeasons.isEmpty() || !selectedFlowTypes.isEmpty()
+        lastRenderedOnlineCategoryTotal = categoryTotal;
+        boolean hasFilter = activeOnlineFilterCount() > 0
                 || (searchQuery != null && !searchQuery.trim().isEmpty());
+        headingText.setText("");
         if (hasFilter && categoryTotal > 0) {
             scannedCountText.setText(entries.size() + "/" + categoryTotal);
-            headingText.setText("已筛选 " + entries.size() + " / 分类共 " + categoryTotal);
+            String hitLine = "● 命中 " + entries.size() + " / " + categoryTotal + " 套";
+            android.text.SpannableString ssHit = new android.text.SpannableString(hitLine);
+            ssHit.setSpan(new android.text.style.ForegroundColorSpan(ThemePalette.getBrandLightText(this)),
+                    0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            statusText.setText(ssHit);
         } else {
             scannedCountText.setText(String.valueOf(entries.size()));
-            headingText.setText("");
+            if (!onlineWorks.isEmpty() && !onlineNeedsApproval) {
+                String modeBanner = onlineClient.isRemoteCatalogActive()
+                        ? "● 远程已连接" : "● 局域网已连接";
+                android.text.SpannableString ssMode = new android.text.SpannableString(modeBanner);
+                ssMode.setSpan(new android.text.style.ForegroundColorSpan(ThemePalette.getBrandLightText(this)),
+                        0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                statusText.setText(ssMode);
+            }
         }
 
         if (entries.isEmpty()) {
@@ -5500,6 +5992,7 @@ public final class MainActivity extends Activity {
             if (hasFilter) {
                 Button clearFilterBtn = smallButton("清空筛选", true);
                 clearFilterBtn.setOnClickListener(v -> {
+                    currentOnlineFilterSlot().clearFilters();
                     selectedSeasons.clear();
                     selectedFlowTypes.clear();
                     searchQuery = "";
@@ -5508,6 +6001,7 @@ public final class MainActivity extends Activity {
                             .remove(PREF_ONLINE_FILTER_SEASONS)
                             .remove(PREF_ONLINE_FILTER_FLOWS)
                             .apply();
+                    persistOnlineFilterMemory();
                     updateFilterButtonStyle();
                     applyOnlineCategoryFilter(selectedOnlineCategory);
                     toast("已清空筛选条件");
@@ -6198,6 +6692,7 @@ public final class MainActivity extends Activity {
             localDl.delete();
         }
 
+        updateOnlineCategoryCounts(lastCategoriesResult, onlineWorks);
         applyOnlineCategoryFilter(selectedOnlineCategory);
     }
 

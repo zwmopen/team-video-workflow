@@ -19,6 +19,7 @@ public enum OnlineListCache {
     private static let dirName = "online_cache"
     private static let fileWorks = "last_works.json"
     private static let fileCategories = "last_categories.json"
+    private static let fileFilterOptions = "last_filter_options.json"
 
     // MARK: - 路径
 
@@ -66,6 +67,14 @@ public enum OnlineListCache {
 
     public static func loadCategories() -> Data? {
         return read(named: fileCategories)
+    }
+
+    public static func saveFilterOptions(_ data: Data) {
+        write(named: fileFilterOptions, data: data)
+    }
+
+    public static func loadFilterOptions() -> Data? {
+        return read(named: fileFilterOptions)
     }
 
     // MARK: - 维护

@@ -33,6 +33,7 @@ final class OnlineListCache {
     private static final String DIR_NAME = "online_cache";
     private static final String FILE_WORKS = "last_works.json";
     private static final String FILE_CATEGORIES = "last_categories.json";
+    private static final String FILE_FILTER_OPTIONS = "last_filter_options.json";
 
     /** 快照保质期：4 小时。超期直接丢弃，杜绝展示已删除的历史幽灵作品。 */
     static final long MAX_AGE_MS = 4L * 3600 * 1000L;
@@ -51,6 +52,14 @@ final class OnlineListCache {
 
     static void saveCategories(Context c, String json) {
         write(c, new File(dir(c), FILE_CATEGORIES), json);
+    }
+
+    static void saveFilterOptions(Context c, String json) {
+        write(c, new File(dir(c), FILE_FILTER_OPTIONS), json);
+    }
+
+    static String loadFilterOptions(Context c) {
+        return read(c, new File(dir(c), FILE_FILTER_OPTIONS));
     }
 
     /**

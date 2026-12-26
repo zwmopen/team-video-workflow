@@ -1373,6 +1373,96 @@ def main():
         c33_srv and c33_and and c33_ios,
         "srv=%s and=%s ios=%s" % (c33_srv, c33_and, c33_ios)))
 
+    # ── C34 通用多维筛选引擎 + 分一级目录独立记忆（双端对等） ──
+    and_filter_state = "\n".join(t for p, t in AND_SRC if p.name == "OnlineFilterState.java")
+    ios_filter_state = "\n".join(t for p, t in IOS_SRC if p.name == "OnlineFilterState.swift")
+    c34_and = (
+        "final class OnlineFilterState" in and_filter_state
+        and "class MemoryStore" in and_filter_state
+        and "countFacet(" in and_filter_state
+        and "applyQuickPreset(" in and_filter_state
+    )
+    c34_ios = (
+        "struct OnlineCategoryFilterState" in ios_filter_state
+        and "final class OnlineFilterMemoryStore" in ios_filter_state
+        and "func countFacet(" in ios_filter_state
+        and "func applyQuickPreset(" in ios_filter_state
+    )
+    results.append(check(
+        "C34 通用多维筛选引擎与分一级目录独立记忆（双端对等）",
+        c34_and and c34_ios,
+        "and=%s ios=%s" % (c34_and, c34_ios)))
+
+    # ── C35 主界面已生效筛选条件条（单条 × 删除 + 清空，双端对等） ──
+    c35_and = (
+        "updateActiveFilterChipsBar(" in and_main
+        and "toActiveChips(" in and_main
+    )
+    c35_ios = (
+        "activeFilterChipsContainer" in cv
+        and "updateActiveFilterChipsBar()" in cv
+        and "removeActiveFilterChipTapped(" in cv
+        and "clearAllOnlineFiltersTapped" in cv
+    )
+    results.append(check(
+        "C35 主界面已生效筛选条件条（单条取消 + 一键清空）",
+        c35_and and c35_ios,
+        "and=%s ios=%s" % (c35_and, c35_ios)))
+
+    # ── C36 动态可滚动多维筛选面板（facetDefs + 标签搜索 + 自动记忆 + 命中计数） ──
+    c36_srv = (
+        '"facetDefs": facet_defs' in svc_text
+        and '"months":' in svc_text
+        and '"subCategoriesByCategory":' in svc_text
+    )
+    c36_and = (
+        "facetDefs" in and_client_text
+        and "fetchFilterOptions" in and_client_text
+        and "autoMemory" in and_main
+        and "appendFacetGroup(" in and_main
+    )
+    c36_ios = (
+        "facetDefs" in ios_filter_state
+        and "fetchFilterOptions" in ios_client_text
+        and "tagSearchField" in cv
+        and "autoMemorySwitch" in cv
+        and "confirmButton.setTitle(\"确认筛选（命中" in cv
+    )
+    results.append(check(
+        "C36 动态可滚动多维筛选面板（facetDefs + 搜索 + 自动记忆）",
+        c36_srv and c36_and and c36_ios,
+        "srv=%s and=%s ios=%s" % (c36_srv, c36_and, c36_ios)))
+
+    # ── C37 多级目录与动态维度字段在解析与状态合并中完整透传（防被合并覆盖丢失） ──
+    and_entry_text = "\n".join(t for p, t in AND_SRC if p.name == "OnlineWorkEntry.java")
+    c37_srv = (
+        '"categoryRaw"' in svc_text
+        and '"subCategory"' in svc_text
+        and '"thirdCategory"' in svc_text
+        and '"month"' in svc_text
+        and '"facets"' in svc_text
+    )
+    c37_and = (
+        "categoryRaw" in and_entry_text
+        and "subCategory" in and_entry_text
+        and "thirdCategory" in and_entry_text
+        and "mergedEntry.categoryRaw = w.categoryRaw;" in and_main
+        and "mergedEntry.subCategory = w.subCategory;" in and_main
+        and "mergedEntry.facets = w.facets;" in and_main
+    )
+    c37_ios = (
+        "let categoryRaw: String" in ios_client_text
+        and "let subCategory: String" in ios_client_text
+        and "let thirdCategory: String" in ios_client_text
+        and "categoryRaw: w.categoryRaw" in cv
+        and "subCategory: w.subCategory" in cv
+        and "facets: w.facets" in cv
+    )
+    results.append(check(
+        "C37 多级目录与动态维度字段解析及状态合并透传（三端对等）",
+        c37_srv and c37_and and c37_ios,
+        "srv=%s and=%s ios=%s" % (c37_srv, c37_and, c37_ios)))
+
     print()
     bad = results.count(False)
     if bad:

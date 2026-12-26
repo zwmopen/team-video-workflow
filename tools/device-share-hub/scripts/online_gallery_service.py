@@ -2748,6 +2748,9 @@ class WorkScanner:
             self.enable_source_compare = bool(enable_source_compare)
         self.root = os.path.realpath(root) if library_profile == "generic" else os.path.abspath(root)
         self._generic_categories: Tuple[str, ...] = ()
+        self._generic_raw_to_display: Dict[str, str] = {}
+        self._filter_rules_cache_key: Tuple[str, float] = ("", -1.0)
+        self._filter_rules_cache: Dict[str, Any] = {"stripNumberPrefix": True, "dimensions": []}
         self.catalog_epoch = secrets.token_hex(8)
         # 【DSH-117】必须是**可重入锁**：get_work() 已经持有 _lock 时内部会再调
         # scan()，而 scan() 开头又要拿同一把锁 —— 普通 Lock 非重入 ⇒ 自死锁。
@@ -2828,8 +2831,8 @@ class WorkScanner:
 
     def _generic_file_path(self, raw: str, extensions) -> Optional[str]:
         parts = raw.replace("\\", "/").split("/")
-        if (len(parts) != 3
-                or any(not part or part.startswith((".", "_")) for part in parts[:2])
+        if (not (3 <= len(parts) <= 5)
+                or any(not part or part in (".", "..") or part.startswith((".", "_")) for part in parts[:-1])
                 or any(":" in part or "\0" in part for part in parts)
                 or os.path.splitext(parts[-1])[1].lower() not in extensions):
             return None
@@ -2840,13 +2843,170 @@ class WorkScanner:
                 return None
         return candidate if os.path.isfile(candidate) else None
 
+    @staticmethod
+    def _build_generic_l1_display_map(
+        raw_categories: Tuple[str, ...], strip_prefix: bool = True
+    ) -> Tuple[Dict[str, str], Dict[str, str]]:
+        """Map raw L1 folder names to clean display names with collision fallback."""
+        raw_to_disp: Dict[str, str] = {}
+        disp_to_raw: Dict[str, str] = {}
+        if not strip_prefix:
+            for raw in raw_categories:
+                raw_to_disp[raw] = raw
+                disp_to_raw[raw] = raw
+            return raw_to_disp, disp_to_raw
+
+        candidates: Dict[str, str] = {}
+        counts: Dict[str, int] = {}
+        for raw in raw_categories:
+            stripped = re.sub(r"^\d+[_\-\s]+", "", raw).strip() or raw
+            candidates[raw] = stripped
+            counts[stripped] = counts.get(stripped, 0) + 1
+        for raw in raw_categories:
+            cand = candidates[raw]
+            disp = cand if counts.get(cand, 0) == 1 else raw
+            raw_to_disp[raw] = disp
+            disp_to_raw[disp] = raw
+        return raw_to_disp, disp_to_raw
+
+    def _load_filter_rules(self) -> Dict[str, Any]:
+        """Hot-load optional <root>/_gallery_filter_rules.json (underscore prefix = ignored as work)."""
+        rules_path = os.path.join(self.root, "_gallery_filter_rules.json")
+        try:
+            mtime = os.path.getmtime(rules_path)
+        except OSError:
+            self._filter_rules_cache_key = (rules_path, -1.0)
+            self._filter_rules_cache = {"stripNumberPrefix": True, "dimensions": []}
+            return self._filter_rules_cache
+        cache_key = (rules_path, mtime)
+        if cache_key == self._filter_rules_cache_key:
+            return self._filter_rules_cache
+        parsed: Dict[str, Any] = {"stripNumberPrefix": True, "dimensions": []}
+        try:
+            with open(rules_path, "r", encoding="utf-8-sig") as fp:
+                raw = json.load(fp)
+            if isinstance(raw, dict):
+                strip_pref = bool(raw.get("stripNumberPrefix", True))
+                dims_out: List[Dict[str, Any]] = []
+                for item in (raw.get("dimensions") or []):
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("key") or "").strip()
+                    label = str(item.get("label") or key).strip()
+                    if not key:
+                        continue
+                    match_from = [str(f).strip() for f in (item.get("matchFrom") or ["title", "subCategory", "thirdCategory", "tags"]) if str(f).strip()]
+                    multi = bool(item.get("multi", True))
+                    keywords = [str(k).strip() for k in (item.get("keywords") or []) if str(k).strip()]
+                    groups_raw = item.get("groups") or {}
+                    groups: Dict[str, List[str]] = {}
+                    if isinstance(groups_raw, dict):
+                        for gk, gv in groups_raw.items():
+                            gname = str(gk).strip()
+                            if not gname:
+                                continue
+                            if isinstance(gv, list):
+                                kws = [str(x).strip() for x in gv if str(x).strip()]
+                                if kws:
+                                    groups[gname] = kws
+                    if keywords or groups:
+                        dims_out.append({
+                            "key": key,
+                            "label": label,
+                            "multi": multi,
+                            "matchFrom": match_from,
+                            "keywords": keywords,
+                            "groups": groups,
+                        })
+                parsed = {"stripNumberPrefix": strip_pref, "dimensions": dims_out}
+        except Exception as exc:
+            _scan_error("filter-rules", rules_path, exc)
+        self._filter_rules_cache_key = cache_key
+        self._filter_rules_cache = parsed
+        return parsed
+
+    @staticmethod
+    def _extract_work_month(
+        sub_category: str,
+        third_category: str,
+        title: str,
+        formatted_date: str,
+        created_at_ms: int,
+    ) -> str:
+        """Extract canonical '01月'..'12月' from folder path, title, date, or timestamp."""
+        for src in (sub_category, third_category, title):
+            m = re.search(r"(?<!\d)(0?[1-9]|1[0-2])月", str(src or ""))
+            if m:
+                return f"{int(m.group(1)):02d}月"
+        fd = str(formatted_date or "")
+        if len(fd) >= 7 and fd[4] == "-" and fd[5:7].isdigit():
+            mm = int(fd[5:7])
+            if 1 <= mm <= 12:
+                return f"{mm:02d}月"
+        if created_at_ms and created_at_ms > 0:
+            try:
+                sec = created_at_ms / 1000.0 if created_at_ms > 10_000_000_000 else float(created_at_ms)
+                return f"{datetime.fromtimestamp(sec).month:02d}月"
+            except Exception:
+                pass
+        return ""
+
+    @staticmethod
+    def _evaluate_work_facets(work: Dict[str, Any], rules: Dict[str, Any]) -> Dict[str, List[str]]:
+        """Evaluate optional rule dimensions against a work dictionary."""
+        dims = rules.get("dimensions") or []
+        if not dims:
+            return {}
+        facets: Dict[str, List[str]] = {}
+        for dim in dims:
+            key = dim["key"]
+            parts: List[str] = []
+            for field in dim.get("matchFrom") or ("title", "tags"):
+                val = work.get(field)
+                if isinstance(val, list):
+                    parts.extend(str(x) for x in val if x)
+                elif val:
+                    parts.append(str(val))
+            blob = " ".join(parts)
+            blob_low = blob.lower()
+            hits: List[str] = []
+            for kw in (dim.get("keywords") or []):
+                if kw.lower() in blob_low and kw not in hits:
+                    hits.append(kw)
+            for gname, kws in (dim.get("groups") or {}).items():
+                if any(kw.lower() in blob_low for kw in kws) and gname not in hits:
+                    hits.append(gname)
+            facets[key] = hits
+        return facets
+
     def generic_category_entries(self, works: List[Dict[str, Any]], revision: int) -> List[Dict[str, Any]]:
         with self._scan_state_lock:
-            counts = dict.fromkeys(self._generic_categories, 0) if self._cached_scan_revision == revision else {}
+            raw_cats = self._generic_categories
+            raw_to_disp = dict(self._generic_raw_to_display)
+            use_ordered = (self._cached_scan_revision == revision) and bool(raw_cats)
+        if not use_ordered:
+            counts: Dict[str, int] = {}
+            for work in works:
+                name = work["destination"]
+                counts[name] = counts.get(name, 0) + 1
+            return [{"name": name, "count": count} for name, count in sorted(counts.items())]
+
+        raw_counts: Dict[str, int] = {r: 0 for r in raw_cats}
+        extra_counts: Dict[str, int] = {}
         for work in works:
-            name = work["destination"]
-            counts[name] = counts.get(name, 0) + 1
-        return [{"name": name, "count": count} for name, count in sorted(counts.items())]
+            r = work.get("categoryRaw") or ""
+            if r in raw_counts:
+                raw_counts[r] += 1
+            else:
+                name = work["destination"]
+                extra_counts[name] = extra_counts.get(name, 0) + 1
+        entries: List[Dict[str, Any]] = []
+        for raw in raw_cats:
+            disp = raw_to_disp.get(raw, raw)
+            entries.append({"name": disp, "rawName": raw, "count": raw_counts.get(raw, 0)})
+        for name, count in sorted(extra_counts.items()):
+            entries.append({"name": name, "rawName": name, "count": count})
+        return entries
 
     def _iter_work_dirs(self, base: str):
         """遍历某个阶段库下的作品目录，兼容「作品集_xxx[转]」这类中间层。
@@ -3995,47 +4155,74 @@ class WorkScanner:
                 return self._cached_works
             with self._scan_state_lock:
                 start_mutation_seq = self._mutation_seq
+            rules = self._load_filter_rules()
+            rules_sig = (self._filter_rules_cache_key, json.dumps(rules, sort_keys=True, ensure_ascii=False))
             categories = tuple(self._generic_dirs(self.root))
+            raw_to_disp, _ = self._build_generic_l1_display_map(
+                categories, strip_prefix=bool(rules.get("stripNumberPrefix", True))
+            )
             works = []
             active_paths = set()
+
+            def _enrich_generic_work(w: Dict[str, Any], raw_l1: str, l2: str, l3: str) -> Dict[str, Any]:
+                disp_l1 = raw_to_disp.get(raw_l1, raw_l1)
+                w["categoryRaw"] = raw_l1
+                w["destination"] = disp_l1
+                w["shelf"] = disp_l1
+                w["subCategory"] = l2
+                w["thirdCategory"] = l3
+                month = self._extract_work_month(
+                    l2, l3, w.get("title", ""), w.get("formattedDate", ""), int(w.get("createdAtMs") or 0)
+                )
+                w["month"] = month
+                facets = self._evaluate_work_facets(w, rules)
+                w["facets"] = facets
+                # Keep searchBlob aligned with extracted hierarchy/facet terms (in-memory only)
+                extra_terms = [raw_l1, disp_l1, l2, l3, month]
+                for vals in facets.values():
+                    extra_terms.extend(vals)
+                extra_str = " ".join(t for t in extra_terms if t)
+                if extra_str:
+                    w["searchBlob"] = (str(w.get("searchBlob") or "") + " " + extra_str).strip()
+                return w
+
             for category in categories:
+                disp_cat = raw_to_disp.get(category, category)
                 directory = os.path.join(self.root, category)
                 for name in self._generic_dirs(directory):
                     path = os.path.join(directory, name)
                     active_paths.add(path)
                     try:
-                        work = self._inspect_work_dir(path, name, "待首发", 0, default_category=category)
+                        work = self._inspect_work_dir(path, name, "待首发", 0, default_category=disp_cat)
                     except (OSError, ValueError, TypeError, AttributeError) as exc:
                         _scan_error("generic-work", path, exc)
                         work = None
                     if work is not None and (work.get("imageCount", 0) > 0 or not work.get("copyMissing", True)):
-                        works.append(work)
+                        works.append(_enrich_generic_work(work, category, "", ""))
                     else:
-                        # 兼容两级分类子目录（如 03_团建泛流量合集/杭州/<作品>），跳过纯空分类目录避免空壳错误
-                        child_cat = extract_category_from_folder_name(name) or category
+                        # 兼容两级分类子目录（如 01_精准团建/01月/<作品>），保持一级归属不变
                         for child_name in self._generic_dirs(path):
                             child_path = os.path.join(path, child_name)
                             active_paths.add(child_path)
                             try:
-                                c_work = self._inspect_work_dir(child_path, child_name, "待首发", 0, default_category=child_cat)
+                                c_work = self._inspect_work_dir(child_path, child_name, "待首发", 0, default_category=disp_cat)
                             except (OSError, ValueError, TypeError, AttributeError) as exc:
                                 _scan_error("generic-child-work", child_path, exc)
                                 continue
                             if c_work is not None and (c_work.get("imageCount", 0) > 0 or not c_work.get("copyMissing", True)):
-                                works.append(c_work)
+                                works.append(_enrich_generic_work(c_work, category, name, ""))
                             else:
-                                # 兼容三级分类子目录（如 01_精准团建/01月/桐庐/<作品>）
-                                grandchild_cat = extract_category_from_folder_name(child_name) or child_cat
+                                # 兼容三级分类子目录（如 01_精准团建/01月/桐庐/<作品>），保持一级归属不变
                                 for grandchild_name in self._generic_dirs(child_path):
                                     grandchild_path = os.path.join(child_path, grandchild_name)
                                     active_paths.add(grandchild_path)
                                     try:
-                                        gc_work = self._inspect_work_dir(grandchild_path, grandchild_name, "待首发", 0, default_category=grandchild_cat)
+                                        gc_work = self._inspect_work_dir(grandchild_path, grandchild_name, "待首发", 0, default_category=disp_cat)
                                     except (OSError, ValueError, TypeError, AttributeError) as exc:
                                         _scan_error("generic-grandchild-work", grandchild_path, exc)
                                         continue
                                     if gc_work is not None and (gc_work.get("imageCount", 0) > 0 or not gc_work.get("copyMissing", True)):
-                                        works.append(gc_work)
+                                        works.append(_enrich_generic_work(gc_work, category, name, child_name))
 
             self._inspect_cache = {
                 key: value for key, value in self._inspect_cache.items() if key[0] in active_paths
@@ -4045,10 +4232,18 @@ class WorkScanner:
                     self._scan_pending_force = True
                     return list(self._cached_works)
                 self._last_scan_time = time.time()
-                if self._cached_scan_revision and self._generic_categories == categories and self._cached_works == works:
+                if (
+                    self._cached_scan_revision
+                    and self._generic_categories == categories
+                    and self._generic_raw_to_display == raw_to_disp
+                    and getattr(self, "_generic_rules_sig", None) == rules_sig
+                    and self._cached_works == works
+                ):
                     return self._cached_works
                 self._works_by_id = {work["id"]: work for work in works}
                 self._generic_categories = categories
+                self._generic_raw_to_display = raw_to_disp
+                self._generic_rules_sig = rules_sig
                 self._scan_revision += 1
                 self._cached_scan_revision = self._scan_revision
                 self._cached_works = works
@@ -4270,6 +4465,9 @@ class WorkScanner:
         }
 
         if self.library_profile == "generic":
+            rules_path = os.path.join(self.root, "_gallery_filter_rules.json")
+            if os.path.isfile(rules_path):
+                out.add((rules_path, _safe_mtime(rules_path)))
             for category in self._generic_dirs(self.root):
                 category_path = os.path.join(self.root, category)
                 out.add((category_path, _safe_mtime(category_path)))
@@ -4279,10 +4477,9 @@ class WorkScanner:
                     for sub in self._generic_dirs(work_path):
                         sub_path = os.path.join(work_path, sub)
                         out.add((sub_path, _safe_mtime(sub_path)))
-                        if re.match(r"^\d{2}月$|^四季通用$", work):
-                            for gc in self._generic_dirs(sub_path):
-                                gc_path = os.path.join(sub_path, gc)
-                                out.add((gc_path, _safe_mtime(gc_path)))
+                        for gc in self._generic_dirs(sub_path):
+                            gc_path = os.path.join(sub_path, gc)
+                            out.add((gc_path, _safe_mtime(gc_path)))
             return out
 
         # 1. 扫描所有非 . 非 _ 开头的目录及根目录直出作品
@@ -6942,6 +7139,10 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 season_counts.clear()
                 flow_counts.clear()
             tag_counts: Dict[str, int] = {}
+            month_counts: Dict[str, int] = {}
+            sub_by_cat: Dict[str, Dict[str, int]] = {}
+            rules = self.scanner._load_filter_rules() if generic else {"stripNumberPrefix": False, "dimensions": []}
+            facet_counts: Dict[str, Dict[str, int]] = {d["key"]: {} for d in (rules.get("dimensions") or [])}
             for w in works:
                 season = _normalize_season_label(w.get("season")) or ("" if generic else "四季通用")
                 flow_type = w.get("flowType") or ("" if generic else "精准流量团建")
@@ -6952,11 +7153,44 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 for t in w.get("tags") or []:
                     if t not in season_counts and t not in flow_counts:
                         tag_counts[t] = tag_counts.get(t, 0) + 1
+                m_val = str(w.get("month") or "").strip()
+                if m_val:
+                    month_counts[m_val] = month_counts.get(m_val, 0) + 1
+                sub_val = str(w.get("subCategory") or "").strip()
+                if sub_val:
+                    cat_key = str(w.get("destination") or "")
+                    sub_bucket = sub_by_cat.setdefault(cat_key, {})
+                    sub_bucket[sub_val] = sub_bucket.get(sub_val, 0) + 1
+                w_facets = w.get("facets") or {}
+                for d_key, bucket in facet_counts.items():
+                    for fv in (w_facets.get(d_key) or []):
+                        if fv:
+                            bucket[fv] = bucket.get(fv, 0) + 1
+
+            facet_defs = []
+            for d in (rules.get("dimensions") or []):
+                d_key = d["key"]
+                bucket = facet_counts.get(d_key) or {}
+                opts = [{"name": k, "count": v} for k, v in sorted(bucket.items(), key=lambda x: (-x[1], x[0]))]
+                facet_defs.append({
+                    "key": d_key,
+                    "label": d.get("label") or d_key,
+                    "multi": bool(d.get("multi", True)),
+                    "options": opts,
+                })
+
             self.send_json(200, {
                 "ok": True,
                 "seasons": [{"name": k, "count": season_counts.get(k, 0)} for k in (sorted(season_counts) if generic else ("春季", "夏季", "秋季", "冬季", "四季通用"))],
                 "flowTypes": [{"name": k, "count": flow_counts.get(k, 0)} for k in (sorted(flow_counts) if generic else ("精准流量团建", "泛流量游戏攻略"))],
                 "tags": [{"name": k, "count": v} for k, v in sorted(tag_counts.items(), key=lambda x: -x[1])[:20]],
+                "months": [{"name": k, "count": v} for k, v in sorted(month_counts.items())],
+                "subCategoriesByCategory": {
+                    cat: [{"name": k, "count": v} for k, v in sorted(b.items(), key=lambda x: x[0])]
+                    for cat, b in sorted(sub_by_cat.items())
+                },
+                "facetDefs": facet_defs,
+                "stripNumberPrefix": bool(rules.get("stripNumberPrefix", True)),
                 "total": len(works),
                 "scanRevision": scan_revision,
             })
@@ -7068,7 +7302,7 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
             for w in works:
                 # 分类过滤（支持专题分类、游戏与地域分类，严格 1:1 匹配本地货架；若粘贴路径搜索则跨全部分类匹配）
                 if generic:
-                    if exact_category and w.get("destination") != exact_category:
+                    if exact_category and w.get("destination") != exact_category and w.get("categoryRaw") != exact_category:
                         continue
                 elif category and category != "全部" and category not in ("已发送", "_已发送", "已使用", "回收站") and not is_path_search:
                     clean_cat = category.replace("🌕", "").replace("🇨🇳", "").replace("🎮", "").replace("🏷️", "").strip()
@@ -7118,9 +7352,12 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                     if not target_tags.intersection(w_tags):
                         continue
 
-                # 搜索关键词过滤（含标题、路径、ID、季节、流量类型、标签与正文）
+                # 搜索关键词过滤（含标题、路径、ID、目录层级、月份、季节、流量类型、动态维度、标签与正文）
                 if tokens:
-                    extra_meta = f"{w.get('title', '')} {w.get('rawTitle', '')} {w.get('path', '')} {w.get('id', '')} {w.get('season', '')} {w.get('flowType', '')} {' '.join(w.get('tags') or [])}".lower()
+                    facet_vals = " ".join(
+                        v for vals in (w.get("facets") or {}).values() for v in (vals or [])
+                    )
+                    extra_meta = f"{w.get('title', '')} {w.get('rawTitle', '')} {w.get('categoryRaw', '')} {w.get('destination', '')} {w.get('subCategory', '')} {w.get('thirdCategory', '')} {w.get('month', '')} {facet_vals} {w.get('path', '')} {w.get('id', '')} {w.get('season', '')} {w.get('flowType', '')} {' '.join(w.get('tags') or [])}".lower()
                     text_blob = (extra_meta + " " + work_text_blob(w, with_title=False).lower())
                     if not all(token in text_blob for token in tokens):
                         continue
@@ -9906,11 +10143,18 @@ class OnlineGalleryHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": False, "error": action_desc})
                 return
 
-            # 联动清理：自动物理清除所有指向该本体的软链接镜像
-            try:
-                cleanup_junctions_for_source(dir_path, self.scanner.root)
-            except Exception as _ce:
-                print(f"[Warn] 清理关联软链接失败: {_ce}")
+            # 联动清理：仅非 generic 模式存在软链接镜像，放到后台线程执行，避免删除接口阻塞全盘扫描
+            if self.scanner.library_profile != "generic":
+                def _bg_cleanup_junctions(src_path, root_path):
+                    try:
+                        cleanup_junctions_for_source(src_path, root_path)
+                    except Exception as _ce:
+                        print(f"[Warn] 清理关联软链接失败: {_ce}")
+                threading.Thread(
+                    target=_bg_cleanup_junctions,
+                    args=(dir_path, self.scanner.root),
+                    daemon=True,
+                ).start()
 
             remaining_after_del = self.scanner.apply_work_mutation_in_memory(
                 work_id,

@@ -69,6 +69,12 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
     public let flowType: String
     /// 完整标签数组
     public let tags: [String]
+    /// 通用多级目录与动态维度（零硬编码）
+    public let categoryRaw: String
+    public let subCategory: String
+    public let thirdCategory: String
+    public let month: String
+    public let facets: [String: [String]]
     public let workLabels: AlbumWorkLabels
     /// 对比视图专用：每页成品图对应的原素材请求标识（如 "__src__:P1_封面.png"）
     public let sourceImages: [String]
@@ -98,7 +104,9 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
                 sourceImages: [String] = [], sourceNames: [String] = [],
                 hasSourceCompare: Bool = false, maxSimilarity: Double = 0, similarityTag: String = "",
                 pipelineBadge: String = "网页GPT", formattedDate: String = "2026-10-20-10:20", imageCountText: String = "",
-                videoFilename: String = "", livePhotos: [String: String] = [:]) {
+                videoFilename: String = "", livePhotos: [String: String] = [:],
+                categoryRaw: String = "", subCategory: String = "", thirdCategory: String = "",
+                month: String = "", facets: [String: [String]] = [:]) {
         self.id = id
         self.title = title.isEmpty ? id : title
         self.destination = destination.isEmpty ? "其他" : destination
@@ -128,6 +136,11 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
         self.season = season
         self.flowType = flowType
         self.tags = tags
+        self.categoryRaw = categoryRaw
+        self.subCategory = subCategory
+        self.thirdCategory = thirdCategory
+        self.month = month
+        self.facets = facets
         self.workLabels = workLabels
         self.sourceImages = sourceImages
         self.sourceNames = sourceNames
@@ -188,6 +201,18 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
         let originDevice = (dict["originDevice"] as? String) ?? ""
         let dispatchedVersions = (dict["dispatchedVersions"] as? [String]) ?? []
         let tags = (dict["tags"] as? [String]) ?? []
+        let categoryRaw = ((dict["categoryRaw"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let subCategory = ((dict["subCategory"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let thirdCategory = ((dict["thirdCategory"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let month = ((dict["month"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var facets: [String: [String]] = [:]
+        if let fDict = dict["facets"] as? [String: Any] {
+            for (k, v) in fDict {
+                if let arr = v as? [Any] {
+                    facets[k] = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                }
+            }
+        }
         // Keep empty slots: sourceImages/sourceNames are page-aligned with images.
         // Filtering or compressing them shifts later pages onto the wrong output.
         let rawSourceImages = (dict["sourceImages"] as? [Any] ?? []).map {
@@ -294,7 +319,12 @@ public struct OnlineWorkEntry: Identifiable, Hashable {
             similarityTag: similarityTag,
             pipelineBadge: pipelineBadge, formattedDate: formattedDate, imageCountText: imageCountText,
             videoFilename: (dict["videoFilename"] as? String) ?? "",
-            livePhotos: (dict["livePhotos"] as? [String: String]) ?? [:]
+            livePhotos: (dict["livePhotos"] as? [String: String]) ?? [:],
+            categoryRaw: categoryRaw,
+            subCategory: subCategory,
+            thirdCategory: thirdCategory,
+            month: month,
+            facets: facets
         )
     }
 }
@@ -1428,6 +1458,68 @@ public final class OnlineGalleryClient {
     private static func queryParam(_ name: String, from url: URL) -> String? {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         return items.first(where: { $0.name == name })?.value
+    }
+
+    public func fetchFilterOptions(completion: @escaping (Result<OnlineFilterOptionsResult, Error>) -> Void) {
+        let candidates = orderedDirectCandidates()
+        guard !candidates.isEmpty else {
+            completion(.failure(NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效的服务器地址"])))
+            return
+        }
+        performFetchFilterOptionsLanTask(candidates: candidates, candidateIndex: 0, lastError: nil, completion: completion)
+    }
+
+    private func performFetchFilterOptionsLanTask(
+        candidates: [String],
+        candidateIndex: Int,
+        lastError: Error? = nil,
+        completion: @escaping (Result<OnlineFilterOptionsResult, Error>) -> Void
+    ) {
+        guard candidateIndex < candidates.count else {
+            let err = lastError ?? NSError(domain: "OnlineGallery", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法获取筛选维度"])
+            DispatchQueue.main.async { completion(.failure(err)) }
+            return
+        }
+        let baseUrl = candidates[candidateIndex]
+        guard let url = URL(string: "\(baseUrl)/api/online/filter-options") else {
+            performFetchFilterOptionsLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, lastError: lastError, completion: completion)
+            return
+        }
+        var request = galleryRead(url)
+        request.timeoutInterval = 8.0
+        session.dataTask(with: galleryTimedRequest(request)) { [weak self] data, response, error in
+            guard let self = self else { return }
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            let httpOK = statusCode.map { (200..<300).contains($0) } ?? false
+            if statusCode == 403 {
+                let err = Self.parse403Error(data: data)
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+            if let error = error ?? (httpOK ? nil : URLError(.badServerResponse)) {
+                if Self.isLoopback(baseUrl) {
+                    self.markLoopbackFailed()
+                }
+                if candidateIndex + 1 < candidates.count {
+                    self.performFetchFilterOptionsLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, lastError: error, completion: completion)
+                    return
+                }
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            guard let data = data,
+                  let decoded = try? JSONDecoder().decode(OnlineFilterOptionsResult.self, from: data) else {
+                let decodeErr = NSError(domain: "OnlineGallery", code: -2, userInfo: [NSLocalizedDescriptionKey: "筛选维度解析失败"])
+                if candidateIndex + 1 < candidates.count {
+                    self.performFetchFilterOptionsLanTask(candidates: candidates, candidateIndex: candidateIndex + 1, lastError: decodeErr, completion: completion)
+                    return
+                }
+                DispatchQueue.main.async { completion(.failure(decodeErr)) }
+                return
+            }
+            OnlineListCache.saveFilterOptions(data)
+            DispatchQueue.main.async { completion(.success(decoded)) }
+        }.resume()
     }
 
     public func fetchCategories(refresh: Bool = false, completion: @escaping (Result<OnlineCategoriesResult, Error>) -> Void) {

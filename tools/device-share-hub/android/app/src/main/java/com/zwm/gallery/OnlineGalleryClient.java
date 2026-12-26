@@ -165,6 +165,37 @@ public final class OnlineGalleryClient {
         }
     }
 
+    public static final class FacetDefinition {
+        public final String key;
+        public final String label;
+        public final boolean multi;
+        public final List<CategoryItem> options;
+
+        public FacetDefinition(String key, String label, boolean multi, List<CategoryItem> options) {
+            this.key = key;
+            this.label = label;
+            this.multi = multi;
+            this.options = options == null ? Collections.emptyList() : options;
+        }
+    }
+
+    public static final class FilterOptionsResult {
+        public final List<FacetDefinition> facetDefs;
+        public final List<CategoryItem> months;
+        public final List<CategoryItem> tags;
+        public final int total;
+        public final String rawJson;
+
+        public FilterOptionsResult(List<FacetDefinition> facetDefs, List<CategoryItem> months,
+                                   List<CategoryItem> tags, int total, String rawJson) {
+            this.facetDefs = facetDefs == null ? Collections.emptyList() : facetDefs;
+            this.months = months == null ? Collections.emptyList() : months;
+            this.tags = tags == null ? Collections.emptyList() : tags;
+            this.total = total;
+            this.rawJson = rawJson;
+        }
+    }
+
     public static final class UseResult {
         public final boolean ok;
         public final String workId;
@@ -1415,6 +1446,69 @@ public final class OnlineGalleryClient {
                 lastObservedServerScanRevision = (scan != null) ? scan.optLong("revision", -1L) : -1L;
                 final String fingerprint = total + "|" + changeAt + "|" + scanRevision;
                 mainHandler.post(() -> callback.onSuccess(fingerprint));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    public static FilterOptionsResult parseFilterOptions(String resp) throws Exception {
+        JSONObject obj = new JSONObject(resp);
+        List<FacetDefinition> facetDefs = new ArrayList<>();
+        JSONArray fdArr = obj.optJSONArray("facetDefs");
+        if (fdArr != null) {
+            for (int i = 0; i < fdArr.length(); i++) {
+                JSONObject fd = fdArr.optJSONObject(i);
+                if (fd == null) continue;
+                String key = fd.optString("key", "").trim();
+                if (key.isEmpty()) continue;
+                String label = fd.optString("label", key).trim();
+                boolean multi = fd.optBoolean("multi", true);
+                List<CategoryItem> opts = new ArrayList<>();
+                JSONArray oArr = fd.optJSONArray("options");
+                if (oArr != null) {
+                    for (int j = 0; j < oArr.length(); j++) {
+                        JSONObject o = oArr.optJSONObject(j);
+                        if (o == null) continue;
+                        String name = o.optString("name", "").trim();
+                        if (!name.isEmpty()) opts.add(new CategoryItem(name, o.optInt("count", 0)));
+                    }
+                }
+                facetDefs.add(new FacetDefinition(key, label, multi, opts));
+            }
+        }
+        List<CategoryItem> months = new ArrayList<>();
+        JSONArray mArr = obj.optJSONArray("months");
+        if (mArr != null) {
+            for (int i = 0; i < mArr.length(); i++) {
+                JSONObject o = mArr.optJSONObject(i);
+                if (o == null) continue;
+                String name = o.optString("name", "").trim();
+                if (!name.isEmpty()) months.add(new CategoryItem(name, o.optInt("count", 0)));
+            }
+        }
+        List<CategoryItem> tags = new ArrayList<>();
+        JSONArray tArr = obj.optJSONArray("tags");
+        if (tArr != null) {
+            for (int i = 0; i < tArr.length(); i++) {
+                JSONObject o = tArr.optJSONObject(i);
+                if (o == null) continue;
+                String name = o.optString("name", "").trim();
+                if (!name.isEmpty()) tags.add(new CategoryItem(name, o.optInt("count", 0)));
+            }
+        }
+        return new FilterOptionsResult(facetDefs, months, tags, obj.optInt("total", 0), resp);
+    }
+
+    public void fetchFilterOptions(Callback<FilterOptionsResult> callback) {
+        executor.execute(() -> {
+            try {
+                String baseUrl = resolveBaseUrl();
+                URL url = new URL(baseUrl + "/api/online/filter-options");
+                String resp = rawHttpGet(url, LIST_CONNECT_TIMEOUT_MS, LIST_READ_TIMEOUT_MS);
+                FilterOptionsResult result = parseFilterOptions(resp);
+                OnlineListCache.saveFilterOptions(context, resp);
+                mainHandler.post(() -> callback.onSuccess(result));
             } catch (Exception e) {
                 mainHandler.post(() -> callback.onError(e));
             }
