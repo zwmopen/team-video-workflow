@@ -1475,6 +1475,7 @@ def main():
         and "▶ 播放视频" in and_main
         and "分享时封面叠进第1帧" in and_main
         and "downloadWorkVideo(String workId, String filename, String coverFilename" in and_client_text
+        and "normalizeCoverFilename(" in and_client_text
         and "Intent.createChooser(" in and_main
     )
     c38_ios = (
@@ -1484,6 +1485,7 @@ def main():
         and "▶ 播放视频" in cv
         and "分享时封面叠进第1帧" in cv
         and "coverFilename: String? = nil" in ios_client_text
+        and "normalizeCoverFilename(" in ios_client_text
     )
     results.append(check(
         "C38 视频多封面横滑、全屏播放入口与路线 C 第1帧叠封面（三端对等）",

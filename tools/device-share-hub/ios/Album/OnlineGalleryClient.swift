@@ -2420,16 +2420,39 @@ public final class OnlineGalleryClient {
         task.resumeGalleryDirect()
     }
 
+    public static func normalizeCoverFilename(_ coverFilename: String?) -> String? {
+        guard let raw = coverFilename?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.contains(":"),
+              !raw.contains("\0") else {
+            return nil
+        }
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        let segments = normalized.split(separator: "/", omittingEmptySubsequences: false)
+        if segments.contains("..") {
+            return nil
+        }
+        let base = String(segments.last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty,
+              !base.contains(".."),
+              !base.contains("/"),
+              !base.contains("\\"),
+              !base.contains(":") else {
+            return nil
+        }
+        let lc = base.lowercased()
+        guard lc.hasSuffix(".png") || lc.hasSuffix(".jpg") || lc.hasSuffix(".jpeg") || lc.hasSuffix(".webp") else {
+            return nil
+        }
+        return base
+    }
+
     public func downloadWorkVideo(entry: OnlineWorkEntry, coverFilename: String? = nil, completion: @escaping (Result<URL, Error>) -> Void) {
         let filename = entry.videoFilename
         var components = URLComponents(string: "\(resolveBaseUrl())/api/online/video")
         var items = [URLQueryItem(name: "id", value: entry.id)]
-        if let rawCover = coverFilename?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCover.isEmpty {
-            let lc = rawCover.lowercased()
-            if !rawCover.contains(".."), !rawCover.contains("/"), !rawCover.contains("\\"), !rawCover.contains(":"),
-               (lc.hasSuffix(".png") || lc.hasSuffix(".jpg") || lc.hasSuffix(".jpeg") || lc.hasSuffix(".webp")) {
-                items.append(URLQueryItem(name: "cover", value: rawCover))
-            }
+        if let safeCover = Self.normalizeCoverFilename(coverFilename) {
+            items.append(URLQueryItem(name: "cover", value: safeCover))
         }
         components?.queryItems = items
         guard let url = components?.url,

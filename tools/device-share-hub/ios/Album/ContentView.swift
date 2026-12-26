@@ -2775,7 +2775,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
     }
 
     private func openOrShareOnlineVideo(entry: OnlineWorkEntry, coverFilename: String? = nil, shareSource: UIView? = nil) {
-        let hasCover = (coverFilename != nil && !(coverFilename ?? "").isEmpty)
+        let hasCover = OnlineGalleryClient.normalizeCoverFilename(coverFilename) != nil
         showToast((shareSource != nil && hasCover) ? "正在合成封面并从电脑加载视频…" : "正在从电脑加载视频…")
         OnlineGalleryClient.shared.downloadWorkVideo(entry: entry, coverFilename: coverFilename) { [weak self] result in
             guard let self = self else { return }
@@ -5370,7 +5370,7 @@ final class OnlineImagePreviewController: UIViewController, UIScrollViewDelegate
     }
 
     private func playOrShareVideo(coverFilename: String?, shareSource: UIView?) {
-        let hasCover = (coverFilename != nil && !(coverFilename ?? "").isEmpty)
+        let hasCover = OnlineGalleryClient.normalizeCoverFilename(coverFilename) != nil
         showToast((shareSource != nil && hasCover) ? "正在合成封面并从电脑加载视频…" : "正在从电脑加载视频…")
         OnlineGalleryClient.shared.downloadWorkVideo(entry: entry, coverFilename: coverFilename) { [weak self] result in
             guard let self = self else { return }

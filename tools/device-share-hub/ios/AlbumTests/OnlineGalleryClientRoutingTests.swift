@@ -155,4 +155,24 @@ final class OnlineGalleryClientRoutingTests: XCTestCase {
         client.unlockPairedHost()
         XCTAssertEqual(client.pairedHostId, "")
     }
+
+    func testNormalizeCoverFilenameHandlesRelativePathsAndRejectsTraversal() {
+        XCTAssertEqual(OnlineGalleryClient.normalizeCoverFilename("P2.png"), "P2.png")
+        XCTAssertEqual(OnlineGalleryClient.normalizeCoverFilename("ZZ_视频多封面验收/测试多封面视频/P2.png"), "P2.png")
+        XCTAssertEqual(OnlineGalleryClient.normalizeCoverFilename("ZZ_视频多封面验收\\测试多封面视频\\P2.JPG"), "P2.JPG")
+        XCTAssertEqual(OnlineGalleryClient.normalizeCoverFilename("视频测试/桐庐团建.../P1.webp"), "P1.webp")
+        XCTAssertEqual(OnlineGalleryClient.normalizeCoverFilename("  dir/sub/cover.jpeg  "), "cover.jpeg")
+
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("../../etc/passwd.png"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("a/../P1.png"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("C:\\Windows\\P1.png"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("http://evil/P1.png"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("P1..png"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("a/b/test.mp4"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("a/b/"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("a/\0P1.png"))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename(nil))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename(""))
+        XCTAssertNil(OnlineGalleryClient.normalizeCoverFilename("   "))
+    }
 }

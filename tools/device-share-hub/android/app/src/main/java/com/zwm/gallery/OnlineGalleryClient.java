@@ -2643,6 +2643,29 @@ public final class OnlineGalleryClient {
         downloadWorkVideo(workId, filename, null, callback);
     }
 
+    public static String normalizeCoverFilename(String coverFilename) {
+        if (coverFilename == null) return "";
+        String trimmed = coverFilename.trim();
+        if (trimmed.isEmpty() || trimmed.contains(":") || trimmed.indexOf('\0') >= 0) {
+            return "";
+        }
+        String normalized = trimmed.replace('\\', '/');
+        String[] segments = normalized.split("/", -1);
+        for (String seg : segments) {
+            if ("..".equals(seg)) return "";
+        }
+        int slash = normalized.lastIndexOf('/');
+        String base = (slash >= 0 ? normalized.substring(slash + 1) : normalized).trim();
+        if (base.isEmpty() || base.contains("..") || base.contains("/") || base.contains("\\") || base.contains(":")) {
+            return "";
+        }
+        String lc = base.toLowerCase(java.util.Locale.ROOT);
+        if (lc.endsWith(".png") || lc.endsWith(".jpg") || lc.endsWith(".jpeg") || lc.endsWith(".webp")) {
+            return base;
+        }
+        return "";
+    }
+
     public void downloadWorkVideo(String workId, String filename, String coverFilename, Callback<java.io.File> callback) {
         executor.execute(() -> {
             try {
@@ -2651,15 +2674,7 @@ public final class OnlineGalleryClient {
                         || !filename.toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) {
                     throw new java.io.IOException("视频文件名无效");
                 }
-                String safeCover = "";
-                if (coverFilename != null && !coverFilename.trim().isEmpty()) {
-                    String c = coverFilename.trim();
-                    String lc = c.toLowerCase(java.util.Locale.ROOT);
-                    if (!c.contains("..") && !c.contains("/") && !c.contains("\\") && !c.contains(":")
-                            && (lc.endsWith(".png") || lc.endsWith(".jpg") || lc.endsWith(".jpeg") || lc.endsWith(".webp"))) {
-                        safeCover = c;
-                    }
-                }
+                String safeCover = normalizeCoverFilename(coverFilename);
                 java.io.File dir = new java.io.File(context.getFilesDir(), "work-library/online/" + workId);
                 if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
                     throw new java.io.IOException("无法创建视频缓存目录");
@@ -2671,7 +2686,7 @@ public final class OnlineGalleryClient {
                     java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
                     byte[] h = md.digest(safeCover.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     StringBuilder hex = new StringBuilder();
-                    for (int i = 0; i < 4 && i < h.length; i++) {
+                    for (int i = 0; i < 8 && i < h.length; i++) {
                         hex.append(String.format(java.util.Locale.ROOT, "%02x", h[i] & 0xff));
                     }
                     localName = "cov_" + hex + "_" + filename;
@@ -2683,7 +2698,13 @@ public final class OnlineGalleryClient {
                 java.io.File temporary = null;
                 java.io.File file = new java.io.File(dir, localName);
                 try {
-                    if (conn.getResponseCode() != 200 || !"video/mp4".equals(conn.getContentType())) {
+                    String ct = conn.getContentType();
+                    String mediaType = "";
+                    if (ct != null) {
+                        int semi = ct.indexOf(';');
+                        mediaType = (semi >= 0 ? ct.substring(0, semi) : ct).trim().toLowerCase(java.util.Locale.ROOT);
+                    }
+                    if (conn.getResponseCode() != 200 || !"video/mp4".equals(mediaType)) {
                         throw new java.io.IOException("电脑未返回视频");
                     }
                     long expected = conn.getContentLengthLong();

@@ -9994,7 +9994,8 @@ public final class MainActivity extends Activity {
     }
 
     private void openOrShareOnlineVideo(OnlineWorkEntry work, String copyText, boolean share, String coverFilename) {
-        toast((share && coverFilename != null && !coverFilename.isEmpty())
+        boolean hasValidCover = !OnlineGalleryClient.normalizeCoverFilename(coverFilename).isEmpty();
+        toast((share && hasValidCover)
                 ? "正在合成封面并从电脑加载视频…"
                 : "正在从电脑加载视频…");
         onlineClient.downloadWorkVideo(work.id, work.videoFilename, coverFilename, new OnlineGalleryClient.Callback<java.io.File>() {
