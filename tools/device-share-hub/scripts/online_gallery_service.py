@@ -1950,6 +1950,32 @@ _UPDATE_RELAY_STATS: Dict[str, Any] = {
 }
 
 
+def _update_ssl_context():
+    """Construct a verified SSLContext, loading Mozilla/certifi CA bundle when available."""
+    import ssl
+    ctx = ssl.create_default_context()
+    candidates: List[str] = []
+    try:
+        import certifi  # type: ignore
+        candidates.append(certifi.where())
+    except Exception:
+        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates.append(os.path.join(here, "cacert.pem"))
+    candidates.append(os.path.abspath(os.path.join(here, "..", "cacert.pem")))
+    env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_ca:
+        candidates.append(env_ca)
+    for ca_path in candidates:
+        if ca_path and os.path.isfile(ca_path):
+            try:
+                ctx.load_verify_locations(cafile=ca_path)
+                break
+            except Exception:
+                continue
+    return ctx
+
+
 def _update_openers():
     """按优先级给出 (标签, opener) 列表：上次成功的最前，含代理、系统默认及真正直连兜底。"""
     cands: List[str] = []
@@ -1963,15 +1989,17 @@ def _update_openers():
         cands.append("system")
     if "direct" not in cands:
         cands.append("direct")
+    https_handler = urllib.request.HTTPSHandler(context=_update_ssl_context())
     out = []
     for c in cands:
         if c == "direct":
-            out.append(("direct", urllib.request.build_opener(urllib.request.ProxyHandler({}))))
+            out.append(("direct", urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), https_handler)))
         elif c == "system":
-            out.append(("system", urllib.request.build_opener()))
+            out.append(("system", urllib.request.build_opener(https_handler)))
         else:
             out.append((c, urllib.request.build_opener(
-                urllib.request.ProxyHandler({"http": c, "https": c}))))
+                urllib.request.ProxyHandler({"http": c, "https": c}), https_handler)))
     return out
 
 
