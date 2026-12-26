@@ -443,7 +443,7 @@ jobs:
         run: exit 1
 
   ios-altstore-build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     outputs:
       artifact_name: ${{ steps.ios_package.outputs.artifact_name }}
     defaults:
